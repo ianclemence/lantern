@@ -26,7 +26,8 @@
 #
 # Releases are built from this checkout with the Rust toolchain already here;
 # rustup must have every target in $LANTERN_RELEASE_ARCHES installed, and a
-# non-native architecture needs its cross gcc.
+# non-native architecture needs its cross gcc AND the target's OpenSSL
+# development files (the HTTP client links the system TLS library).
 set -euo pipefail
 
 VERSION="${1:-}"
@@ -34,7 +35,9 @@ PUBLISH=0
 [ "${2:-}" = "--publish" ] && PUBLISH=1
 KEY="${LANTERN_RELEASE_KEY:-$HOME/.config/lantern-release/release.key}"
 REPO_SLUG="${LANTERN_RELEASE_REPO:-ianclemence/lantern}"
-ARCHES="${LANTERN_RELEASE_ARCHES:-aarch64 x86_64}"
+# aarch64 is the fleet target and the release history; add arches explicitly
+# when a cross sysroot is available (e.g. LANTERN_RELEASE_ARCHES="aarch64 x86_64").
+ARCHES="${LANTERN_RELEASE_ARCHES:-aarch64}"
 NATIVE_ARCH="$(uname -m)"
 
 die() { echo "release: $*" >&2; exit 1; }
