@@ -4,6 +4,23 @@ All notable changes to lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.1.15] - 2026-11-28
+
+### Fixed
+
+- **Typing and Enter are reliable again.** The event loop drained input with
+  `event::poll(Duration::ZERO)`, which dropped the first event of each burst.
+  It now reads one event per timed poll (50 ms), so every key and Enter reaches
+  the composer. Verified in a real tmux terminal with fast multi-character
+  input, command submission and session switching.
+- **Session slash commands are wired into the palette.** `/sessions`,
+  `/resume`, `/continue`, `/rename` and `/delete-session` were implemented but
+  missing from the command table, so Enter rejected them as “no matching
+  command”. All five are now listed and resolve.
+- The session picker accepts typed filters (title, target or id); a refused
+  switch/new no longer leaves the picker holding the keyboard; help dismisses
+  on any key; wide picker rows no longer run the id into the timestamp.
+
 ## [0.1.14] - 2026-11-28
 
 ### Added

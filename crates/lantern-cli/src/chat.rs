@@ -318,7 +318,32 @@ const COMMANDS: &[PaletteCmd] = &[
     },
     PaletteCmd {
         name: "new",
-        desc: "fresh session (keeps recorded flows)",
+        desc: "new session (/new [title])",
+        needs_args: false,
+    },
+    PaletteCmd {
+        name: "sessions",
+        desc: "list and switch sessions",
+        needs_args: false,
+    },
+    PaletteCmd {
+        name: "resume",
+        desc: "alias for /sessions",
+        needs_args: false,
+    },
+    PaletteCmd {
+        name: "continue",
+        desc: "alias for /sessions",
+        needs_args: false,
+    },
+    PaletteCmd {
+        name: "rename",
+        desc: "rename this session (/rename title)",
+        needs_args: true,
+    },
+    PaletteCmd {
+        name: "delete-session",
+        desc: "delete a session (/delete-session [id])",
         needs_args: false,
     },
     PaletteCmd {
@@ -522,6 +547,35 @@ struct SessionPicker {
     items: Vec<SessionRow>,
     sel: usize,
     confirm_delete: bool,
+    query: String,
+}
+
+impl SessionPicker {
+    fn filtered(&self) -> Vec<SessionRow> {
+        let q = self.query.trim().to_ascii_lowercase();
+        if q.is_empty() {
+            return self.items.clone();
+        }
+        self.items
+            .iter()
+            .filter(|s| {
+                s.title.to_ascii_lowercase().contains(&q)
+                    || s.id.to_ascii_lowercase().contains(&q)
+                    || s.target
+                        .as_deref()
+                        .unwrap_or("")
+                        .to_ascii_lowercase()
+                        .contains(&q)
+            })
+            .cloned()
+            .collect()
+    }
+
+    fn selected(&self) -> Option<SessionRow> {
+        self.filtered()
+            .get(self.sel.min(self.filtered().len().saturating_sub(1)))
+            .cloned()
+    }
 }
 
 enum PickerAction {
@@ -1576,7 +1630,8 @@ fn draw_session_picker(ui: &Ui, frame: &mut Frame, area: Rect, composer: Rect) {
     let Some(picker) = &ui.session_picker else {
         return;
     };
-    let n = picker.items.len();
+    let filtered = picker.filtered();
+    let n = filtered.len();
     let sel = picker.sel.min(n.saturating_sub(1));
     let narrow = area.width < 72;
     let max_h = area
@@ -1603,16 +1658,16 @@ fn draw_session_picker(ui: &Ui, frame: &mut Frame, area: Rect, composer: Rect) {
     let title = if n == 0 {
         "sessions · none".to_string()
     } else if narrow {
-        format!("sessions {}/{}", sel + 1, n)
+        format!("sessions {}/{} · {}", sel + 1, n, clip(&picker.query, 16))
     } else {
         format!("sessions · {}/{}", sel + 1, n)
     };
     let hint = if picker.confirm_delete {
         " press d again to delete · Esc cancels "
     } else if narrow {
-        " ↑↓ · Enter · n new · d delete "
+        " type to filter · ↑↓ · Enter · n · d "
     } else {
-        " ↑↓ choose · Enter switch · n new · d delete · Esc close "
+        " type to filter · ↑↓ · Enter switch · n new · d delete · Esc "
     };
     frame.render_widget(Clear, rect);
     let block = panel(&title).title_bottom(Span::styled(
@@ -1628,8 +1683,7 @@ fn draw_session_picker(ui: &Ui, frame: &mut Frame, area: Rect, composer: Rect) {
         );
         return;
     }
-    let rows: Vec<ListItem> = picker
-        .items
+    let rows: Vec<ListItem> = filtered
         .iter()
         .map(|s| {
             let current = if s.id == ui.session_row.id { "*" } else { " " };
@@ -1646,7 +1700,10 @@ fn draw_session_picker(ui: &Ui, frame: &mut Frame, area: Rect, composer: Rect) {
                         format!("{:<34}", clip(&s.title, 34)),
                         Style::default().fg(ACCENT),
                     ),
-                    Span::styled(format!("{:<22}", s.id), Style::default().fg(MUTED)),
+                    Span::styled(
+                        format!("{:<25}", clip(&s.id, 24)),
+                        Style::default().fg(MUTED),
+                    ),
                     Span::styled(date, Style::default().fg(DIM)),
                 ]))
             }
@@ -1996,6 +2053,7 @@ fn run_command(
                     items,
                     sel: 0,
                     confirm_delete: false,
+                    query: String::new(),
                 });
             }
         }
@@ -2276,45 +2334,67 @@ fn handle_key(
         return Ok(false);
     }
 
-    // Session picker owns the keyboard while it is up.
-    if let Some(picker) = ui.session_picker.as_mut() {
+    // Session picker owns the keyboard while it is up. Typing filters the
+    // list (OpenCode-style), so the input never feels dead; every action
+    // closes the picker first, including a refused switch/new.
+    if ui.session_picker.is_some() {
         let mut action = None;
-        match key.code {
-            KeyCode::Esc => ui.session_picker = None,
-            KeyCode::Up => {
-                if n_gt_zero(picker.items.len()) {
-                    picker.sel = (picker.sel + picker.items.len() - 1) % picker.items.len();
-                    picker.confirm_delete = false;
-                }
-            }
-            KeyCode::Down => {
-                if n_gt_zero(picker.items.len()) {
-                    picker.sel = (picker.sel + 1) % picker.items.len();
-                    picker.confirm_delete = false;
-                }
-            }
-            KeyCode::PageUp => picker.sel = picker.sel.saturating_sub(8),
-            KeyCode::PageDown => {
-                if n_gt_zero(picker.items.len()) {
-                    picker.sel = (picker.sel + 8).min(picker.items.len() - 1);
-                }
-            }
-            KeyCode::Enter => {
-                if let Some(row) = picker.items.get(picker.sel).cloned() {
-                    action = Some(PickerAction::Switch(row));
-                }
-            }
-            KeyCode::Char('n') => action = Some(PickerAction::New),
-            KeyCode::Char('d') => {
-                if picker.confirm_delete {
-                    if let Some(row) = picker.items.get(picker.sel) {
-                        action = Some(PickerAction::Delete(row.id.clone()));
+        {
+            let picker = ui.session_picker.as_mut().expect("checked above");
+            match key.code {
+                KeyCode::Esc => {
+                    if picker.query.is_empty() {
+                        ui.session_picker = None;
+                    } else {
+                        picker.query.clear();
+                        picker.sel = 0;
                     }
-                } else {
-                    picker.confirm_delete = true;
                 }
+                KeyCode::Up => {
+                    let n = picker.filtered().len();
+                    if n > 0 {
+                        picker.sel = (picker.sel + n - 1) % n;
+                    }
+                    picker.confirm_delete = false;
+                }
+                KeyCode::Down => {
+                    let n = picker.filtered().len();
+                    if n > 0 {
+                        picker.sel = (picker.sel + 1) % n;
+                    }
+                    picker.confirm_delete = false;
+                }
+                KeyCode::PageUp => picker.sel = picker.sel.saturating_sub(8),
+                KeyCode::PageDown => {
+                    let n = picker.filtered().len();
+                    if n > 0 {
+                        picker.sel = (picker.sel + 8).min(n - 1);
+                    }
+                }
+                KeyCode::Enter => action = picker.selected().map(PickerAction::Switch),
+                KeyCode::Char('n') if key.modifiers.is_empty() => action = Some(PickerAction::New),
+                KeyCode::Char('d') if key.modifiers.is_empty() => {
+                    if picker.confirm_delete {
+                        action = picker.selected().map(|r| PickerAction::Delete(r.id));
+                    } else {
+                        picker.confirm_delete = true;
+                    }
+                }
+                KeyCode::Backspace => {
+                    picker.query.pop();
+                    picker.sel = 0;
+                    picker.confirm_delete = false;
+                }
+                KeyCode::Char(c) if key.modifiers.is_empty() => {
+                    picker.query.push(c);
+                    picker.sel = 0;
+                    picker.confirm_delete = false;
+                }
+                _ => {}
             }
-            _ => {}
+        }
+        if action.is_some() {
+            ui.session_picker = None;
         }
         match action {
             Some(PickerAction::Switch(row)) => switch_session(ui, row)?,
@@ -2340,7 +2420,11 @@ fn handle_key(
             KeyCode::PageDown => ui.help_scroll = ui.help_scroll.saturating_add(8),
             KeyCode::Home => ui.help_scroll = 0,
             KeyCode::End => ui.help_scroll = usize::MAX / 2,
-            _ => {}
+            // Any other press dismisses help, so typing is never trapped.
+            _ => {
+                ui.show_help = false;
+                ui.help_scroll = 0;
+            }
         }
         return Ok(false);
     }
@@ -2633,7 +2717,7 @@ fn ui_loop(
             }
         }
 
-        if !event::poll(Duration::from_millis(80))? {
+        if !event::poll(Duration::from_millis(50))? {
             continue;
         }
         let key = match event::read()? {
@@ -2642,37 +2726,14 @@ fn ui_loop(
                 handle_mouse(&mut ui, m.kind);
                 continue;
             }
+            Event::Paste(text) => {
+                paste_into(&mut ui, &text);
+                continue;
+            }
             _ => continue,
         };
-
-        if !event::poll(Duration::from_millis(80))? {
-            continue;
-        }
-        // Drain every event already queued before redrawing. A paste is one
-        // `Event::Paste` with bracketed paste on, but a fast typist (or a
-        // terminal without bracketed paste) can still enqueue dozens of key
-        // events; handling one per redraw made input feel dropped.
-        loop {
-            let ev = event::read()?;
-            let quit_now = match ev {
-                Event::Key(key) => handle_key(&mut ui, key, &config, &handle)?,
-                Event::Paste(text) => {
-                    paste_into(&mut ui, &text);
-                    false
-                }
-                Event::Mouse(m) => {
-                    handle_mouse(&mut ui, m.kind);
-                    false
-                }
-                _ => false,
-            };
-            if quit_now {
-                quit = true;
-                break;
-            }
-            if !event::poll(Duration::ZERO)? {
-                break;
-            }
+        if handle_key(&mut ui, key, &config, &handle)? {
+            quit = true;
         }
     }
 
@@ -3040,6 +3101,48 @@ mod tests {
     }
 
     #[test]
+    fn session_commands_are_wired_into_the_palette() {
+        for name in [
+            "sessions",
+            "resume",
+            "continue",
+            "rename",
+            "delete-session",
+            "new",
+        ] {
+            assert!(
+                COMMANDS.iter().any(|c| c.name == name),
+                "/{name} must be in the command table"
+            );
+            assert!(
+                palette_matches(name)
+                    .iter()
+                    .any(|i| COMMANDS[*i].name == name),
+                "/{name} must resolve through the palette"
+            );
+        }
+    }
+
+    #[test]
+    fn session_picker_filters_by_title_target_or_id() {
+        let mut ui = test_ui();
+        let beta = ui.db.create_session("Beta assessment").unwrap();
+        let items = ui.db.list_sessions(10).unwrap();
+        let mut picker = SessionPicker {
+            items,
+            sel: 0,
+            confirm_delete: false,
+            query: "beta".into(),
+        };
+        assert_eq!(picker.filtered().len(), 1);
+        assert_eq!(picker.filtered()[0].title, "Beta assessment");
+        picker.query = beta.id.clone();
+        assert_eq!(picker.filtered().len(), 1, "id search works too");
+        picker.query = "no such session".into();
+        assert!(picker.filtered().is_empty());
+    }
+
+    #[test]
     fn sessions_round_trip_transcripts_and_configuration() {
         let mut ui = test_ui();
         ui.session.target = Some("example.com".into());
@@ -3081,6 +3184,7 @@ mod tests {
             items: ui.db.list_sessions(10).unwrap(),
             sel: 0,
             confirm_delete: false,
+            query: String::new(),
         });
         let backend = TestBackend::new(100, 24);
         let mut terminal = Terminal::new(backend).unwrap();
