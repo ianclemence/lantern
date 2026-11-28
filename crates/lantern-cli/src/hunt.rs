@@ -6,7 +6,7 @@
 //! it costs nothing and is testable without a network or a model.
 
 use anyhow::{bail, Context, Result};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -488,7 +488,7 @@ pub fn diff(old: &Value, new: &Value) -> Result<(Vec<String>, Vec<String>)> {
 // Seven-question triage gate
 // ---------------------------------------------------------------------------
 
-pub use lantern_skills::triage::{triage, Gate};
+pub use lantern_skills::triage::triage;
 
 pub fn run_triage(path: Option<&Path>) -> Result<()> {
     let text = match path {
@@ -583,6 +583,7 @@ pub async fn hunt(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn classification_covers_the_common_surfaces() {

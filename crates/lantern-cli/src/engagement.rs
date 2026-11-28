@@ -103,7 +103,7 @@ pub fn init(config: &Config, name: &str, scope_text: &str) -> Result<()> {
     if scope.is_empty() {
         bail!("the scope is empty");
     }
-    let mut state = Engagement {
+    let state = Engagement {
         name: safe_name(name)?,
         scope,
         out_of_scope: out,

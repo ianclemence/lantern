@@ -133,7 +133,7 @@ lantern run --target T --scope S --roles researcher,pentester   # pick the roles
 lantern run --target T --scope S --interactive   # a role may stop and ask you
 lantern ask --target T --scope S --prompt "..."  # instruct in words, not flags
 lantern ask --target T --scope S --file framework.md --dry-run  # a whole framework, free to preview
-lantern chat                                     # the same flow, conversational: / commands, Esc aborts
+lantern chat                                     # full-screen ratatui UI: transcript, sidebar, / palette
 lantern flows                                    # id, status, target, created, scope
 lantern report <flow-id> [--out report.md]        # markdown, from the database, no model call
 lantern delete <flow-id> --yes                     # permanently remove one flow, every row and file

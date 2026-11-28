@@ -4,6 +4,19 @@ All notable changes to lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.1.11] - 2026-11-28
+
+### Changed
+
+- **`lantern chat` rebuilt as a full-screen ratatui interface.** A status header
+  (brand, model#effort, target, scope, mode, live role/steps/tools/timer), a
+  scrollable transcript, an operation sidebar (target/scope, activity trail,
+  last-run usage and report, budget, key map), and a rounded composer with a
+  placeholder. Adds a command palette overlay, a centred approval modal, a help
+  overlay (`?`/F1), PgUp/PgDn/Home/End transcript navigation with a follow mode,
+  a running spinner, and graceful handling of a failed flow worker. Every
+  session command, steering behavior and safety gate is unchanged.
+
 ## [0.1.10] - 2026-11-28
 
 ### Changed
