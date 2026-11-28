@@ -55,11 +55,21 @@ impl EmbedConfig {
 #[derive(Debug, Clone)]
 pub struct Paths {
     pub root: PathBuf,
+    /// Test/embedding override for the published report directory. `None`
+    /// means `$LANTERN_REPORTS_DIR`, then `~/lantern-reports`.
+    published_reports: Option<PathBuf>,
 }
 
 impl Paths {
     pub fn new(root: PathBuf) -> Self {
-        Self { root }
+        Self {
+            root,
+            published_reports: None,
+        }
+    }
+
+    pub fn set_published_reports(&mut self, dir: PathBuf) {
+        self.published_reports = Some(dir);
     }
     pub fn db(&self) -> PathBuf {
         self.root.join("lantern.db")
@@ -75,6 +85,43 @@ impl Paths {
     }
     pub fn reports(&self) -> PathBuf {
         self.root.join("reports")
+    }
+
+    /// Where rendered reports are published for the operator. This is
+    /// deliberately outside the hidden data root: a report is a deliverable,
+    /// and opening one should not require knowing where lantern keeps SQLite.
+    /// `LANTERN_REPORTS_DIR` overrides it for shared/team locations.
+    pub fn reports_public(&self) -> PathBuf {
+        if let Some(dir) = &self.published_reports {
+            return dir.clone();
+        }
+        if let Some(dir) = std::env::var_os("LANTERN_REPORTS_DIR") {
+            if !dir.is_empty() {
+                return PathBuf::from(dir);
+            }
+        }
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| self.root.clone())
+            .join("lantern-reports")
+    }
+
+    /// One report's published path: a folder per target, a timestamped file
+    /// name, and a short flow suffix to keep repeats unique.
+    pub fn report_path(&self, target: &str, created_at: i64, flow_id: &str) -> PathBuf {
+        let folder = report_folder(target);
+        let stamp = crate::timeutil::filename_stamp(created_at);
+        let suffix: String = flow_id
+            .chars()
+            .rev()
+            .take(4)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        self.reports_public()
+            .join(folder)
+            .join(format!("{stamp}_{suffix}.md"))
     }
     pub fn traces(&self) -> PathBuf {
         self.root.join("traces")
@@ -92,6 +139,43 @@ impl Paths {
             std::fs::create_dir_all(&d).map_err(|e| CoreError::io(d.display().to_string(), e))?;
         }
         Ok(())
+    }
+}
+
+/// A filesystem-safe folder name for a target: `https://nida.go.tz/` and
+/// `nida.go.tz` both become `nida.go.tz`; CIDRs keep their shape as
+/// `10.0.0.0-8`. Never returns an empty or hidden name.
+fn report_folder(target: &str) -> String {
+    let mut s = target.trim();
+    let mut had_scheme = false;
+    for scheme in ["https://", "http://"] {
+        if let Some(rest) = s.strip_prefix(scheme) {
+            s = rest;
+            had_scheme = true;
+            break;
+        }
+    }
+    // A URL contributes only its host; a CIDR keeps its prefix length as a
+    // readable suffix (`10.0.0.0/8` -> `10.0.0.0-8`).
+    let host = if had_scheme {
+        s.split('/').next().unwrap_or(s)
+    } else {
+        s
+    };
+    let host = host.split('?').next().unwrap_or(host);
+    let mut out = String::with_capacity(host.len());
+    for c in host.chars() {
+        if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+            out.push(c.to_ascii_lowercase());
+        } else if !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    let out = out.trim_matches(|c| c == '-' || c == '.').to_string();
+    if out.is_empty() {
+        "target".to_string()
+    } else {
+        out.chars().take(64).collect()
     }
 }
 
@@ -455,6 +539,23 @@ mod tests {
             ]
         );
         assert!(a.iter().all(|b| !b.contains('/') && !b.contains(' ')));
+    }
+
+    #[test]
+    fn published_reports_are_visible_and_named_for_the_target() {
+        let mut p = Paths::new(PathBuf::from("/tmp/data-root"));
+        p.set_published_reports(PathBuf::from("/tmp/lantern-reports"));
+        let path = p.report_path("https://nida.go.tz/", 1_700_000_000, "flw_abcdef");
+        assert_eq!(
+            path.parent().unwrap(),
+            PathBuf::from("/tmp/lantern-reports/nida.go.tz")
+        );
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        assert!(name.starts_with("2023-11-14_"), "{name}");
+        assert!(name.ends_with("_cdef.md"), "{name}");
+
+        let cidr = p.report_path("10.0.0.0/8", 1_700_000_000, "flw_abcdef");
+        assert!(cidr.to_string_lossy().contains("/10.0.0.0-8/"));
     }
 
     #[test]

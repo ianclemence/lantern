@@ -110,6 +110,12 @@ enum Cmd {
         #[arg(long, default_value_t = 20)]
         limit: i64,
     },
+    /// List published reports (~/lantern-reports by default)
+    Reports {
+        /// Open the reports folder in the desktop file manager
+        #[arg(long)]
+        open: bool,
+    },
     /// Render a stored report (stdout, or a file with --out)
     Report {
         flow_id: String,
@@ -521,6 +527,7 @@ const HELP: &str = concat!(
     "  status      One-screen readiness, budget and activity rollup\n",
     "  verify      Prove the running binary matches its signed release\n",
     "  flows       List recorded flows\n",
+    "  reports     List published reports (~/lantern-reports)\n",
     "  report      Render a stored report\n",
     "  memory      Inspect, search or consolidate layered memory\n",
     "  audit       Validate audit artifacts (findings, coverage ledger)\n",
@@ -938,6 +945,7 @@ async fn real_main() -> anyhow::Result<()> {
                     .await?;
                 }
                 Cmd::Flows { limit } => misc::flows(&config, limit)?,
+                Cmd::Reports { open } => misc::reports(&config, open)?,
                 Cmd::Report { flow_id, out } => misc::report(&config, &flow_id, out)?,
                 Cmd::Delete { flow_id, yes } => {
                     println!("{}", misc::delete_flow(&config, &flow_id, yes)?)

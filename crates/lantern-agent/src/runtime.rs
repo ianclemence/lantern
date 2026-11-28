@@ -27,8 +27,37 @@ use std::time::Duration;
 #[derive(Debug, Clone)]
 pub enum ProgressEvent {
     PlanStarted,
+    /// A model call is about to start. The UI uses this to show "thinking"
+    /// while the request is in flight; nothing else is emitted until it
+    /// returns.
+    ModelCall {
+        role: RoleId,
+        step: usize,
+    },
+    /// The assistant text a model step produced (clipped by the producer;
+    /// this is what lets an operator see the agent's reasoning, not just the
+    /// names of its tools).
+    ModelText {
+        role: RoleId,
+        step: usize,
+        text: String,
+    },
+    /// Token usage reported by the endpoint for one call.
+    Tokens {
+        input: u64,
+        output: u64,
+    },
     RoleStarted(RoleId),
-    ToolCalled(String),
+    ToolStarted {
+        name: String,
+        args: serde_json::Value,
+    },
+    ToolFinished {
+        name: String,
+        ok: bool,
+        summary: String,
+        duration_ms: u64,
+    },
     RoleFinished {
         role: RoleId,
         steps: usize,
@@ -41,12 +70,23 @@ pub enum ProgressEvent {
         parent: RoleId,
         objective: String,
     },
-    /// A tool call made *inside* a delegated sub-task, not by the parent
-    /// role directly - kept distinct from `ToolCalled` so a renderer can
-    /// nest/indent it under the `DelegateStarted` it belongs to, the way
-    /// this UI's own trail does, instead of flattening it into the parent's
-    /// own tool-call list with no indication of where it actually came from.
-    DelegatedToolCalled(String),
+    DelegatedModelCall {
+        step: usize,
+    },
+    DelegatedModelText {
+        step: usize,
+        text: String,
+    },
+    DelegatedToolStarted {
+        name: String,
+        args: serde_json::Value,
+    },
+    DelegatedToolFinished {
+        name: String,
+        ok: bool,
+        summary: String,
+        duration_ms: u64,
+    },
     /// The delegated sub-task returned (successfully or not).
     DelegateFinished {
         steps: usize,
@@ -729,13 +769,37 @@ async fn role_loop(
             .max_tokens(agent.config.llm.max_output_tokens)
             .temperature(agent.config.llm.temperature);
         agent.counters.context(window.tokens());
+        emit(
+            opts,
+            ProgressEvent::ModelCall {
+                role: id,
+                step: steps + 1,
+            },
+        );
         let reply = agent
             .chat(request)
             .await
             .with_context(|| format!("model call for {id}"))?;
         steps += 1;
+        if let Some(u) = reply.usage {
+            emit(
+                opts,
+                ProgressEvent::Tokens {
+                    input: u.input_tokens,
+                    output: u.output_tokens,
+                },
+            );
+        }
 
         if !reply.message.content.trim().is_empty() {
+            emit(
+                opts,
+                ProgressEvent::ModelText {
+                    role: id,
+                    step: steps,
+                    text: lantern_core::text_clip(&reply.message.content, 900),
+                },
+            );
             text.push_str(&reply.message.content);
             text.push('\n');
         }
@@ -754,7 +818,6 @@ async fn role_loop(
             if aborted(opts) {
                 anyhow::bail!("aborted by operator");
             }
-            emit(opts, ProgressEvent::ToolCalled(call.name.clone()));
             // `delegate_task` is intercepted here, before the registry: the
             // real work needs to call the model, which lantern-tools has no
             // access to. This is the only place a delegated sub-task can be
@@ -775,6 +838,14 @@ async fn role_loop(
                 )
                 .await
             } else {
+                emit(
+                    opts,
+                    ProgressEvent::ToolStarted {
+                        name: call.name.clone(),
+                        args: call.args(),
+                    },
+                );
+                let call_started = std::time::Instant::now();
                 match agent
                     .registry
                     .execute(&call.name, call.args(), tool_ctx)
@@ -791,9 +862,29 @@ async fn role_loop(
                             "tool",
                             &format!("{}: {}", call.name, out.summary),
                         );
+                        emit(
+                            opts,
+                            ProgressEvent::ToolFinished {
+                                name: call.name.clone(),
+                                ok: out.ok,
+                                summary: lantern_core::text_clip(&out.summary, 400),
+                                duration_ms: call_started.elapsed().as_millis() as u64,
+                            },
+                        );
                         combined
                     }
-                    Err(e) => format!("TOOL ERROR: {e:#}"),
+                    Err(e) => {
+                        emit(
+                            opts,
+                            ProgressEvent::ToolFinished {
+                                name: call.name.clone(),
+                                ok: false,
+                                summary: lantern_core::text_clip(&format!("{e:#}"), 400),
+                                duration_ms: call_started.elapsed().as_millis() as u64,
+                            },
+                        );
+                        format!("TOOL ERROR: {e:#}")
+                    }
                 }
             };
             // Skill bodies are meant to be read, not sampled: give them room
@@ -1004,13 +1095,30 @@ async fn delegated_loop(
             .max_tokens(agent.config.llm.max_output_tokens)
             .temperature(agent.config.llm.temperature);
         agent.counters.context(window.tokens());
+        emit(opts, ProgressEvent::DelegatedModelCall { step: steps + 1 });
         let reply = agent
             .chat(request)
             .await
             .with_context(|| format!("delegated sub-task call for {parent}"))?;
         steps += 1;
+        if let Some(u) = reply.usage {
+            emit(
+                opts,
+                ProgressEvent::Tokens {
+                    input: u.input_tokens,
+                    output: u.output_tokens,
+                },
+            );
+        }
 
         if !reply.message.content.trim().is_empty() {
+            emit(
+                opts,
+                ProgressEvent::DelegatedModelText {
+                    step: steps,
+                    text: lantern_core::text_clip(&reply.message.content, 900),
+                },
+            );
             text.push_str(&reply.message.content);
             text.push('\n');
         }
@@ -1037,7 +1145,14 @@ async fn delegated_loop(
                 ));
                 continue;
             }
-            emit(opts, ProgressEvent::DelegatedToolCalled(call.name.clone()));
+            emit(
+                opts,
+                ProgressEvent::DelegatedToolStarted {
+                    name: call.name.clone(),
+                    args: call.args(),
+                },
+            );
+            let call_started = std::time::Instant::now();
             let body = match agent
                 .registry
                 .execute(&call.name, call.args(), tool_ctx)
@@ -1050,9 +1165,29 @@ async fn delegated_loop(
                         memory.remember("delegated-tool", &out.summary).await;
                     }
                     memory.record_l0(tool_ctx.flow_id.as_deref(), "delegated-tool", &out.summary);
+                    emit(
+                        opts,
+                        ProgressEvent::DelegatedToolFinished {
+                            name: call.name.clone(),
+                            ok: out.ok,
+                            summary: lantern_core::text_clip(&out.summary, 400),
+                            duration_ms: call_started.elapsed().as_millis() as u64,
+                        },
+                    );
                     combined
                 }
-                Err(e) => format!("TOOL ERROR: {e:#}"),
+                Err(e) => {
+                    emit(
+                        opts,
+                        ProgressEvent::DelegatedToolFinished {
+                            name: call.name.clone(),
+                            ok: false,
+                            summary: lantern_core::text_clip(&format!("{e:#}"), 400),
+                            duration_ms: call_started.elapsed().as_millis() as u64,
+                        },
+                    );
+                    format!("TOOL ERROR: {e:#}")
+                }
             };
             // Skill bodies are meant to be read, not sampled: give them room
             // in the working set instead of the 700-char tool-result clip.
@@ -1349,7 +1484,9 @@ mod tests {
 
         let log = seen.lock().unwrap().join("\n");
         assert!(log.contains("RoleStarted(Researcher)"), "{log}");
-        assert!(log.contains("ToolCalled(\"port_scan\")"), "{log}");
+        assert!(log.contains("ToolStarted"), "{log}");
+        assert!(log.contains("port_scan"), "{log}");
+        assert!(log.contains("ToolFinished"), "{log}");
         assert!(log.contains("RoleFinished"), "{log}");
     }
 

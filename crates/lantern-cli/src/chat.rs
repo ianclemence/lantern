@@ -63,6 +63,8 @@ const RED: Color = Color::Rgb(255, 99, 99);
 const MUTED: Color = Color::Rgb(120, 132, 148);
 const DIM: Color = Color::Rgb(70, 80, 94);
 const PANEL_BG: Color = Color::Rgb(18, 22, 28);
+const BUBBLE: Color = Color::Rgb(27, 37, 47);
+const KEY_BG: Color = Color::Rgb(34, 44, 56);
 
 // --- session ---------------------------------------------------------------
 
@@ -352,6 +354,11 @@ const COMMANDS: &[PaletteCmd] = &[
         needs_args: false,
     },
     PaletteCmd {
+        name: "reports",
+        desc: "find published reports",
+        needs_args: false,
+    },
+    PaletteCmd {
         name: "delete",
         desc: "remove a flow (/delete flw_… yes)",
         needs_args: true,
@@ -456,15 +463,31 @@ enum Kind {
     User,
     Assistant,
     System,
+    Tool,
     Success,
     Error,
     Finding,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Status {
+    #[default]
+    Idle,
+    Running,
+    Done,
+    Failed,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct Entry {
     kind: Kind,
     text: String,
+    #[serde(default)]
+    status: Status,
+    /// Optional speaker label (the role that produced an assistant block).
+    #[serde(default)]
+    tag: Option<String>,
 }
 
 impl Entry {
@@ -472,6 +495,17 @@ impl Entry {
         Self {
             kind,
             text: text.into(),
+            status: Status::Idle,
+            tag: None,
+        }
+    }
+
+    fn running(kind: Kind, text: impl Into<String>) -> Self {
+        Self {
+            kind,
+            text: text.into(),
+            status: Status::Running,
+            tag: None,
         }
     }
 
@@ -480,6 +514,7 @@ impl Entry {
             Kind::User => ("❯", ACCENT, "you"),
             Kind::Assistant => ("◆", GREEN, "lantern"),
             Kind::System => ("·", MUTED, "system"),
+            Kind::Tool => ("→", AMBER, "tool"),
             Kind::Success => ("✓", GREEN, "done"),
             Kind::Error => ("!", RED, "error"),
             Kind::Finding => ("▲", RED, "finding"),
@@ -539,8 +574,12 @@ struct Running {
     steering: Arc<std::sync::Mutex<Vec<String>>>,
     started: Instant,
     role: String,
+    /// Most recent concrete action, shown in the activity bar.
+    last_action: String,
     steps: usize,
     tools: usize,
+    tokens_in: u64,
+    tokens_out: u64,
 }
 
 struct FlowDone {
@@ -627,6 +666,10 @@ struct Ui {
     flows: usize,
     usage: Option<UsageSummary>,
     tick: usize,
+    /// True while model text is being appended to the last entry, so a
+    /// multi-step answer reads as one streaming block instead of a stack of
+    /// near-empty bubbles.
+    streaming: bool,
     startup: String,
 }
 
@@ -665,6 +708,7 @@ impl Ui {
             flows: 0,
             usage: None,
             tick: 0,
+            streaming: false,
             startup,
         }
     }
@@ -685,38 +729,220 @@ impl Ui {
         self.push(Kind::System, text);
     }
 
-    /// Apply one progress event: transcript milestones, sidebar detail.
+    fn seal_stream(&mut self) {
+        self.streaming = false;
+    }
+
+    /// Append a model step's text to the current assistant block, starting one
+    /// when there is no open block. This is the transcript's streaming seam.
+    fn stream_text(&mut self, role: &str, text: &str) {
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        if self.streaming {
+            if let Some(last) = self.entries.last_mut() {
+                if last.kind == Kind::Assistant {
+                    if !last.text.is_empty() {
+                        last.text.push('\n');
+                    }
+                    last.text.push_str(text);
+                    self.follow = true;
+                    return;
+                }
+            }
+        }
+        self.push(Kind::Assistant, text);
+        if let Some(entry) = self.entries.last_mut() {
+            entry.tag = Some(role.to_string());
+        }
+        self.streaming = true;
+    }
+
+    fn tool_started(&mut self, text: impl Into<String>) {
+        self.seal_stream();
+        self.entries.push(Entry::running(Kind::Tool, text));
+        while self.entries.len() > ENTRY_CAP {
+            self.entries.remove(0);
+        }
+        self.follow = true;
+    }
+
+    /// Close the running tool line in place. Falling back to a new entry keeps
+    /// the stream correct if another event slipped between start and finish.
+    fn tool_finished(&mut self, name: &str, text: impl Into<String>, ok: bool) {
+        let text = text.into();
+        if let Some(last) = self.entries.last_mut() {
+            if last.kind == Kind::Tool && last.status == Status::Running {
+                last.text = text;
+                last.status = if ok { Status::Done } else { Status::Failed };
+                self.follow = true;
+                return;
+            }
+        }
+        let mut entry = Entry::new(if ok { Kind::Success } else { Kind::Error }, text);
+        entry.status = if ok { Status::Done } else { Status::Failed };
+        let _ = name;
+        self.entries.push(entry);
+        while self.entries.len() > ENTRY_CAP {
+            self.entries.remove(0);
+        }
+        self.follow = true;
+    }
+
+    /// Apply one progress event: a live transcript line plus the sidebar
+    /// status. The transcript is what makes it obvious the agent is working;
+    /// the sidebar keeps the recent history compact.
     fn on_progress(&mut self, ev: ProgressEvent) {
-        let Some(run) = &mut self.run else { return };
+        if self.run.is_none() {
+            return;
+        }
+        if let Some(run) = self.run.as_mut() {
+            match &ev {
+                ProgressEvent::PlanStarted => {
+                    run.role = "planning".into();
+                    run.last_action = "drafting the plan".into();
+                }
+                ProgressEvent::ModelCall { step, .. } => {
+                    run.steps += 1;
+                    run.last_action = format!("thinking (step {step})");
+                }
+                ProgressEvent::ModelText { .. } => {
+                    run.last_action = "responding".into();
+                }
+                ProgressEvent::Tokens { input, output } => {
+                    run.tokens_in += input;
+                    run.tokens_out += output;
+                }
+                ProgressEvent::RoleStarted(id) => {
+                    run.role = id.as_str().to_string();
+                    run.last_action = "starting".into();
+                }
+                ProgressEvent::ToolStarted { name, .. } => {
+                    run.last_action = format!("running {name}");
+                }
+                ProgressEvent::ToolFinished { name, .. } => {
+                    run.tools += 1;
+                    run.last_action = format!("{name} returned");
+                }
+                ProgressEvent::RoleFinished { role, .. } => {
+                    run.last_action = format!("{} finished", role.as_str());
+                }
+                ProgressEvent::DelegateStarted { .. } => {
+                    run.last_action = "delegating a sub-task".into();
+                }
+                ProgressEvent::DelegatedModelCall { .. } => {
+                    run.steps += 1;
+                    run.last_action = "sub-task thinking".into();
+                }
+                ProgressEvent::DelegatedModelText { .. } => {
+                    run.last_action = "sub-task responding".into();
+                }
+                ProgressEvent::DelegatedToolStarted { name, .. } => {
+                    run.last_action = format!("sub-task: {name}");
+                }
+                ProgressEvent::DelegatedToolFinished { name, .. } => {
+                    run.tools += 1;
+                    run.last_action = format!("sub-task: {name} returned");
+                }
+                ProgressEvent::DelegateFinished { .. } => {
+                    run.last_action = "sub-task finished".into();
+                }
+            }
+        }
         match ev {
             ProgressEvent::PlanStarted => {
-                run.role = "planning".into();
+                self.seal_stream();
                 self.trail.push("◇ plan".into());
+                self.push(Kind::System, "planning the assessment…");
             }
+            ProgressEvent::ModelCall { step, .. } => {
+                self.trail.push(format!("… thinking · step {step}"));
+            }
+            ProgressEvent::ModelText { role, text, .. } => {
+                self.stream_text(role.as_str(), &text);
+            }
+            ProgressEvent::Tokens { .. } => {}
             ProgressEvent::RoleStarted(id) => {
-                run.role = id.as_str().to_string();
+                self.seal_stream();
                 self.trail.push(format!("◆ {}", id.as_str()));
-                self.push(Kind::System, format!("role started — {}", id.as_str()));
+                self.push(Kind::System, format!("{} started", id.as_str()));
             }
-            ProgressEvent::ToolCalled(name) => {
-                run.tools += 1;
+            ProgressEvent::ToolStarted { name, args } => {
+                let rendered = compact_args(&args);
                 self.trail.push(format!("  → {name}"));
+                let line = if rendered.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{name}  {rendered}")
+                };
+                self.tool_started(line);
+            }
+            ProgressEvent::ToolFinished {
+                name,
+                ok,
+                summary,
+                duration_ms,
+            } => {
+                let mark = if ok { "✓" } else { "!" };
+                self.trail
+                    .push(format!("{mark} {name} · {}ms", duration_ms));
+                let summary = clip(summary.trim(), 160);
+                let line = if summary.is_empty() {
+                    format!("{name} · {}", duration(duration_ms))
+                } else {
+                    format!("{name} · {} · {summary}", duration(duration_ms))
+                };
+                self.tool_finished(&name, line, ok);
             }
             ProgressEvent::RoleFinished { role, steps, error } => {
-                run.steps += steps;
+                self.seal_stream();
                 let mark = if error { "!" } else { "✓" };
                 self.trail
                     .push(format!("{mark} {} · {steps} steps", role.as_str()));
+                self.push(
+                    if error { Kind::Error } else { Kind::Success },
+                    format!("{} finished · {steps} step(s)", role.as_str()),
+                );
             }
             ProgressEvent::DelegateStarted { parent, objective } => {
+                self.seal_stream();
                 self.trail.push(delegate_started_line(parent, &objective));
+                self.push(Kind::System, delegate_started_line(parent, &objective));
             }
-            ProgressEvent::DelegatedToolCalled(name) => {
-                run.tools += 1;
-                self.trail.push(delegated_tool_line(&name));
+            ProgressEvent::DelegatedModelCall { step } => {
+                self.trail.push(format!("  ↳ thinking · step {step}"));
+            }
+            ProgressEvent::DelegatedModelText { text, .. } => {
+                self.stream_text("sub-task", &text);
+            }
+            ProgressEvent::DelegatedToolStarted { name, args } => {
+                let rendered = compact_args(&args);
+                let line = if rendered.is_empty() {
+                    format!("↳ {name}")
+                } else {
+                    format!("↳ {name}  {rendered}")
+                };
+                self.tool_started(line);
+            }
+            ProgressEvent::DelegatedToolFinished {
+                name,
+                ok,
+                summary,
+                duration_ms,
+            } => {
+                let summary = clip(summary.trim(), 160);
+                let line = if summary.is_empty() {
+                    format!("↳ {name} · {}", duration(duration_ms))
+                } else {
+                    format!("↳ {name} · {} · {summary}", duration(duration_ms))
+                };
+                self.tool_finished(&name, line, ok);
             }
             ProgressEvent::DelegateFinished { steps, error } => {
+                self.seal_stream();
                 self.trail.push(delegate_finished_line(steps, error));
+                self.push(Kind::System, delegate_finished_line(steps, error));
             }
         }
         while self.trail.len() > TRAIL_CAP {
@@ -758,10 +984,6 @@ fn welcome_text() -> String {
         "lantern chat v{}\nJust say what you want (e.g. \"assess example.com\") - I infer the target and scope. `/` commands · `?` keys · `/sessions` switches conversations.",
         env!("CARGO_PKG_VERSION")
     )
-}
-
-fn n_gt_zero(n: usize) -> bool {
-    n > 0
 }
 
 fn config_from_row(row: &SessionRow) -> Session {
@@ -857,9 +1079,61 @@ fn delete_session(ui: &mut Ui, id: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// One short rendering of tool arguments for the transcript.
+fn duration(ms: u64) -> String {
+    if ms < 1_000 {
+        format!("{ms}ms")
+    } else {
+        format!("{:.1}s", ms as f64 / 1000.0)
+    }
+}
+
+/// One short, human rendering of tool arguments. A reader wants the URL or
+/// host, not a wall of JSON; fall back to compact key=value pairs only when
+/// the tool has no obvious primary argument.
+fn compact_args(args: &serde_json::Value) -> String {
+    if args.is_null() {
+        return String::new();
+    }
+    if let Some(obj) = args.as_object() {
+        for key in [
+            "url", "target", "host", "domain", "endpoint", "path", "query", "command", "file",
+            "name", "class", "value",
+        ] {
+            if let Some(serde_json::Value::String(v)) = obj.get(key) {
+                if !v.is_empty() {
+                    return clip(v, 120);
+                }
+            }
+        }
+        let pairs: Vec<String> = obj
+            .iter()
+            .filter_map(|(k, v)| match v {
+                serde_json::Value::String(s) if !s.is_empty() => {
+                    Some(format!("{k}={}", clip(s, 40)))
+                }
+                serde_json::Value::Number(n) => Some(format!("{k}={n}")),
+                serde_json::Value::Bool(b) => Some(format!("{k}={b}")),
+                _ => None,
+            })
+            .take(3)
+            .collect();
+        if !pairs.is_empty() {
+            return clip(&pairs.join("  "), 160);
+        }
+    }
+    let text = args.to_string().replace('\n', " ");
+    if text == "{}" {
+        String::new()
+    } else {
+        clip(&text, 160)
+    }
+}
+
 fn delegate_started_line(parent: RoleId, objective: &str) -> String {
     format!("  ↳ {} delegates: \"{objective}\"", parent.as_str())
 }
+#[cfg(test)]
 fn delegated_tool_line(name: &str) -> String {
     format!("      → {name}")
 }
@@ -924,7 +1198,9 @@ fn mode_badge(ui: &Ui) -> Span<'static> {
 }
 
 fn spinner(tick: usize) -> &'static str {
-    const FRAMES: [&str; 8] = ["◐", "◓", "◑", "◒", "◐", "◓", "◑", "◒"];
+    // Braille dots animate smoothly at the 50 ms tick, the same cadence the
+    // agent loop uses to poll for keys.
+    const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
     FRAMES[tick % FRAMES.len()]
 }
 
@@ -961,13 +1237,14 @@ fn draw(ui: &mut Ui, frame: &mut Frame) {
         32
     };
     let header_h = if compact { 1 } else { 2 };
-    let composer_h = if area.height >= 16 { 4 } else { 3 };
+    let composer_h = if area.height >= 17 { 4 } else { 3 };
 
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(header_h),
             Constraint::Fill(1),
+            Constraint::Length(1),
             Constraint::Length(composer_h),
         ])
         .split(area);
@@ -989,16 +1266,17 @@ fn draw(ui: &mut Ui, frame: &mut Frame) {
         draw_sidebar(ui, frame, main[1]);
     }
 
-    let cursor = draw_composer(ui, frame, rows[2], compact);
+    draw_activity(ui, frame, rows[2], compact);
+    let cursor = draw_composer(ui, frame, rows[3], compact);
 
     if ui.show_help {
         draw_help(ui, frame, area);
     } else if ui.approval.is_some() {
         draw_approval(ui, frame, area);
     } else if ui.session_picker.is_some() {
-        draw_session_picker(ui, frame, area, rows[2]);
+        draw_session_picker(ui, frame, area, rows[3]);
     } else if ui.palette_open() {
-        draw_palette(ui, frame, area, rows[2]);
+        draw_palette(ui, frame, area, rows[3]);
     }
 
     // Paint the cursor last, after every overlay, so it cannot be hidden by a
@@ -1010,48 +1288,65 @@ fn draw(ui: &mut Ui, frame: &mut Frame) {
     }
 }
 
+fn key_hint(key: &str, action: &str) -> Vec<Span<'static>> {
+    vec![
+        Span::styled(
+            format!(" {key} "),
+            Style::default()
+                .fg(ACCENT)
+                .bg(KEY_BG)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(format!(" {action}  "), Style::default().fg(MUTED)),
+    ]
+}
+
+fn hints(items: &[(&str, &str)]) -> Line<'static> {
+    let mut spans = Vec::new();
+    for (key, action) in items {
+        spans.extend(key_hint(key, action));
+    }
+    Line::from(spans)
+}
+
 fn draw_header(ui: &Ui, frame: &mut Frame, area: Rect, compact: bool) {
+    let running = ui.run.as_ref().map(|r| {
+        (
+            r.started.elapsed().as_secs(),
+            r.role.clone(),
+            r.tokens_in + r.tokens_out,
+        )
+    });
+
     if compact {
         let mut spans = vec![
-            Span::styled("◆ ", Style::default().fg(ACCENT)),
+            Span::styled(
+                " ◆ ",
+                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+            ),
             Span::styled(
                 "LANTERN",
                 Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
             ),
             Span::raw(" "),
             mode_badge(ui),
-            Span::raw(" "),
         ];
-        // On a phone-width terminal the target is more useful than the model;
-        // /status still shows the full model and effort.
         if area.width < 54 {
             if let Some(target) = &ui.session.target {
-                spans.push(Span::styled(clip(target, 28), Style::default().fg(ACCENT)));
+                spans.push(Span::styled(
+                    format!(" {}", clip(target, 26)),
+                    Style::default().fg(ACCENT),
+                ));
             } else {
                 spans.push(Span::styled(
-                    format!(
-                        "{}#{}",
-                        clip(&ui.model, 16),
-                        ui.effort
-                            .map(|e| e.to_string())
-                            .unwrap_or_else(|| "default".into())
-                    ),
-                    Style::default().fg(Color::White),
+                    format!(" {}", clip(&ui.model, 18)),
+                    Style::default().fg(MUTED),
                 ));
             }
         } else {
             spans.push(Span::styled(
-                clip(&ui.model, 20),
+                format!("  {}", clip(&ui.model, 20)),
                 Style::default().fg(Color::White),
-            ));
-            spans.push(Span::styled(
-                format!(
-                    "#{}",
-                    ui.effort
-                        .map(|e| e.to_string())
-                        .unwrap_or_else(|| "default".into())
-                ),
-                Style::default().fg(AMBER),
             ));
             if let Some(target) = &ui.session.target {
                 spans.push(Span::styled(
@@ -1060,14 +1355,20 @@ fn draw_header(ui: &Ui, frame: &mut Frame, area: Rect, compact: bool) {
                 ));
             }
         }
-        if let Some(run) = &ui.run {
+        if let Some((secs, role, _)) = &running {
             spans.push(Span::styled(
-                format!("  {} {}", spinner(ui.tick), run.role),
+                format!(
+                    "  {} {} {:02}:{:02}",
+                    spinner(ui.tick),
+                    role,
+                    secs / 60,
+                    secs % 60
+                ),
                 Style::default().fg(AMBER),
             ));
         }
         frame.render_widget(
-            Paragraph::new(Line::from(spans)),
+            Paragraph::new(Line::from(spans)).style(Style::default().bg(PANEL_BG)),
             Rect {
                 x: area.x,
                 y: area.y,
@@ -1078,19 +1379,19 @@ fn draw_header(ui: &Ui, frame: &mut Frame, area: Rect, compact: bool) {
         return;
     }
 
-    let left = Line::from(vec![
+    let mut left = vec![
         Span::styled(
-            "◆ LANTERN",
+            " ◆ LANTERN",
             Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
         ),
         Span::styled(
-            format!("  v{}", env!("CARGO_PKG_VERSION")),
+            format!(" v{}", env!("CARGO_PKG_VERSION")),
             Style::default().fg(DIM),
         ),
-        Span::raw("   "),
+        Span::styled("   ", Style::default()),
         Span::styled(
             format!("{}:{}", ui.provider, ui.model),
-            Style::default().fg(Color::White),
+            Style::default().fg(Color::Rgb(226, 232, 240)),
         ),
         Span::styled(
             format!(
@@ -1101,49 +1402,62 @@ fn draw_header(ui: &Ui, frame: &mut Frame, area: Rect, compact: bool) {
             ),
             Style::default().fg(AMBER),
         ),
-    ]);
-    let mut right_spans = vec![mode_badge(ui)];
-    if ui.session.offensive && !ui.session.dry_run {
-        right_spans.push(Span::styled(
-            "  gated tools allowed",
-            Style::default().fg(RED),
+    ];
+    if ui.session_row.title != "Untitled" && area.width >= 150 {
+        left.push(Span::styled("   ", Style::default()));
+        left.push(Span::styled(
+            format!("· {}", clip(&ui.session_row.title, 28)),
+            Style::default().fg(MUTED),
         ));
     }
-    let status = if let Some(run) = &ui.run {
-        let secs = run.started.elapsed().as_secs();
-        Span::styled(
-            format!(
-                "  {} {} · {} steps · {} tools · {:02}:{:02}",
-                spinner(ui.tick),
-                run.role,
-                run.steps,
-                run.tools,
-                secs / 60,
-                secs % 60
-            ),
-            Style::default().fg(AMBER),
-        )
-    } else {
-        Span::styled("  idle", Style::default().fg(MUTED))
-    };
-    right_spans.push(status);
-    let right = Line::from(right_spans).alignment(Alignment::Right);
-    let split = area.width * 2 / 3;
+
+    let mut right = vec![mode_badge(ui)];
+    if ui.session.offensive && !ui.session.dry_run {
+        right.push(Span::styled(" gated ", Style::default().fg(RED)));
+    }
+    match running {
+        Some((secs, role, tokens)) => {
+            right.push(Span::styled(
+                format!(" {} {} ", spinner(ui.tick), clip(&role, 12)),
+                Style::default()
+                    .fg(AMBER)
+                    .bg(KEY_BG)
+                    .add_modifier(Modifier::BOLD),
+            ));
+            right.push(Span::styled(
+                format!(
+                    " {:02}:{:02} · {:.1}k tok ",
+                    secs / 60,
+                    secs % 60,
+                    tokens as f64 / 1000.0
+                ),
+                Style::default().fg(MUTED),
+            ));
+        }
+        None => right.push(Span::styled(
+            " idle ",
+            Style::default().fg(MUTED).bg(KEY_BG),
+        )),
+    }
+
+    let right_line = Line::from(right).alignment(Alignment::Right);
+    let right_w = right_line.width().min(area.width as usize / 2) as u16;
+    let left_w = area.width.saturating_sub(right_w);
     frame.render_widget(
-        Paragraph::new(left),
+        Paragraph::new(Line::from(left)).style(Style::default().bg(PANEL_BG)),
         Rect {
             x: area.x,
             y: area.y,
-            width: split,
+            width: left_w,
             height: 1,
         },
     );
     frame.render_widget(
-        Paragraph::new(right),
+        Paragraph::new(right_line).style(Style::default().bg(PANEL_BG)),
         Rect {
-            x: area.x + split,
+            x: area.x + left_w,
             y: area.y,
-            width: area.width - split,
+            width: right_w,
             height: 1,
         },
     );
@@ -1152,12 +1466,8 @@ fn draw_header(ui: &Ui, frame: &mut Frame, area: Rect, compact: bool) {
         .session
         .target
         .clone()
-        .unwrap_or_else(|| "no target".into());
-    let scope = ui
-        .session
-        .scope
-        .clone()
-        .unwrap_or_else(|| "no scope".into());
+        .unwrap_or_else(|| "not set".into());
+    let scope = ui.session.scope.clone().unwrap_or_else(|| "not set".into());
     let roles = ui
         .session
         .roles
@@ -1168,19 +1478,20 @@ fn draw_header(ui: &Ui, frame: &mut Frame, area: Rect, compact: bool) {
         .steps
         .map(|s| format!("≤{s}/role"))
         .unwrap_or_else(|| "role defaults".into());
+    let label = Style::default().fg(DIM);
+    let value = Style::default().fg(Color::Rgb(214, 222, 232));
     let line2 = Line::from(vec![
-        Span::styled(" target ", Style::default().fg(DIM)),
-        Span::styled(clip(&target, 46), Style::default().fg(ACCENT)),
-        Span::styled("  scope ", Style::default().fg(DIM)),
-        Span::styled(clip(&scope, 46), Style::default().fg(Color::White)),
-        Span::styled("  roles ", Style::default().fg(DIM)),
-        Span::styled(clip(&roles, 40), Style::default().fg(MUTED)),
-        Span::styled("  ", Style::default()),
-        Span::styled(" steps ", Style::default().fg(DIM)),
+        Span::styled("  target ", label),
+        Span::styled(clip(&target, 42), Style::default().fg(ACCENT)),
+        Span::styled("   scope ", label),
+        Span::styled(clip(&scope, 42), value),
+        Span::styled("   roles ", label),
+        Span::styled(clip(&roles, 32), Style::default().fg(MUTED)),
+        Span::styled("   steps ", label),
         Span::styled(steps, Style::default().fg(MUTED)),
     ]);
     frame.render_widget(
-        Paragraph::new(line2),
+        Paragraph::new(line2).style(Style::default().bg(PANEL_BG)),
         Rect {
             x: area.x,
             y: area.y + 1,
@@ -1192,13 +1503,47 @@ fn draw_header(ui: &Ui, frame: &mut Frame, area: Rect, compact: bool) {
 
 fn transcript_lines(ui: &Ui, width: usize, compact: bool) -> Vec<Line<'static>> {
     let width = width.max(12);
-    let body_w = width.saturating_sub(if compact { 4 } else { 14 });
+    // The role column gives every line a stable left edge, the thing that
+    // makes a long stream of tool calls scannable. Continuation lines keep
+    // the same gutter instead of starting at column zero.
+    let gutter = if compact { 3 } else { 14 };
+    let body_w = width.saturating_sub(gutter + 1).max(8);
     let mut lines: Vec<Line<'static>> = Vec::new();
-    for entry in &ui.entries {
-        let (glyph, color, label) = entry.glyph();
+    let last_idx = ui.entries.len().saturating_sub(1);
+
+    for (idx, entry) in ui.entries.iter().enumerate() {
+        let (idle_glyph, idle_color, idle_label) = entry.glyph();
+        let label = entry.tag.as_deref().unwrap_or(idle_label);
+        let (glyph, color) = match entry.status {
+            Status::Running => (spinner(ui.tick).to_string(), AMBER),
+            Status::Done if entry.kind == Kind::Tool => ("✓".to_string(), GREEN),
+            Status::Failed if entry.kind == Kind::Tool => ("!".to_string(), RED),
+            _ => (idle_glyph.to_string(), idle_color),
+        };
+        let text_color = match (entry.kind, entry.status) {
+            (Kind::User, _) => Color::Rgb(238, 242, 248),
+            (Kind::Assistant, _) => Color::Rgb(220, 228, 238),
+            (Kind::Tool, Status::Running) => Color::Rgb(238, 228, 200),
+            (Kind::Tool, Status::Failed) | (Kind::Error, _) => Color::Rgb(240, 178, 178),
+            (Kind::Tool, _) | (Kind::Success, _) => MUTED,
+            (Kind::System, _) => MUTED,
+            (Kind::Finding, _) => Color::Rgb(240, 178, 178),
+        };
+        let bubble = entry.kind == Kind::User && !compact;
+        let bg = if bubble { BUBBLE } else { PANEL_BG };
+
         let mut first = true;
         for raw in entry.text.lines() {
             for piece in wrap_line(raw, body_w) {
+                // A user instruction is a quiet band, like a chat bubble: the
+                // background runs to the edge of the message column, not to
+                // the end of the last word.
+                let padded = if bubble {
+                    let pad = body_w.saturating_sub(UnicodeWidthStr::width(piece.as_str()));
+                    format!("{piece}{}", " ".repeat(pad))
+                } else {
+                    piece
+                };
                 if compact {
                     let prefix = if first {
                         format!(" {glyph} ")
@@ -1206,23 +1551,31 @@ fn transcript_lines(ui: &Ui, width: usize, compact: bool) -> Vec<Line<'static>> 
                         "   ".into()
                     };
                     lines.push(Line::from(vec![
-                        Span::styled(prefix, Style::default().fg(color)),
-                        Span::styled(piece, Style::default().fg(Color::Rgb(220, 226, 234))),
+                        Span::styled(prefix, Style::default().fg(color).bg(bg)),
+                        Span::styled(padded, Style::default().fg(text_color).bg(bg)),
                     ]));
                 } else if first {
                     lines.push(Line::from(vec![
-                        Span::styled(format!(" {glyph} "), Style::default().fg(color)),
                         Span::styled(
-                            format!("{label:<9}"),
-                            Style::default().fg(color).add_modifier(Modifier::BOLD),
+                            format!(" {glyph} "),
+                            Style::default()
+                                .fg(color)
+                                .bg(bg)
+                                .add_modifier(Modifier::BOLD),
                         ),
-                        Span::styled(piece, Style::default().fg(Color::Rgb(220, 226, 234))),
+                        Span::styled(
+                            format!("{label:<10} "),
+                            Style::default()
+                                .fg(color)
+                                .bg(bg)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(padded, Style::default().fg(text_color).bg(bg)),
                     ]));
                 } else {
                     lines.push(Line::from(vec![
-                        Span::raw("   "),
-                        Span::raw("         "),
-                        Span::styled(piece, Style::default().fg(Color::Rgb(200, 208, 218))),
+                        Span::styled(format!("   {:<11}", ""), Style::default().bg(bg)),
+                        Span::styled(padded, Style::default().fg(text_color).bg(bg)),
                     ]));
                 }
                 first = false;
@@ -1231,7 +1584,21 @@ fn transcript_lines(ui: &Ui, width: usize, compact: bool) -> Vec<Line<'static>> 
         if entry.text.is_empty() {
             lines.push(Line::default());
         }
-        lines.push(Line::default());
+        // A blinking caret is the cheapest honest "stream is live" signal:
+        // no fake token timing, just the block that is still being written.
+        if idx == last_idx && ui.streaming && entry.kind == Kind::Assistant {
+            if let Some(line) = lines.last_mut() {
+                if ui.tick % 10 < 6 {
+                    line.spans.push(Span::styled(
+                        "▊",
+                        Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+                    ));
+                }
+            }
+        }
+        if !matches!(entry.kind, Kind::Tool) {
+            lines.push(Line::default());
+        }
     }
     lines
 }
@@ -1314,36 +1681,80 @@ fn draw_sidebar(ui: &Ui, frame: &mut Frame, area: Rect) {
     let mut lines: Vec<Line<'static>> = Vec::new();
 
     let section = |lines: &mut Vec<Line<'static>>, title: &str| {
-        lines.push(Line::from(Span::styled(
-            format!(" {title}"),
-            Style::default().fg(DIM).add_modifier(Modifier::BOLD),
-        )));
+        lines.push(Line::from(vec![
+            Span::styled(" ▸ ", Style::default().fg(DIM)),
+            Span::styled(
+                title.to_string(),
+                Style::default().fg(DIM).add_modifier(Modifier::BOLD),
+            ),
+        ]));
     };
 
     section(&mut lines, "TARGET");
-    for l in wrap_line(
-        &ui.session
-            .target
-            .clone()
-            .unwrap_or_else(|| "not set".into()),
-        width,
-    )
-    .into_iter()
-    .take(3)
-    {
-        lines.push(Line::from(Span::styled(l, Style::default().fg(ACCENT))));
-    }
-    section(&mut lines, "SCOPE");
-    for l in wrap_line(
-        &ui.session.scope.clone().unwrap_or_else(|| "not set".into()),
-        width,
-    )
-    .into_iter()
-    .take(3)
-    {
+    let target = ui
+        .session
+        .target
+        .clone()
+        .unwrap_or_else(|| "not set".into());
+    for l in wrap_line(&target, width).into_iter().take(3) {
         lines.push(Line::from(Span::styled(
             l,
-            Style::default().fg(Color::White),
+            Style::default()
+                .fg(if ui.session.target.is_some() {
+                    ACCENT
+                } else {
+                    MUTED
+                })
+                .add_modifier(Modifier::BOLD),
+        )));
+    }
+    section(&mut lines, "SCOPE");
+    let scope = ui.session.scope.clone().unwrap_or_else(|| "not set".into());
+    for l in wrap_line(&scope, width).into_iter().take(3) {
+        lines.push(Line::from(Span::styled(
+            l,
+            Style::default().fg(if ui.session.scope.is_some() {
+                Color::Rgb(220, 228, 238)
+            } else {
+                MUTED
+            }),
+        )));
+    }
+
+    if let Some(run) = &ui.run {
+        let secs = run.started.elapsed().as_secs();
+        section(&mut lines, "RUNNING");
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!(" {} ", spinner(ui.tick)),
+                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!(" {} ", clip(&run.role, width.saturating_sub(12))),
+                Style::default()
+                    .fg(AMBER)
+                    .bg(KEY_BG)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("{:02}:{:02}", secs / 60, secs % 60),
+                Style::default().fg(AMBER),
+            ),
+        ]));
+        for l in wrap_line(&run.last_action, width).into_iter().take(2) {
+            lines.push(Line::from(Span::styled(
+                l,
+                Style::default().fg(Color::Rgb(224, 232, 240)),
+            )));
+        }
+        lines.push(Line::from(Span::styled(
+            format!(
+                " {} steps · {} tools · {:.1}k tok",
+                run.steps,
+                run.tools,
+                (run.tokens_in + run.tokens_out) as f64 / 1000.0
+            ),
+            Style::default().fg(MUTED),
         )));
     }
 
@@ -1354,33 +1765,50 @@ fn draw_sidebar(ui: &Ui, frame: &mut Frame, area: Rect) {
             Style::default().fg(MUTED),
         )));
     }
-    for t in ui.trail.iter().rev().take(8).rev() {
+    let recent: Vec<&String> = ui.trail.iter().rev().take(9).rev().collect();
+    let last = recent.len().saturating_sub(1);
+    for (i, t) in recent.iter().enumerate() {
+        let color = if i == last { AMBER } else { MUTED };
         lines.push(Line::from(Span::styled(
-            clip(t, width),
-            Style::default().fg(MUTED),
+            format!(" {}", clip(t, width.saturating_sub(1))),
+            Style::default().fg(color),
         )));
     }
 
     if let Some(u) = &ui.usage {
         section(&mut lines, "LAST RUN");
-        lines.push(Line::from(Span::styled(
-            format!(" {} findings · {} steps", u.findings, u.steps),
-            Style::default().fg(if u.findings > 0 { RED } else { GREEN }),
-        )));
-        lines.push(Line::from(Span::styled(
-            format!(" {} tools · {:.1}s", u.tools, u.elapsed_ms as f64 / 1000.0),
-            Style::default().fg(MUTED),
-        )));
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!(" {} finding(s) ", u.findings),
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(if u.findings > 0 { RED } else { GREEN })
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!(" {} steps · {} tools", u.steps, u.tools),
+                Style::default().fg(MUTED),
+            ),
+        ]));
         lines.push(Line::from(Span::styled(
             format!(
-                " {} in / {} out · ctx {}",
-                u.input, u.output, u.peak_context
+                " {:.1}s · {} in / {} out · ctx {}",
+                u.elapsed_ms as f64 / 1000.0,
+                u.input,
+                u.output,
+                u.peak_context
             ),
             Style::default().fg(MUTED),
         )));
         if let Some(path) = &u.report {
+            // Show the file name in the panel; the full path is printed in
+            // the transcript when the flow completes.
+            let name = std::path::Path::new(path)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| path.clone());
             lines.push(Line::from(Span::styled(
-                clip(path, width),
+                format!(" ⤷ {}", clip(&name, width.saturating_sub(3))),
                 Style::default().fg(DIM),
             )));
         }
@@ -1392,16 +1820,15 @@ fn draw_sidebar(ui: &Ui, frame: &mut Frame, area: Rect) {
     }
 
     section(&mut lines, "KEYS");
-    for k in [
-        "Enter  send / steer",
-        "Esc    abort / clear",
-        "PgUp↓  scroll transcript",
-        "End    follow output",
-        "/      command palette",
-        "? / F1 keys",
-        "^C     quit",
+    for (key, action) in [
+        ("Enter", "send / steer"),
+        ("Esc", "abort / clear"),
+        ("PgUp", "scroll"),
+        ("End", "follow"),
+        ("/", "commands"),
+        ("?", "help"),
     ] {
-        lines.push(Line::from(Span::styled(k, Style::default().fg(DIM))));
+        lines.push(hints(&[(key, action)]));
     }
 
     let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
@@ -1412,6 +1839,124 @@ fn draw_sidebar(ui: &Ui, frame: &mut Frame, area: Rect) {
         height: inner.height,
     };
     frame.render_widget(paragraph, padded);
+}
+
+/// An indefinite activity bar: a short bright segment slides along a dim
+/// rail while the agent works. There is no honest percentage to show (a flow
+/// may need more steps), so this deliberately conveys motion, not progress.
+fn pulse_bar(tick: usize, width: usize) -> Vec<Span<'static>> {
+    let width = width.max(6);
+    let pos = (tick / 2) % (width + 5);
+    let start = pos.saturating_sub(3).min(width);
+    let end = pos.min(width);
+    let mut spans = Vec::new();
+    let rail = Style::default().fg(Color::Rgb(48, 60, 74));
+    if start > 0 {
+        spans.push(Span::styled("─".repeat(start), rail));
+    }
+    if end > start {
+        spans.push(Span::styled(
+            "━".repeat(end - start),
+            Style::default().fg(ACCENT),
+        ));
+    }
+    if end < width {
+        spans.push(Span::styled("─".repeat(width - end), rail));
+    }
+    spans
+}
+
+fn draw_activity(ui: &Ui, frame: &mut Frame, area: Rect, compact: bool) {
+    let (left, right) = if let Some(run) = &ui.run {
+        let secs = run.started.elapsed().as_secs();
+        let mut spans = Vec::new();
+        if !compact {
+            spans.extend(pulse_bar(ui.tick, 9));
+            spans.push(Span::raw(" "));
+        }
+        spans.push(Span::styled(
+            format!(" {} ", spinner(ui.tick)),
+            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+        ));
+        spans.push(Span::styled(
+            format!(" {} ", clip(&run.role, 14)),
+            Style::default()
+                .fg(AMBER)
+                .bg(KEY_BG)
+                .add_modifier(Modifier::BOLD),
+        ));
+        spans.push(Span::styled(
+            format!(" {}", clip(&run.last_action, if compact { 24 } else { 42 })),
+            Style::default().fg(Color::Rgb(228, 234, 242)),
+        ));
+        if !compact {
+            spans.push(Span::styled(
+                format!(
+                    "   {} steps · {} tools · {:.1}k tok",
+                    run.steps,
+                    run.tools,
+                    (run.tokens_in + run.tokens_out) as f64 / 1000.0
+                ),
+                Style::default().fg(MUTED),
+            ));
+        }
+        let right = Line::from(vec![
+            Span::styled(
+                format!("{:02}:{:02}  ", secs / 60, secs % 60),
+                Style::default().fg(AMBER).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                if compact { "Esc" } else { "Esc abort" },
+                Style::default().fg(DIM),
+            ),
+        ])
+        .alignment(Alignment::Right);
+        (Line::from(spans), right)
+    } else {
+        let left = Line::from(vec![
+            Span::styled(" ● ", Style::default().fg(GREEN)),
+            Span::styled(
+                if compact {
+                    "ready"
+                } else {
+                    "ready · type an instruction; target and scope are inferred"
+                },
+                Style::default().fg(MUTED),
+            ),
+        ]);
+        let right = Line::from(vec![
+            Span::styled(
+                if compact { " / " } else { " / commands " },
+                Style::default().fg(DIM),
+            ),
+            Span::styled(
+                if compact { " ? " } else { " ? keys " },
+                Style::default().fg(DIM),
+            ),
+        ])
+        .alignment(Alignment::Right);
+        (left, right)
+    };
+    let right_w = right.width().min(area.width as usize / 2) as u16;
+    let left_w = area.width.saturating_sub(right_w);
+    frame.render_widget(
+        Paragraph::new(left).style(Style::default().bg(PANEL_BG)),
+        Rect {
+            x: area.x,
+            y: area.y,
+            width: left_w,
+            height: 1,
+        },
+    );
+    frame.render_widget(
+        Paragraph::new(right).style(Style::default().bg(PANEL_BG)),
+        Rect {
+            x: area.x + left_w,
+            y: area.y,
+            width: right_w,
+            height: 1,
+        },
+    );
 }
 
 fn draw_composer(ui: &mut Ui, frame: &mut Frame, area: Rect, compact: bool) -> Option<(u16, u16)> {
@@ -1441,7 +1986,16 @@ fn draw_composer(ui: &mut Ui, frame: &mut Frame, area: Rect, compact: bool) -> O
         .direction(Direction::Vertical)
         .constraints([Constraint::Length(block_h), Constraint::Length(hint_h)])
         .split(area);
-    let block = panel("message");
+    // The composer border is an input-state indicator: cyan while you type,
+    // amber while the agent is running and Enter means steer, quiet when idle.
+    let border = if ui.run.is_some() {
+        AMBER
+    } else if ui.composer.text.is_empty() {
+        DIM
+    } else {
+        ACCENT
+    };
+    let block = panel("prompt").border_style(Style::default().fg(border));
     let inner = block.inner(parts[0]);
     frame.render_widget(block, parts[0]);
     if inner.height == 0 {
@@ -1479,9 +2033,9 @@ fn draw_composer(ui: &mut Ui, frame: &mut Frame, area: Rect, compact: bool) -> O
     let body = if visible.is_empty() {
         Span::styled(
             if compact {
-                "ask anything…"
+                "ask lantern anything…"
             } else {
-                "ask anything — / commands · ? keys"
+                "Ask lantern anything — e.g. \"assess example.com\"  ·  / commands · ? keys"
             },
             Style::default().fg(DIM),
         )
@@ -1502,29 +2056,63 @@ fn draw_composer(ui: &mut Ui, frame: &mut Frame, area: Rect, compact: bool) -> O
         input_area,
     );
 
-    let hint = if compact {
+    let keys: &[(&str, &str)] = if compact {
         if ui.run.is_some() {
-            " Enter steer · Esc abort · ^C"
+            &[("Enter", "steer"), ("Esc", "abort")]
         } else {
-            " Enter send · / cmds · ? help"
+            &[("Enter", "send"), ("/", "cmds")]
         }
     } else if ui.run.is_some() {
-        " Enter steer · Esc abort · PgUp scroll · ^C abort"
+        &[
+            ("Enter", "steer"),
+            ("Esc", "abort"),
+            ("PgUp", "scroll"),
+            ("^C", "abort"),
+        ]
     } else if ui.composer.text.starts_with('/') {
-        " ↑↓ choose · Tab complete · Enter run · Esc close"
+        &[
+            ("↑↓", "choose"),
+            ("Tab", "complete"),
+            ("Enter", "run"),
+            ("Esc", "close"),
+        ]
     } else {
-        " Enter send · / commands · ? help · Esc quit"
+        &[
+            ("Enter", "send"),
+            ("/", "commands"),
+            ("?", "help"),
+            ("Esc", "quit"),
+        ]
     };
     if parts[1].height > 0 {
+        let row = Rect {
+            x: parts[1].x + 1,
+            y: parts[1].y,
+            width: parts[1].width.saturating_sub(2),
+            height: 1,
+        };
+        let hint_line = hints(keys);
+        let hints_w = hint_line.width() as u16;
         frame.render_widget(
-            Paragraph::new(Span::styled(hint, Style::default().fg(DIM))),
-            Rect {
-                x: parts[1].x + 1,
-                y: parts[1].y,
-                width: parts[1].width.saturating_sub(2),
-                height: 1,
-            },
+            Paragraph::new(hint_line).style(Style::default().bg(PANEL_BG)),
+            row,
         );
+        if !ui.composer.text.is_empty() {
+            let count = format!("{} chars ", ui.composer.text.chars().count());
+            let w = count.chars().count() as u16;
+            if row.width > hints_w.saturating_add(w).saturating_add(2) {
+                frame.render_widget(
+                    Paragraph::new(Span::styled(count, Style::default().fg(DIM)))
+                        .alignment(Alignment::Right),
+                    Rect {
+                        x: row.x + row.width - w,
+                        y: row.y,
+                        width: w,
+                        height: 1,
+                    },
+                );
+            }
+        }
     }
 
     Some((
@@ -1574,10 +2162,23 @@ fn draw_palette(ui: &Ui, frame: &mut Frame, area: Rect, composer: Rect) {
         .saturating_sub(if narrow { 5 } else { 9 })
         .max(4);
     let h = ((n as u16).saturating_add(2)).clamp(4, max_h);
+    let sidebar_w = if area.width >= 92 && area.height >= 18 {
+        if area.width >= 128 {
+            38
+        } else {
+            32
+        }
+    } else {
+        0
+    };
     let width = if narrow {
         area.width.saturating_sub(2)
     } else {
-        composer.width.saturating_sub(2).min(88)
+        composer
+            .width
+            .saturating_sub(sidebar_w)
+            .saturating_sub(2)
+            .min(88)
     };
     let rect = Rect {
         x: if narrow { area.x + 1 } else { composer.x + 1 },
@@ -1629,7 +2230,7 @@ fn draw_palette(ui: &Ui, frame: &mut Frame, area: Rect, composer: Rect) {
                 )))
             } else {
                 ListItem::new(Line::from(vec![
-                    Span::styled(format!(" /{:<12}", c.name), Style::default().fg(ACCENT)),
+                    Span::styled(format!(" /{:<18}", c.name), Style::default().fg(ACCENT)),
                     Span::styled(
                         format!(" {}", c.desc),
                         Style::default().fg(Color::Rgb(210, 218, 228)),
@@ -1642,8 +2243,8 @@ fn draw_palette(ui: &Ui, frame: &mut Frame, area: Rect, composer: Rect) {
         .style(Style::default().bg(PANEL_BG))
         .highlight_style(
             Style::default()
-                .bg(ACCENT)
-                .fg(Color::Black)
+                .bg(Color::Rgb(25, 64, 80))
+                .fg(Color::Rgb(236, 250, 255))
                 .add_modifier(Modifier::BOLD),
         );
     let mut state = ListState::default()
@@ -1665,10 +2266,23 @@ fn draw_session_picker(ui: &Ui, frame: &mut Frame, area: Rect, composer: Rect) {
         .saturating_sub(if narrow { 5 } else { 9 })
         .max(4);
     let h = ((n as u16).saturating_add(2)).clamp(4, max_h);
+    let sidebar_w = if area.width >= 92 && area.height >= 18 {
+        if area.width >= 128 {
+            38
+        } else {
+            32
+        }
+    } else {
+        0
+    };
     let width = if narrow {
         area.width.saturating_sub(2)
     } else {
-        composer.width.saturating_sub(2).min(96)
+        composer
+            .width
+            .saturating_sub(sidebar_w)
+            .saturating_sub(2)
+            .min(96)
     };
     let rect = Rect {
         x: if narrow { area.x + 1 } else { composer.x + 1 },
@@ -1685,8 +2299,15 @@ fn draw_session_picker(ui: &Ui, frame: &mut Frame, area: Rect, composer: Rect) {
         "sessions · none".to_string()
     } else if narrow {
         format!("sessions {}/{} · {}", sel + 1, n, clip(&picker.query, 16))
-    } else {
+    } else if picker.query.trim().is_empty() {
         format!("sessions · {}/{}", sel + 1, n)
+    } else {
+        format!(
+            "sessions · {}/{} · filter \"{}\"",
+            sel + 1,
+            n,
+            clip(picker.query.trim(), 24)
+        )
     };
     let hint = if picker.confirm_delete {
         " press d again to delete · Esc cancels "
@@ -1713,12 +2334,26 @@ fn draw_session_picker(ui: &Ui, frame: &mut Frame, area: Rect, composer: Rect) {
         .iter()
         .map(|s| {
             let current = if s.id == ui.session_row.id { "*" } else { " " };
+            let tight = rect.width < 78;
             let date = lantern_core::timeutil::rfc3339(s.updated_at);
+            let date = date
+                .get(..16)
+                .map(|d| d.replace('T', " "))
+                .unwrap_or_else(|| date.clone());
             if narrow {
                 ListItem::new(Line::from(Span::styled(
                     format!("{current} {}", clip(&s.title, 30)),
                     Style::default().fg(ACCENT),
                 )))
+            } else if tight {
+                ListItem::new(Line::from(vec![
+                    Span::styled(format!("{current} "), Style::default().fg(ACCENT)),
+                    Span::styled(
+                        format!("{:<34}", clip(&s.title, 34)),
+                        Style::default().fg(ACCENT),
+                    ),
+                    Span::styled(date, Style::default().fg(DIM)),
+                ]))
             } else {
                 ListItem::new(Line::from(vec![
                     Span::styled(format!("{current} "), Style::default().fg(ACCENT)),
@@ -1739,8 +2374,8 @@ fn draw_session_picker(ui: &Ui, frame: &mut Frame, area: Rect, composer: Rect) {
         .style(Style::default().bg(PANEL_BG))
         .highlight_style(
             Style::default()
-                .bg(ACCENT)
-                .fg(Color::Black)
+                .bg(Color::Rgb(25, 64, 80))
+                .fg(Color::Rgb(236, 250, 255))
                 .add_modifier(Modifier::BOLD),
         );
     let mut state = ListState::default()
@@ -1752,7 +2387,15 @@ fn draw_session_picker(ui: &Ui, frame: &mut Frame, area: Rect, composer: Rect) {
 fn draw_approval(ui: &Ui, frame: &mut Frame, area: Rect) {
     let Some((sel, _)) = &ui.approval else { return };
     let narrow = area.width < 60;
-    let rect = centered(area, 68, if narrow { 12 } else { 10 });
+    let stage = Rect {
+        x: area.x,
+        y: area.y + 2,
+        width: area.width,
+        height: area.height.saturating_sub(6),
+    };
+    frame.render_widget(Clear, stage);
+    frame.render_widget(Block::default().style(Style::default().bg(PANEL_BG)), stage);
+    let rect = centered(stage, 68, if narrow { 12 } else { 10 });
     frame.render_widget(Clear, rect);
     let block = panel("active testing requested")
         .border_style(Style::default().fg(RED))
@@ -1815,56 +2458,77 @@ fn draw_approval(ui: &Ui, frame: &mut Frame, area: Rect) {
 }
 
 fn draw_help(ui: &Ui, frame: &mut Frame, area: Rect) {
-    let rect = centered(area, 82, 24);
+    // Keep the panel off the composer: a modal whose footer merges with the
+    // prompt border reads as a rendering bug, not as a layer.
+    let stage = Rect {
+        x: area.x,
+        y: area.y + 2,
+        width: area.width,
+        height: area.height.saturating_sub(6),
+    };
+    // A modal should read as a layer, not as a window punched out of live
+    // text: clear the whole stage before drawing the panel.
+    frame.render_widget(Clear, stage);
+    frame.render_widget(Block::default().style(Style::default().bg(PANEL_BG)), stage);
+    let rect = centered(stage, 82, 24);
     frame.render_widget(Clear, rect);
-    let block = panel("help").title_bottom(Span::styled(
-        " ↑↓ / PgUp·PgDn scroll · Esc close ",
-        Style::default().fg(DIM),
-    ));
+    let block = panel("help").title_bottom(hints(&[("↑↓", "scroll"), ("Esc", "close")]));
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
+
+    let heading = |text: &str| {
+        Line::from(vec![
+            Span::styled(" ▸ ", Style::default().fg(DIM)),
+            Span::styled(
+                text.to_string(),
+                Style::default().fg(AMBER).add_modifier(Modifier::BOLD),
+            ),
+        ])
+    };
+    let row = |cmd: &str, desc: &str| {
+        Line::from(vec![
+            Span::styled(format!("   /{:<24} ", cmd), Style::default().fg(ACCENT)),
+            Span::styled(desc.to_string(), Style::default().fg(MUTED)),
+        ])
+    };
+    let plain = |text: &str| Line::from(Span::styled(text.to_string(), Style::default().fg(MUTED)));
     let lines = vec![
-        Line::from(Span::styled(
-            "SESSION",
-            Style::default().fg(AMBER).add_modifier(Modifier::BOLD),
-        )),
-        Line::from("  /target <host>        set the target"),
-        Line::from("  /scope <spec>         hosts, CIDRs, domains (comma separated)"),
-        Line::from("  /roles <list>         researcher,pentester,coder,reflector"),
-        Line::from("  /offensive on|off     gated tools for this session"),
-        Line::from("  /dry-run on|off       scripted provider, nothing spent"),
-        Line::from("  /steps <n>            cap steps per role"),
-        Line::from("  /new [title]          start a fresh session (history is kept)"),
-        Line::from("  /sessions             switch sessions (aliases /resume, /continue)"),
-        Line::from("  /rename <title>       rename the current session"),
-        Line::from("  /delete-session [id]  delete a session transcript"),
+        heading("SESSION"),
+        row("target <host>", "set the target"),
+        row("scope <spec>", "hosts, CIDRs, domains (comma separated)"),
+        row("roles <list>", "researcher, pentester, coder, reflector"),
+        row("offensive on|off", "gated tools for this session"),
+        row("dry-run on|off", "scripted provider, nothing spent"),
+        row("steps <n>", "cap steps per role"),
+        row("new [title]", "start a fresh session (history is kept)"),
+        row("sessions", "switch sessions (aliases /resume, /continue)"),
+        row("rename <title>", "rename the current session"),
+        row("delete-session [id]", "delete a session transcript"),
+        Line::default(),
+        heading("MODEL"),
+        row("model [provider:model]", "show or switch"),
+        row("models", "live provider model lists"),
+        row("effort [level]", "off…max, or default"),
+        Line::default(),
+        heading("DATA"),
+        row(
+            "flows / reports",
+            "recorded flows and published report files",
+        ),
+        row("memory / skills", "what the agent has learned and can do"),
+        row(
+            "status / delete / clear",
+            "session state, removal and transcript reset",
+        ),
+        Line::default(),
+        heading("KEYS"),
+        plain("   Enter send / steer · Esc abort / close · Tab complete"),
+        plain("   ↑↓ history / palette · PgUp PgDn scroll · End follow"),
+        plain("   ^C abort or quit · ? / F1 this help"),
+        plain("   Paste inserts at the cursor; multi-line paste is flattened"),
         Line::default(),
         Line::from(Span::styled(
-            "MODEL",
-            Style::default().fg(AMBER).add_modifier(Modifier::BOLD),
-        )),
-        Line::from("  /model [provider:model]   show or switch"),
-        Line::from("  /models                   live provider model lists"),
-        Line::from("  /effort [level]           off…max, or default"),
-        Line::default(),
-        Line::from(Span::styled(
-            "DATA",
-            Style::default().fg(AMBER).add_modifier(Modifier::BOLD),
-        )),
-        Line::from("  /flows  /memory  /skills  /status  /delete  /clear"),
-        Line::from("  /sessions  /new  /rename  /delete-session"),
-        Line::default(),
-        Line::from(Span::styled(
-            "KEYS",
-            Style::default().fg(AMBER).add_modifier(Modifier::BOLD),
-        )),
-        Line::from("  Enter send/steer · Esc abort/close · Tab complete"),
-        Line::from("  ↑↓ history/palette · PgUp/PgDn scroll · End follow"),
-        Line::from("  ^C abort or quit · ?/F1 this help"),
-        Line::from("  Paste inserts at the cursor; multi-line paste is flattened"),
-        Line::default(),
-        Line::from(Span::styled(
-            "  press Esc or Enter to close",
+            "   Esc or Enter closes this panel",
             Style::default().fg(DIM),
         )),
     ];
@@ -1874,7 +2538,7 @@ fn draw_help(ui: &Ui, frame: &mut Frame, area: Rect) {
     frame.render_widget(
         Paragraph::new(lines)
             .scroll((scroll.min(u16::MAX as usize) as u16, 0))
-            .wrap(Wrap { trim: true }),
+            .wrap(Wrap { trim: false }),
         inner,
     );
 }
@@ -1983,6 +2647,7 @@ fn start_flow(
     let steering = Arc::new(std::sync::Mutex::new(Vec::new()));
     opts.steering = Some(steering.clone());
 
+    ui.seal_stream();
     ui.push(
         Kind::Assistant,
         format!(
@@ -2002,8 +2667,11 @@ fn start_flow(
         steering,
         started: Instant::now(),
         role: "plan".into(),
+        last_action: "planning".into(),
         steps: 0,
         tools: 0,
+        tokens_in: 0,
+        tokens_out: 0,
     });
 }
 
@@ -2257,6 +2925,10 @@ fn run_command(
                 ui.push(Kind::System, lines.join("\n"));
             }
         }
+        "reports" => {
+            ui.push(Kind::System, crate::misc::reports_text(config, 12)?);
+            return Ok(false);
+        }
         "status" => {
             let db = Db::open(&config.paths.db())?;
             let mem = db.memory_stats()?;
@@ -2377,7 +3049,7 @@ fn handle_key(
                         if allow { "allowed" } else { "denied" }
                     ),
                 );
-                start_flow(ui, &config, &pending.instruction, allow, handle.clone());
+                start_flow(ui, config, &pending.instruction, allow, handle.clone());
             }
             None => {
                 ui.approval = Some((sel, pending));
@@ -2570,7 +3242,7 @@ fn handle_key(
         }
         (KeyCode::Up, _) => {
             if ui.palette_open() {
-                let n = palette_matches(palette_query(&ui)).len();
+                let n = palette_matches(palette_query(ui)).len();
                 if n > 0 {
                     ui.palette_sel = (ui.palette_sel + n - 1) % n;
                 }
@@ -2580,7 +3252,7 @@ fn handle_key(
         }
         (KeyCode::Down, _) => {
             if ui.palette_open() {
-                let n = palette_matches(palette_query(&ui)).len();
+                let n = palette_matches(palette_query(ui)).len();
                 if n > 0 {
                     ui.palette_sel = (ui.palette_sel + 1) % n;
                 }
@@ -2590,7 +3262,7 @@ fn handle_key(
         }
         (KeyCode::PageUp, _) => {
             if ui.palette_open() {
-                let n = palette_matches(palette_query(&ui)).len();
+                let n = palette_matches(palette_query(ui)).len();
                 if n > 0 {
                     ui.palette_sel = ui.palette_sel.saturating_sub(8);
                 }
@@ -2601,7 +3273,7 @@ fn handle_key(
         }
         (KeyCode::PageDown, _) => {
             if ui.palette_open() {
-                let n = palette_matches(palette_query(&ui)).len();
+                let n = palette_matches(palette_query(ui)).len();
                 if n > 0 {
                     ui.palette_sel = (ui.palette_sel + 8).min(n - 1);
                 }
@@ -2713,8 +3385,6 @@ fn ui_loop(
 
     while !quit {
         ui.tick = ui.tick.wrapping_add(1);
-        terminal.draw(|f| draw(&mut ui, f))?;
-
         // Drain progress and collect a finished flow.
         if ui.run.is_some() {
             let mut events = Vec::new();
@@ -2753,6 +3423,7 @@ fn ui_loop(
                             elapsed_ms: out.elapsed_ms,
                             report: out.report.as_ref().map(|p| p.display().to_string()),
                         });
+                        ui.seal_stream();
                         ui.push(Kind::Assistant, text);
                         if out.findings > 0 {
                             ui.push(
@@ -2761,12 +3432,19 @@ fn ui_loop(
                             );
                         }
                     }
-                    Err(e) => ui.push(Kind::Error, format!("flow failed: {e:#}")),
+                    Err(e) => {
+                        ui.seal_stream();
+                        ui.push(Kind::Error, format!("flow failed: {e:#}"));
+                    }
                 }
                 save_session(&mut ui);
                 ui.trail.clear();
             }
         }
+
+        // Draw after progress is applied so a tool call appears in the same
+        // frame the agent reports it, not one tick later.
+        terminal.draw(|f| draw(&mut ui, f))?;
 
         if !event::poll(Duration::from_millis(50))? {
             continue;
@@ -2832,6 +3510,10 @@ fn submit_instruction(ui: &mut Ui, config: &Config, line: String, handle: tokio:
         ));
         return;
     }
+    if ui.session_row.title == "Untitled" || ui.session_row.title.trim().is_empty() {
+        ui.session_row.title = clip(&line, 60);
+    }
+    ui.push(Kind::User, line.clone());
     // Prompt-first: if the operator has not named a target, take it from the
     // instruction before the intent card is built, so the warning and the
     // header already show the real destination.
@@ -2839,18 +3521,13 @@ fn submit_instruction(ui: &mut Ui, config: &Config, line: String, handle: tokio:
     let parsed = intent::parse_intent(&line);
     let (effective, gate_warning) = intent::resolve_offensive(ui.session.offensive, &parsed);
 
-    if ui.session_row.title == "Untitled" || ui.session_row.title.trim().is_empty() {
-        ui.session_row.title = clip(&line, 60);
-    }
-    ui.push(Kind::User, line.clone());
-    let intent_line = if parsed.defensive_only {
-        "reconnaissance only (the prompt restrains it)"
+    // Quiet by default: the header already says RECON or ACTIVE. Only say it
+    // when the instruction itself changed the reading, or detected a profile.
+    if parsed.defensive_only {
+        ui.notice("intent: reconnaissance only (the prompt restrains it)");
     } else if parsed.wants_offensive {
-        "active testing requested"
-    } else {
-        "as instructed"
-    };
-    ui.notice(format!("intent: {intent_line}"));
+        ui.notice("intent: active testing requested");
+    }
     if parsed.engagement_profile != intent::EngagementProfile::General {
         ui.notice(format!("profile: {:?}", parsed.engagement_profile));
     }
@@ -2869,14 +3546,9 @@ fn submit_instruction(ui: &mut Ui, config: &Config, line: String, handle: tokio:
     if let Some(w) = gate_warning {
         ui.notice(format!("note: {w}"));
     }
-    ui.notice(format!(
-        "offensive: {}",
-        if effective {
-            "allowed for this flow"
-        } else {
-            "disabled — reconnaissance only"
-        }
-    ));
+    if effective {
+        ui.notice("offensive: allowed for this flow");
+    }
     save_session(ui);
     start_flow(ui, config, &line, effective, handle);
     save_session(ui);
@@ -3046,6 +3718,59 @@ mod tests {
     }
 
     #[test]
+    fn model_text_streams_into_one_block_and_tools_close_in_place() {
+        let mut ui = test_ui();
+        ui.entries.clear();
+        ui.stream_text("researcher", "Fingerprinting the host.");
+        ui.stream_text("researcher", "Checking TLS next.");
+        assert_eq!(ui.entries.len(), 1, "model steps append to one block");
+        assert!(ui.entries[0].text.contains("Fingerprinting"));
+        assert!(ui.entries[0].text.contains("Checking TLS"));
+        assert!(ui.streaming);
+
+        ui.tool_started("http_get  https://example.com");
+        assert!(!ui.streaming, "a tool call closes the text stream");
+        assert_eq!(ui.entries.last().unwrap().status, Status::Running);
+
+        ui.tool_finished("http_get", "http_get · 120ms · 200 OK", true);
+        assert_eq!(ui.entries.len(), 2, "finish updates the live line in place");
+        assert_eq!(ui.entries.last().unwrap().status, Status::Done);
+        assert!(ui.entries.last().unwrap().text.contains("200 OK"));
+    }
+
+    fn flat_transcript(ui: &Ui) -> String {
+        transcript_lines(ui, 100, false)
+            .iter()
+            .map(|l| {
+                l.spans
+                    .iter()
+                    .map(|s| s.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn a_running_tool_renders_an_animated_glyph_and_a_live_caret() {
+        let mut ui = test_ui();
+        ui.entries.clear();
+        ui.tick = 3;
+        ui.stream_text("researcher", "Reading the certificate chain.");
+        assert!(
+            flat_transcript(&ui).contains('▊'),
+            "streaming text shows a caret"
+        );
+
+        ui.tool_started("tls_inspect  example.com:443");
+        let flat = flat_transcript(&ui);
+        assert!(
+            flat.contains(spinner(3)),
+            "running tool shows the spinner: {flat}"
+        );
+    }
+
+    #[test]
     fn the_new_layout_renders_header_sidebar_composer_and_transcript() {
         let mut ui = test_ui();
         ui.push(Kind::User, "check TLS and headers");
@@ -3061,7 +3786,7 @@ mod tests {
             "#off",
             "example.com",
             "operation",
-            "message",
+            "prompt",
             "check TLS",
         ] {
             assert!(text.contains(expected), "missing {expected:?} in {text:?}");
@@ -3213,7 +3938,7 @@ mod tests {
 
     #[test]
     fn session_picker_filters_by_title_target_or_id() {
-        let mut ui = test_ui();
+        let ui = test_ui();
         let beta = ui.db.create_session("Beta assessment").unwrap();
         let items = ui.db.list_sessions(10).unwrap();
         let mut picker = SessionPicker {
@@ -3286,7 +4011,23 @@ mod tests {
             .collect();
         assert!(text.contains("sessions"), "{text:?}");
         assert!(text.contains("A different investigation") || text.contains("Test session"));
-        assert!(text.contains(&other.id[..8]), "session ids are visible");
+        assert!(text.contains('*'), "the current session is marked");
+
+        // At a wide breakpoint the id column is restored.
+        let backend = TestBackend::new(150, 32);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| draw(&mut ui, f)).unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(
+            text.contains(&other.id[..8]),
+            "session ids are visible: {text:?}"
+        );
     }
 
     #[test]

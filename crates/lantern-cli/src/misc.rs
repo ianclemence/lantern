@@ -81,8 +81,15 @@ pub fn delete_flow(config: &Config, flow_id: &str, yes: bool) -> anyhow::Result<
     if workdir.is_dir() {
         let _ = std::fs::remove_dir_all(&workdir);
     }
-    let report = config.paths.reports().join(format!("{flow_id}.md"));
-    let report_removed = report.is_file() && std::fs::remove_file(&report).is_ok();
+    // Remove the published report (per-target folder) and, for older flows,
+    // the original `<data root>/reports/<flow>.md` location.
+    let published = config
+        .paths
+        .report_path(&flow.target, flow.created_at, flow_id);
+    let legacy = config.paths.reports().join(format!("{flow_id}.md"));
+    let report_removed = [published, legacy]
+        .iter()
+        .any(|p| p.is_file() && std::fs::remove_file(p).is_ok());
 
     Ok(format!(
         "deleted {flow_id}: {} command(s), {} event(s), {} artifact row(s) ({} file(s) \
@@ -98,6 +105,76 @@ pub fn delete_flow(config: &Config, flow_id: &str, yes: bool) -> anyhow::Result<
         },
         if report_removed { "removed" } else { "none" },
     ))
+}
+
+/// Published report files, newest first: the per-target folders are walked
+/// one level deep, plus any top-level `.md` for hand-placed reports.
+fn published_files(config: &Config) -> Vec<(PathBuf, std::time::SystemTime)> {
+    let dir = config.paths.reports_public();
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file() && path.extension().is_some_and(|e| e == "md") {
+            if let Ok(meta) = entry.metadata() {
+                out.push((path, meta.modified().unwrap_or(std::time::UNIX_EPOCH)));
+            }
+        } else if path.is_dir() {
+            if let Ok(inner) = std::fs::read_dir(&path) {
+                for f in inner.flatten() {
+                    let p = f.path();
+                    if p.extension().is_some_and(|e| e == "md") {
+                        if let Ok(meta) = f.metadata() {
+                            out.push((p, meta.modified().unwrap_or(std::time::UNIX_EPOCH)));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out.sort_by(|a, b| b.1.cmp(&a.1));
+    out
+}
+
+/// A transcript-safe listing (no direct stdout): chat renders this inside its
+/// own viewport, the CLI prints it verbatim.
+pub fn reports_text(config: &Config, limit: usize) -> anyhow::Result<String> {
+    let dir = config.paths.reports_public();
+    let files = published_files(config);
+    let mut s = format!("published reports: {}\n", dir.display());
+    if files.is_empty() {
+        s.push_str("  (none yet - run an instruction and the report lands here)");
+        return Ok(s);
+    }
+    for (path, _) in files.iter().take(limit) {
+        let rel = path.strip_prefix(&dir).unwrap_or(path);
+        let mut line = format!("  {}\n", rel.display());
+        if let Ok(meta) = std::fs::metadata(path) {
+            line.push_str(&format!("      {:.1} KB\n", meta.len() as f64 / 1024.0));
+            s.push_str(&line);
+        } else {
+            s.push_str(&line);
+        }
+    }
+    if files.len() > limit {
+        s.push_str(&format!("  … {} more\n", files.len() - limit));
+    }
+    Ok(s)
+}
+
+pub fn reports(config: &Config, open: bool) -> anyhow::Result<()> {
+    let dir = config.paths.reports_public();
+    print!("{}", reports_text(config, 20)?);
+    if open {
+        let _ = std::fs::create_dir_all(&dir);
+        match std::process::Command::new("xdg-open").arg(&dir).spawn() {
+            Ok(_) => println!("opened {}", dir.display()),
+            Err(e) => println!("could not open a file manager ({e}); the folder is above"),
+        }
+    }
+    Ok(())
 }
 
 pub fn report(config: &Config, flow_id: &str, out: Option<PathBuf>) -> anyhow::Result<()> {

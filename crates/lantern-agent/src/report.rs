@@ -262,11 +262,19 @@ pub fn build(db: &Db, flow_id: &str) -> anyhow::Result<String> {
     Ok(s)
 }
 
-/// Write the report under `<data root>/reports/<flow>.md`.
+/// Publish the report where an operator can find it without knowing the data
+/// root: `~/lantern-reports/<target>/<timestamp>_<flow>.md`.
 pub fn write(config: &Config, db: &Db, flow_id: &str) -> anyhow::Result<PathBuf> {
     let text = build(db, flow_id)?;
-    std::fs::create_dir_all(config.paths.reports())?;
-    let path = config.paths.reports().join(format!("{flow_id}.md"));
+    let flow = db
+        .get_flow(flow_id)?
+        .ok_or_else(|| anyhow::anyhow!("flow {flow_id} vanished before its report was written"))?;
+    let path = config
+        .paths
+        .report_path(&flow.target, flow.created_at, flow_id);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
     std::fs::write(&path, text)?;
     Ok(path)
 }
@@ -288,7 +296,8 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&root);
         let mut config = Config::load().unwrap();
-        config.paths = Paths::new(root);
+        config.paths = Paths::new(root.clone());
+        config.paths.set_published_reports(root.join("published"));
         config.paths.ensure().unwrap();
         let db = Db::open(&config.paths.db()).unwrap();
         let flow = db

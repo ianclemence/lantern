@@ -314,6 +314,7 @@ for the full picture.
 | go offline | `LANTERN_OFFLINE=1` (network steps skip, `--dry-run` still works) |
 
 Everything a run produces sits under one root, `~/.local/share/lantern`:
-the SQLite database, `reports/<flow>.md`, audit traces, logs, artifacts and
-per-flow working directories. `LANTERN_DATA_ROOT` moves it; `lantern doctor`
+the SQLite database, audit traces, logs, artifacts and per-flow working
+directories. Reports are published in `~/lantern-reports/<target>/`, named for
+the target and time; `lantern reports [--open]` lists them. `LANTERN_DATA_ROOT` moves it; `lantern doctor`
 prints where it is and how full it is.

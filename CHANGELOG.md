@@ -4,6 +4,41 @@ All notable changes to lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.1.17] - 2026-11-28
+
+### Added
+
+- **A live, streaming transcript.** Each model step, tool call (with its
+  arguments), tool result (with duration) and delegated sub-task now arrives
+  as its own progress event and is rendered while it happens. Model text from
+  consecutive steps accumulates into one streamed block with a blinking caret;
+  a running tool shows an animated braille spinner and is replaced in place by
+  its result (`✓ tool · 142ms · 200 OK`). The activity bar above the composer
+  shows a sliding pulse, the active role, action, step/tool/token counts and
+  elapsed time.
+- `lantern reports [--open]` and `/reports` in chat list published reports.
+  Reports now live in `~/lantern-reports/<target>/<timestamp>_<flow>.md`
+  instead of being buried under the hidden data root. `LANTERN_REPORTS_DIR`
+  overrides the location.
+
+### Changed
+
+- Restyled the TUI after the ratatui showcase conventions: rounded panels,
+  aligned role gutters, quiet user-message bands, key-hint badges, status
+  pills, a subtle selection highlight in the palette and session picker, and
+  a structured sidebar (`TARGET`, `SCOPE`, `RUNNING`, `ACTIVITY`, `LAST RUN`,
+  `BUDGET`, `KEYS`).
+- Role progress is quieter: `planner started` / `planner finished` rather than
+  duplicated glyphs, and default intent/offensive notices are only shown when
+  the instruction actually changes them.
+
+### Fixed
+
+- The running tool line no longer leaves a stale "running" entry after it
+  finishes; results replace the live line in place.
+- Deleting a flow removes its published report from the new location as well
+  as the legacy `reports/<flow>.md`.
+
 ## [0.1.16] - 2026-11-28
 
 ### Changed

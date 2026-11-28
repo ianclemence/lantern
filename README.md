@@ -138,6 +138,7 @@ lantern chat -c                                  # resume the most recent sessio
 lantern chat --session ses_...                   # resume a specific session
 lantern session list|new|show|rename|delete|export
 lantern flows                                    # id, status, target, created, scope
+lantern reports [--open]                           # published reports, newest first
 lantern report <flow-id> [--out report.md]        # markdown, from the database, no model call
 lantern delete <flow-id> --yes                     # permanently remove one flow, every row and file
 lantern tools                                     # every tool and its gate
@@ -403,6 +404,24 @@ never deletes the conversation that produced it.
 | **Delete** | `/delete-session [id]` or `d` in the picker | permanently removes the conversation transcript. Deleting the current session creates a fresh one. |
 | **Flow history** | `/flows` | lists runs (id, status, target); `/delete <flow-id> yes` removes only that flow and its artifacts. |
 
+### Live transcript
+
+While a flow runs, the transcript is the source of truth, not a role banner:
+
+- every model step's text streams into the open block, with a caret while it is
+  still being written;
+- every tool call appears with its primary argument (`http_probe
+  http://127.0.0.1:8765/`), then the running line is replaced in place by its
+  result, duration and a short summary (`✓ tool · 65ms · 200 OK`);
+- delegated sub-tasks are nested under their parent;
+- the activity bar shows a moving pulse, the active role, the current action,
+  live step/tool/token counts and elapsed time.
+
+The same information is in the sidebar (`RUNNING` and `ACTIVITY`), which is
+useful when the transcript is scrolled back. Reports are written separately:
+`~/lantern-reports/<target>/<timestamp>_<flow>.md`; `lantern reports` lists
+them and `lantern reports --open` opens the folder.
+
 Outside chat:
 
 ```sh
@@ -542,8 +561,16 @@ the preferences file; `default` restores the provider's own default.
 ├── traces/              # JSONL audit trace, pruned by age
 ├── artifacts/           # raw tool output per flow, gzip-compressed after 7 days
 ├── flows/<flow-id>/     # per-flow working directory (code_run's one writable path)
-└── reports/<flow-id>.md
+└── reports/             # legacy location; new reports go to the published folder
 ```
+
+Reports are deliverables, so they are published **outside** the hidden data
+root at `~/lantern-reports/<target>/<timestamp>_<flow>.md` - the folder opens
+directly in a file manager and each file is named for its target and time.
+`lantern reports [--open]` lists them; `LANTERN_REPORTS_DIR` moves the folder.
+The rest of the run's state sits under `~/.local/share/lantern`:
+the SQLite database, audit traces, logs, artifacts and per-flow working
+directories.
 
 The tools directory lives **outside** this root. Storage rules, in order:
 writes refuse before `LANTERN_DATA_CAP_MB`; `lantern setup` alone refuses to

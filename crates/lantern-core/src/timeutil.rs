@@ -24,6 +24,21 @@ pub fn rfc3339_now() -> String {
     rfc3339(now())
 }
 
+/// A filename-safe local timestamp: `2026-11-28_16-30-05`. Used for report
+/// names so a folder of reports sorts chronologically on its own.
+pub fn filename_stamp(ts: i64) -> String {
+    let t = OffsetDateTime::from_unix_timestamp(ts).unwrap_or_else(|_| OffsetDateTime::now_utc());
+    format!(
+        "{:04}-{:02}-{:02}_{:02}-{:02}-{:02}",
+        t.year(),
+        u8::from(t.month()),
+        t.day(),
+        t.hour(),
+        t.minute(),
+        t.second()
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
