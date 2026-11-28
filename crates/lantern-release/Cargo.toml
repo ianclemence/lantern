@@ -1,0 +1,19 @@
+[package]
+name = "lantern-release"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Builds the signed artifacts a lantern release is published with"
+
+[[bin]]
+name = "lantern-release"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+ed25519-dalek.workspace = true
+sha2.workspace = true
+hex.workspace = true
+# Entropy for `keygen` only: the private key is made here and never leaves
+# this binary. Already in the dependency tree, so no new code to audit.
+getrandom = "0.2"

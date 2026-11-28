@@ -61,7 +61,10 @@ async fn fetch(
         // unbounded read here is the DoS surface multiplied by the whole
         // wordlist. Only the byte count is needed, so the cap can be
         // generous without ever keeping the data around.
-        None => crate::fetch::read_capped_body(resp, 1024 * 1024).await.0.len(),
+        None => crate::fetch::read_capped_body(resp, 1024 * 1024)
+            .await
+            .0
+            .len(),
     };
     Some((status, len, ctype, location, url))
 }
@@ -277,7 +280,9 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
             loop {
-                let Ok((mut sock, _)) = listener.accept().await else { break };
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
                 let mut buf = [0u8; 2048];
                 let n = sock.read(&mut buf).await.unwrap_or(0);
                 let req = String::from_utf8_lossy(&buf[..n]);
@@ -293,7 +298,10 @@ mod tests {
                     p if p.starts_with("/admin") => {
                         ("200 OK", "<html><title>Admin</title>secret panel</html>")
                     }
-                    _ => ("404 Not Found", "<html><body>not found page, uniform size</body></html>"),
+                    _ => (
+                        "404 Not Found",
+                        "<html><body>not found page, uniform size</body></html>",
+                    ),
                 };
                 let resp = format!(
                     "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -328,12 +336,17 @@ mod tests {
             "should find /admin: {hits:?}"
         );
         assert!(
-            !hits.iter().any(|h| h["path"] == "/nope" || h["path"] == "/missing"),
+            !hits
+                .iter()
+                .any(|h| h["path"] == "/nope" || h["path"] == "/missing"),
             "404s must be filtered: {hits:?}"
         );
         // The soft-404 filter must not report the bogus probe itself.
         assert!(!hits.iter().any(|h| {
-            h["path"].as_str().unwrap_or_default().contains("lantern-does-not")
+            h["path"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("lantern-does-not")
         }));
     }
 
@@ -342,10 +355,7 @@ mod tests {
         let addr = spawn_server().await;
         let ctx = super::super::test_ctx();
         let out = DirBrute
-            .execute(
-                json!({"url": format!("http://{addr}"), "limit": 40}),
-                &ctx,
-            )
+            .execute(json!({"url": format!("http://{addr}"), "limit": 40}), &ctx)
             .await
             .expect("dirb");
         assert_eq!(out.data["probed"], 40);
@@ -355,7 +365,10 @@ mod tests {
     #[tokio::test]
     async fn refuses_out_of_scope() {
         let err = DirBrute
-            .execute(json!({"url": "https://example.org"}), &super::super::test_ctx())
+            .execute(
+                json!({"url": "https://example.org"}),
+                &super::super::test_ctx(),
+            )
             .await
             .unwrap_err();
         assert!(err.to_string().contains("scope"), "got: {err}");

@@ -106,9 +106,12 @@ impl Tool for GraphQlIntrospect {
             };
 
             let query_type = schema.pointer("/queryType/name").and_then(|v| v.as_str());
-            let mutation_type = schema.pointer("/mutationType/name").and_then(|v| v.as_str());
-            let subscription_type =
-                schema.pointer("/subscriptionType/name").and_then(|v| v.as_str());
+            let mutation_type = schema
+                .pointer("/mutationType/name")
+                .and_then(|v| v.as_str());
+            let subscription_type = schema
+                .pointer("/subscriptionType/name")
+                .and_then(|v| v.as_str());
 
             let type_names: Vec<String> = schema
                 .get("types")
@@ -126,7 +129,8 @@ impl Tool for GraphQlIntrospect {
                 })
                 .unwrap_or_default();
 
-            let summary = format!(
+            let summary =
+                format!(
                 "graphql_introspect: {url} - introspection ENABLED, {} named type(s), query={}, \
                  mutation={}{}",
                 type_names.len(),
@@ -159,7 +163,10 @@ mod tests {
     #[tokio::test]
     async fn refuses_out_of_scope() {
         let err = GraphQlIntrospect
-            .execute(json!({"url": "https://example.org/graphql"}), &super::super::test_ctx())
+            .execute(
+                json!({"url": "https://example.org/graphql"}),
+                &super::super::test_ctx(),
+            )
             .await
             .unwrap_err();
         assert!(err.to_string().contains("scope"), "got: {err}");
@@ -210,7 +217,10 @@ mod tests {
         assert_eq!(out.data["introspection_enabled"], true);
         assert_eq!(out.data["mutation_type"], "Mutation");
         let types = out.data["types"].as_array().unwrap();
-        assert!(!types.iter().any(|t| t.as_str() == Some("__Schema")), "meta types must be filtered");
+        assert!(
+            !types.iter().any(|t| t.as_str() == Some("__Schema")),
+            "meta types must be filtered"
+        );
         assert_eq!(out.data["type_count"], 3);
     }
 
@@ -223,7 +233,8 @@ mod tests {
             if let Ok((mut sock, _)) = listener.accept().await {
                 let mut buf = [0u8; 4096];
                 let _ = sock.read(&mut buf).await;
-                let body = json!({"errors": [{"message": "introspection is disabled"}]}).to_string();
+                let body =
+                    json!({"errors": [{"message": "introspection is disabled"}]}).to_string();
                 let resp = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     body.len(),

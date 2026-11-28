@@ -38,16 +38,29 @@ const PACKAGES: &[(&str, &str)] = &[
 const BUILD_PACKAGES: &[&str] = &["build-essential", "libssl-dev", "zlib1g-dev", "git"];
 
 /// Provisioning needs a handful of binaries the agent never runs.
-const PROVISION_TOOLS: &[&str] =
-    &["git", "gcc", "make", "configure", "sudo", "apt-get", "gpg", "dpkg", "pip3"];
+const PROVISION_TOOLS: &[&str] = &[
+    "git",
+    "gcc",
+    "make",
+    "configure",
+    "sudo",
+    "apt-get",
+    "gpg",
+    "dpkg",
+    "pip3",
+];
 
 /// The AD/Impacket-style binaries `lantern setup` tries to get onto PATH via
 /// `pip3 install --user`, since none of them ship as exact-named distribution
 /// packages (Debian's `python3-impacket` renames the scripts with an
 /// `impacket-` prefix, which would not match what the host-tool adapters
 /// actually invoke).
-const AD_TOOL_BINS: &[&str] =
-    &["GetUserSPNs.py", "GetNPUsers.py", "crackmapexec", "bloodhound-python"];
+const AD_TOOL_BINS: &[&str] = &[
+    "GetUserSPNs.py",
+    "GetNPUsers.py",
+    "crackmapexec",
+    "bloodhound-python",
+];
 const AD_PIP_PACKAGES: &[&str] = &["impacket", "crackmapexec", "bloodhound"];
 
 /// kube-hunter ships only as a pip package (and a container image this
@@ -96,10 +109,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
             "not usable - system packages will be reported, not installed"
         }
     );
-    println!(
-        "  templates : {}",
-        templates.display()
-    );
+    println!("  templates : {}", templates.display());
     if config.offline {
         println!("  mode      : offline - network steps are skipped");
     }
@@ -125,7 +135,11 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     // The john build directory joins the restricted PATH up front: the resolver
     // only checks the string now and the directory exists by the time we build.
     let mut path = config.restricted_path.clone();
-    for dir in [tools_dir.join("bin"), tools_dir.join("john"), tools_dir.join(".build/john/src")] {
+    for dir in [
+        tools_dir.join("bin"),
+        tools_dir.join("john"),
+        tools_dir.join(".build/john/src"),
+    ] {
         path.push(':');
         path.push_str(&dir.display().to_string());
     }
@@ -159,7 +173,9 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         }
     } else if !sudo {
         for (bin, pkg) in &wanted {
-            warn(&format!("{bin}: missing and sudo is not usable - install `{pkg}`"));
+            warn(&format!(
+                "{bin}: missing and sudo is not usable - install `{pkg}`"
+            ));
         }
     } else {
         let pkgs: Vec<String> = wanted.iter().map(|(_, p)| (*p).to_string()).collect();
@@ -184,11 +200,19 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
                     "apt-get install {} (build toolchain)",
                     missing_build.join(" ")
                 ));
-                apt_install(&mut ctx, &missing_build.iter().map(|s| s.to_string()).collect::<Vec<_>>())
-                    .await?;
+                apt_install(
+                    &mut ctx,
+                    &missing_build
+                        .iter()
+                        .map(|s| s.to_string())
+                        .collect::<Vec<_>>(),
+                )
+                .await?;
             } else {
                 for p in &missing_build {
-                    warn(&format!("`{p}` is missing and cannot be installed automatically"));
+                    warn(&format!(
+                        "`{p}` is missing and cannot be installed automatically"
+                    ));
                 }
             }
         }
@@ -259,22 +283,44 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     }
 
     // 8. Active Directory tooling (Impacket, crackmapexec, bloodhound-python) --
-    let ad_missing: Vec<&str> =
-        AD_TOOL_BINS.iter().copied().filter(|b| resolve(&config, b).is_err()).collect();
+    let ad_missing: Vec<&str> = AD_TOOL_BINS
+        .iter()
+        .copied()
+        .filter(|b| resolve(&config, b).is_err())
+        .collect();
     if ad_missing.is_empty() {
         ok("AD tooling (impacket, crackmapexec, bloodhound-python)");
     } else if config.offline {
-        skipped(&format!("AD tooling: offline mode, not installed ({})", ad_missing.join(", ")));
+        skipped(&format!(
+            "AD tooling: offline mode, not installed ({})",
+            ad_missing.join(", ")
+        ));
     } else if resolve(&config, "pip3").is_err() {
         warn(&format!(
             "AD tooling: pip3 unavailable - install manually with pip: {}",
             AD_PIP_PACKAGES.join(" ")
         ));
     } else {
-        installing(&format!("AD tooling (pip3 install --user {})", AD_PIP_PACKAGES.join(" ")));
-        let mut args = vec!["install".to_string(), "--user".to_string(), "--quiet".to_string()];
+        installing(&format!(
+            "AD tooling (pip3 install --user {})",
+            AD_PIP_PACKAGES.join(" ")
+        ));
+        let mut args = vec![
+            "install".to_string(),
+            "--user".to_string(),
+            "--quiet".to_string(),
+        ];
         args.extend(AD_PIP_PACKAGES.iter().map(|s| s.to_string()));
-        match run_cmd(&mut ctx, "setup", "pip3", &args, Duration::from_secs(600), None).await {
+        match run_cmd(
+            &mut ctx,
+            "setup",
+            "pip3",
+            &args,
+            Duration::from_secs(600),
+            None,
+        )
+        .await
+        {
             Ok(_) => {
                 let still_missing: Vec<&str> = AD_TOOL_BINS
                     .iter()
@@ -295,19 +341,41 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     }
 
     // 9. kube-hunter -----------------------------------------------------------
-    let k8s_missing: Vec<&str> =
-        K8S_TOOL_BINS.iter().copied().filter(|b| resolve(&config, b).is_err()).collect();
+    let k8s_missing: Vec<&str> = K8S_TOOL_BINS
+        .iter()
+        .copied()
+        .filter(|b| resolve(&config, b).is_err())
+        .collect();
     if k8s_missing.is_empty() {
         ok("kube-hunter");
     } else if config.offline {
         skipped("kube-hunter: offline mode, not installed");
     } else if resolve(&config, "pip3").is_err() {
-        warn(&format!("kube-hunter: pip3 unavailable - install manually: pip install {}", K8S_PIP_PACKAGES.join(" ")));
+        warn(&format!(
+            "kube-hunter: pip3 unavailable - install manually: pip install {}",
+            K8S_PIP_PACKAGES.join(" ")
+        ));
     } else {
-        installing(&format!("kube-hunter (pip3 install --user {})", K8S_PIP_PACKAGES.join(" ")));
-        let mut args = vec!["install".to_string(), "--user".to_string(), "--quiet".to_string()];
+        installing(&format!(
+            "kube-hunter (pip3 install --user {})",
+            K8S_PIP_PACKAGES.join(" ")
+        ));
+        let mut args = vec![
+            "install".to_string(),
+            "--user".to_string(),
+            "--quiet".to_string(),
+        ];
         args.extend(K8S_PIP_PACKAGES.iter().map(|s| s.to_string()));
-        match run_cmd(&mut ctx, "setup", "pip3", &args, Duration::from_secs(600), None).await {
+        match run_cmd(
+            &mut ctx,
+            "setup",
+            "pip3",
+            &args,
+            Duration::from_secs(600),
+            None,
+        )
+        .await
+        {
             Ok(_) if resolve(&config, "kube-hunter").is_ok() => ok("kube-hunter installed"),
             Ok(_) => warn("kube-hunter: still missing after pip install"),
             Err(e) => warn(&format!("kube-hunter: pip install failed: {e:#}")),
@@ -542,7 +610,15 @@ async fn apt_install(ctx: &mut ToolCtx, pkgs: &[String]) -> anyhow::Result<()> {
     ];
     args.extend(pkgs.iter().cloned());
     // `sudo` is the binary; its arguments are argv elements, never a command line.
-    run_cmd(ctx, "setup", "sudo", &args, Duration::from_secs(1_800), None).await?;
+    run_cmd(
+        ctx,
+        "setup",
+        "sudo",
+        &args,
+        Duration::from_secs(1_800),
+        None,
+    )
+    .await?;
     Ok(())
 }
 
@@ -600,7 +676,9 @@ async fn build_john(ctx: &mut ToolCtx, config: &Config) -> anyhow::Result<()> {
     .await
     .with_context(|| format!("running {}", configure.display()))?;
 
-    let jobs = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
+    let jobs = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(2);
     run_cmd(
         ctx,
         "setup",
@@ -614,7 +692,10 @@ async fn build_john(ctx: &mut ToolCtx, config: &Config) -> anyhow::Result<()> {
     let run_dir = build.join("run");
     let target = config.tools_dir.join("john");
     if !run_dir.join("john").is_file() {
-        bail!("build finished but {} is missing", run_dir.join("john").display());
+        bail!(
+            "build finished but {} is missing",
+            run_dir.join("john").display()
+        );
     }
     if target.exists() {
         std::fs::remove_dir_all(&target).ok();
@@ -628,9 +709,13 @@ async fn build_john(ctx: &mut ToolCtx, config: &Config) -> anyhow::Result<()> {
 
 async fn install_nuclei(tools_dir: &Path) -> anyhow::Result<()> {
     let arch = zip_arch(std::env::consts::ARCH).with_context(|| {
-        format!("no nuclei release build for architecture `{}`", std::env::consts::ARCH)
+        format!(
+            "no nuclei release build for architecture `{}`",
+            std::env::consts::ARCH
+        )
     })?;
-    let releases = fetch("https://api.github.com/repos/projectdiscovery/nuclei/releases/latest").await?;
+    let releases =
+        fetch("https://api.github.com/repos/projectdiscovery/nuclei/releases/latest").await?;
     let meta: serde_json::Value =
         serde_json::from_slice(&releases).context("parsing the release metadata")?;
     let tag = meta
@@ -643,7 +728,9 @@ async fn install_nuclei(tools_dir: &Path) -> anyhow::Result<()> {
         "https://github.com/projectdiscovery/nuclei/releases/download/{tag}/nuclei_{version}_linux_{arch}.zip"
     );
     tracing::info!(%url, "fetching nuclei");
-    let zip = fetch(&url).await.with_context(|| format!("downloading {url}"))?;
+    let zip = fetch(&url)
+        .await
+        .with_context(|| format!("downloading {url}"))?;
 
     let dest = tools_dir.join("bin/nuclei");
     extract_member(&zip, "nuclei", &dest)?;
@@ -701,7 +788,12 @@ async fn install_testssl(ctx: &mut ToolCtx, dest: &Path) -> anyhow::Result<()> {
 }
 
 async fn clone_templates(ctx: &mut ToolCtx, templates: &Path) -> anyhow::Result<()> {
-    if templates.exists() && templates.read_dir().map(|mut d| d.next().is_some()).unwrap_or(true) {
+    if templates.exists()
+        && templates
+            .read_dir()
+            .map(|mut d| d.next().is_some())
+            .unwrap_or(true)
+    {
         // A half-finished clone would only fail again: start clean.
         std::fs::remove_dir_all(templates).ok();
     }
@@ -881,7 +973,8 @@ fn extract_member(zip_bytes: &[u8], member: &str, dest: &Path) -> anyhow::Result
         .by_name(member)
         .with_context(|| format!("archive member `{member}` not found"))?;
     let mut buf = Vec::new();
-    file.read_to_end(&mut buf).context("reading the archive member")?;
+    file.read_to_end(&mut buf)
+        .context("reading the archive member")?;
     drop(file);
     std::fs::write(dest, &buf).with_context(|| format!("writing {}", dest.display()))?;
     use std::os::unix::fs::PermissionsExt;
@@ -916,10 +1009,7 @@ mod tests {
             .name()
             .unwrap_or("main")
             .replace("::", "_");
-        std::env::temp_dir().join(format!(
-            "lantern-{prefix}-{}-{thread}",
-            std::process::id()
-        ))
+        std::env::temp_dir().join(format!("lantern-{prefix}-{}-{thread}", std::process::id()))
     }
 
     #[test]
@@ -970,7 +1060,10 @@ mod tests {
         }
         let bins: Vec<&str> = PACKAGES.iter().map(|(b, _)| *b).collect();
         for built in ["john", "nuclei", "msfconsole"] {
-            assert!(!bins.contains(&built), "{built} is provisioned, not packaged");
+            assert!(
+                !bins.contains(&built),
+                "{built} is provisioned, not packaged"
+            );
         }
     }
 
@@ -1050,7 +1143,10 @@ mod tests {
 
         install_link(&bin, &link, &build).expect("first install");
         assert_eq!(std::fs::read_link(&link).unwrap(), build);
-        assert!(!bin.join(".lantern.new").exists(), "temporary name left behind");
+        assert!(
+            !bin.join(".lantern.new").exists(),
+            "temporary name left behind"
+        );
 
         // rebuilt somewhere else: the link follows in one step, and there is
         // no moment where the name is missing
@@ -1084,14 +1180,20 @@ mod tests {
         // The old check compared the *build* directory against PATH, so a
         // properly installed symlink kept reporting itself as missing.
         let searched = std::ffi::OsStr::new("/usr/bin:/home/u/.local/bin");
-        assert!(path_searches(Some(searched), Path::new("/home/u/.local/bin")));
+        assert!(path_searches(
+            Some(searched),
+            Path::new("/home/u/.local/bin")
+        ));
         assert!(!path_searches(
             Some(searched),
             Path::new("/home/u/lantern/target/release")
         ));
         assert!(!path_searches(None, Path::new("/home/u/.local/bin")));
         assert!(
-            path_searches(Some(std::ffi::OsStr::new("/home/u/.local/bin/")), Path::new("/home/u/.local/bin")),
+            path_searches(
+                Some(std::ffi::OsStr::new("/home/u/.local/bin/")),
+                Path::new("/home/u/.local/bin")
+            ),
             "a trailing slash names the same directory"
         );
     }

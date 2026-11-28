@@ -28,7 +28,10 @@ impl Scope {
     /// Parse a comma/whitespace separated scope specification.
     pub fn parse(spec: &str) -> Result<Self> {
         let mut scope = Self::new();
-        for raw in spec.split([',', ' ', '\t', '\n']).filter(|s| !s.trim().is_empty()) {
+        for raw in spec
+            .split([',', ' ', '\t', '\n'])
+            .filter(|s| !s.trim().is_empty())
+        {
             scope.add(raw)?;
         }
         if scope.entries.is_empty() {
@@ -51,7 +54,9 @@ impl Scope {
                 .map_err(|_| CoreError::Config(format!("invalid prefix in scope: {entry}")))?;
             let max = if ip.is_ipv4() { 32 } else { 128 };
             if prefix > max {
-                return Err(CoreError::Config(format!("prefix /{prefix} out of range for {ip}")));
+                return Err(CoreError::Config(format!(
+                    "prefix /{prefix} out of range for {ip}"
+                )));
             }
             self.entries.push(ScopeEntry::Net { ip, prefix });
             return Ok(());
@@ -61,7 +66,8 @@ impl Scope {
             self.entries.push(ScopeEntry::Net { ip, prefix });
             return Ok(());
         }
-        self.entries.push(ScopeEntry::Host(entry.to_ascii_lowercase()));
+        self.entries
+            .push(ScopeEntry::Host(entry.to_ascii_lowercase()));
         Ok(())
     }
 
@@ -98,14 +104,18 @@ impl Scope {
         // `example.com/path` and `10.0.0.1/24/x` both fall through to the
         // ordinary host/IP handling below instead).
         if let Some((addr, prefix)) = after_scheme.split_once('/') {
-            if !prefix.is_empty() && !prefix.contains('/') && prefix.chars().all(|c| c.is_ascii_digit()) {
+            if !prefix.is_empty()
+                && !prefix.contains('/')
+                && prefix.chars().all(|c| c.is_ascii_digit())
+            {
                 if let (Ok(ip), Ok(prefix)) = (addr.parse::<IpAddr>(), prefix.parse::<u8>()) {
                     let max = if ip.is_ipv4() { 32 } else { 128 };
                     if prefix <= max {
                         return self.entries.iter().any(|e| match e {
-                            ScopeEntry::Net { ip: net, prefix: net_prefix } => {
-                                prefix >= *net_prefix && in_net(ip, *net, *net_prefix)
-                            }
+                            ScopeEntry::Net {
+                                ip: net,
+                                prefix: net_prefix,
+                            } => prefix >= *net_prefix && in_net(ip, *net, *net_prefix),
                             ScopeEntry::Host(_) => false,
                         });
                     }
@@ -177,7 +187,13 @@ fn strip_port(s: &str) -> &str {
     }
     match s.rsplit_once(':') {
         // A real port suffix: no further colons on the left, digits on the right.
-        Some((host, port)) if !host.contains(':') && !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) => host,
+        Some((host, port))
+            if !host.contains(':')
+                && !port.is_empty()
+                && port.chars().all(|c| c.is_ascii_digit()) =>
+        {
+            host
+        }
         _ => s,
     }
 }
@@ -269,7 +285,10 @@ mod tests {
         // 256 — was incorrectly accepted. It must now be rejected: the
         // target's own prefix has to be at least as narrow as the entry's.
         let s = Scope::parse("10.0.0.0/24").unwrap();
-        assert!(!s.allows("10.0.0.0/8"), "a supernet must never pass a narrower scope");
+        assert!(
+            !s.allows("10.0.0.0/8"),
+            "a supernet must never pass a narrower scope"
+        );
         assert!(!s.allows("10.0.0.0/0"));
         assert!(!s.allows("0.0.0.0/0"));
     }

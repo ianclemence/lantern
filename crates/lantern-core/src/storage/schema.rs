@@ -6,7 +6,7 @@
 //! - Embeddings live as little-endian f32 BLOBs; similarity is computed in Rust.
 //! - FTS5 gives keyword search; it degrades to `LIKE` if unavailable.
 
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 pub const DDL: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -108,16 +108,59 @@ CREATE TABLE IF NOT EXISTS artifacts (
 );
 CREATE INDEX IF NOT EXISTS idx_artifacts_expiry ON artifacts(expires_at);
 
+-- L1 memory: distilled, durable statements. The columns after created_at are
+-- the layered-memory additions (priority, scene, provenance, version); the
+-- same table keeps old rows readable after the schema-4 migration.
 CREATE TABLE IF NOT EXISTS memory (
-    id        INTEGER PRIMARY KEY AUTOINCREMENT,
-    scope     TEXT NOT NULL DEFAULT 'global',
-    kind      TEXT NOT NULL,
-    text      TEXT NOT NULL,
-    embedding BLOB,
-    hits      INTEGER NOT NULL DEFAULT 0,
-    created_at INTEGER NOT NULL
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope       TEXT NOT NULL DEFAULT 'global',
+    kind        TEXT NOT NULL,
+    text        TEXT NOT NULL,
+    embedding   BLOB,
+    hits        INTEGER NOT NULL DEFAULT 0,
+    created_at  INTEGER NOT NULL,
+    priority    INTEGER NOT NULL DEFAULT 50,
+    scene       TEXT NOT NULL DEFAULT '',
+    source_ids  TEXT NOT NULL DEFAULT '',
+    metadata    TEXT NOT NULL DEFAULT '{}',
+    updated_at  INTEGER NOT NULL DEFAULT 0,
+    version     INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_memory_scope ON memory(scope);
+CREATE INDEX IF NOT EXISTS idx_memory_scene ON memory(scope, scene);
+CREATE INDEX IF NOT EXISTS idx_memory_priority ON memory(scope, priority DESC, updated_at DESC);
+
+-- L0: the raw observation stream. Roles and tools append here while a flow
+-- runs; consolidation reads it, turns useful fragments into L1, and advances
+-- a per-scope cursor so nothing is distilled twice.
+CREATE TABLE IF NOT EXISTS memory_l0 (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope      TEXT NOT NULL,
+    flow_id    TEXT,
+    role       TEXT NOT NULL,
+    text       TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_memory_l0_scope ON memory_l0(scope, id);
+
+-- L2: one row per scene (a project/target/objective thread), with a summary
+-- composed from the L1 records that belong to it.
+CREATE TABLE IF NOT EXISTS memory_scenes (
+    scope      TEXT NOT NULL,
+    name       TEXT NOT NULL,
+    summary    TEXT NOT NULL,
+    priority   INTEGER NOT NULL DEFAULT 50,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (scope, name)
+);
+
+-- L3: the persona/operating profile synthesized from the scene layer.
+CREATE TABLE IF NOT EXISTS memory_persona (
+    scope      TEXT PRIMARY KEY,
+    text       TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
 
 CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(
     text,

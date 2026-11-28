@@ -26,8 +26,9 @@ struct Endpoint {
 /// get right, since a document can declare a global scheme and then punch a
 /// hole in it for one endpoint.
 fn walk_paths(doc: &Value) -> Vec<Endpoint> {
-    const METHODS: &[&str] =
-        &["get", "put", "post", "delete", "options", "head", "patch", "trace"];
+    const METHODS: &[&str] = &[
+        "get", "put", "post", "delete", "options", "head", "patch", "trace",
+    ];
     let has_global_security = doc
         .get("security")
         .and_then(|v| v.as_array())
@@ -39,9 +40,13 @@ fn walk_paths(doc: &Value) -> Vec<Endpoint> {
         return out;
     };
     for (path, item) in paths {
-        let Some(item) = item.as_object() else { continue };
+        let Some(item) = item.as_object() else {
+            continue;
+        };
         for method in METHODS {
-            let Some(op) = item.get(*method) else { continue };
+            let Some(op) = item.get(*method) else {
+                continue;
+            };
             let authenticated = match op.get("security").and_then(|v| v.as_array()) {
                 // Operation explicitly overrides: empty list means "no auth
                 // required", a non-empty list means at least one scheme applies.
@@ -145,10 +150,18 @@ impl Tool for ApiSchemaScan {
             let summary = format!(
                 "api_schema_scan: {} (v{version}) - {} endpoint(s), {} with no declared \
                  authentication{}",
-                if title.is_empty() { url.clone() } else { title.clone() },
+                if title.is_empty() {
+                    url.clone()
+                } else {
+                    title.clone()
+                },
                 endpoints.len(),
                 unauthenticated.len(),
-                if truncated { " (document truncated)" } else { "" }
+                if truncated {
+                    " (document truncated)"
+                } else {
+                    ""
+                }
             );
 
             let endpoints_json: Vec<Value> = endpoints
@@ -199,10 +212,19 @@ mod tests {
         });
         let endpoints = walk_paths(&doc);
         assert_eq!(endpoints.len(), 3);
-        let get_users = endpoints.iter().find(|e| e.method == "GET" && e.path == "/users").unwrap();
+        let get_users = endpoints
+            .iter()
+            .find(|e| e.method == "GET" && e.path == "/users")
+            .unwrap();
         assert!(get_users.authenticated, "inherits the global requirement");
-        let post_users = endpoints.iter().find(|e| e.method == "POST" && e.path == "/users").unwrap();
-        assert!(!post_users.authenticated, "operation-level override to no auth");
+        let post_users = endpoints
+            .iter()
+            .find(|e| e.method == "POST" && e.path == "/users")
+            .unwrap();
+        assert!(
+            !post_users.authenticated,
+            "operation-level override to no auth"
+        );
         let health = endpoints.iter().find(|e| e.path == "/health").unwrap();
         assert!(!health.authenticated);
     }
@@ -226,7 +248,10 @@ mod tests {
     #[tokio::test]
     async fn refuses_out_of_scope() {
         let err = ApiSchemaScan
-            .execute(json!({"url": "https://example.org/openapi.json"}), &super::super::test_ctx())
+            .execute(
+                json!({"url": "https://example.org/openapi.json"}),
+                &super::super::test_ctx(),
+            )
             .await
             .unwrap_err();
         assert!(err.to_string().contains("scope"), "got: {err}");
@@ -251,8 +276,14 @@ mod tests {
             }
         });
         let url = format!("http://{addr}/x");
-        let out = ApiSchemaScan.execute(json!({"url": url}), &super::super::test_ctx()).await.unwrap();
+        let out = ApiSchemaScan
+            .execute(json!({"url": url}), &super::super::test_ctx())
+            .await
+            .unwrap();
         let _ = server.await;
-        assert!(!out.ok, "a JSON body with no openapi/swagger field must fail");
+        assert!(
+            !out.ok,
+            "a JSON body with no openapi/swagger field must fail"
+        );
     }
 }

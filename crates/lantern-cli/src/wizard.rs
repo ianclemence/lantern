@@ -141,8 +141,10 @@ pub async fn run(config: &Config) -> anyhow::Result<Option<Outcome>> {
                 }
             }
         } else {
-            match ask_yes(&format!("    {env_name} is already available - keep it? [Y/n] "), true)?
-            {
+            match ask_yes(
+                &format!("    {env_name} is already available - keep it? [Y/n] "),
+                true,
+            )? {
                 None => return Ok(None),
                 Some(true) => {}
                 Some(false) => match ask_secret(&format!("    {env_name}: "))? {
@@ -158,7 +160,11 @@ pub async fn run(config: &Config) -> anyhow::Result<Option<Outcome>> {
     let probe_key = key.clone().unwrap_or_else(|| existing_key.clone());
     match ping(config, chosen.id, &base_url, &model, &probe_key).await {
         Ok((reply, ms)) => {
-            let one_line: String = reply.split_whitespace().take(8).collect::<Vec<_>>().join(" ");
+            let one_line: String = reply
+                .split_whitespace()
+                .take(8)
+                .collect::<Vec<_>>()
+                .join(" ");
             crate::setup::ok(&format!(
                 "connected in {ms} ms - \"{}\"",
                 one_line.chars().take(60).collect::<String>()
@@ -252,7 +258,11 @@ async fn scripted(config: &Config) -> anyhow::Result<Option<Outcome>> {
     // it would only make the next run ask again.
     match ping(config, &provider, &base_url, &model, &key).await {
         Ok((reply, ms)) => {
-            let one: String = reply.split_whitespace().take(8).collect::<Vec<_>>().join(" ");
+            let one: String = reply
+                .split_whitespace()
+                .take(8)
+                .collect::<Vec<_>>()
+                .join(" ");
             crate::setup::ok(&format!(
                 "connected in {ms} ms - \"{}\"",
                 one.chars().take(60).collect::<String>()
@@ -455,10 +465,7 @@ fn existing_key(p: &Provider) -> String {
         }
     }
     if found.is_empty() {
-        if let Some(v) = creds
-            .get("LANTERN_LLM_API_KEY")
-            .and_then(|v| v.as_str())
-        {
+        if let Some(v) = creds.get("LANTERN_LLM_API_KEY").and_then(|v| v.as_str()) {
             found = v.to_string();
         }
     }
@@ -603,6 +610,7 @@ mod tests {
                 timeout_secs: 90,
                 max_output_tokens: 2_000,
                 temperature: 0.2,
+                effort: None,
             },
             embed: EmbedConfig {
                 mode: EmbedMode::Disabled,
@@ -610,6 +618,8 @@ mod tests {
                 model: String::new(),
                 dims: 768,
             },
+            memory_consolidate: true,
+            memory_min_priority: 60,
         }
     }
 
@@ -629,14 +639,20 @@ mod tests {
     #[test]
     fn a_local_endpoint_with_no_list_still_offers_the_preset() {
         let p = providers::by_id("ollama").unwrap();
-        assert!(model_candidates(p, vec![]).is_empty(), "nothing to guess from");
+        assert!(
+            model_candidates(p, vec![]).is_empty(),
+            "nothing to guess from"
+        );
         let p = providers::by_id("custom").unwrap();
         assert!(model_candidates(p, vec![]).is_empty());
     }
 
     #[test]
     fn the_key_never_survives_into_a_message() {
-        assert_eq!(redact("401 bad key sk-secret-123", "sk-secret-123"), "401 bad key ***");
+        assert_eq!(
+            redact("401 bad key sk-secret-123", "sk-secret-123"),
+            "401 bad key ***"
+        );
         assert_eq!(redact("401 bad key", ""), "401 bad key");
         assert!(!redact("sk-secret-123 rejected", "sk-secret-123").contains("sk-secret-123"));
     }
@@ -656,12 +672,18 @@ mod tests {
         let err = scripted_gap("deepseek", "deepseek-flash", "https://api.deepseek.com", "")
             .err()
             .expect("a key-requiring provider with no key must stop here");
-        assert!(err.contains("DEEPSEEK_API_KEY"), "names the exact variable: {err}");
+        assert!(
+            err.contains("DEEPSEEK_API_KEY"),
+            "names the exact variable: {err}"
+        );
 
         let msg = skip_message(&err);
         assert!(msg.contains("DEEPSEEK_API_KEY"), "{msg}");
         assert!(msg.contains("no terminal"), "{msg}");
-        assert!(msg.contains("lantern setup"), "points at the guided way: {msg}");
+        assert!(
+            msg.contains("lantern setup"),
+            "points at the guided way: {msg}"
+        );
     }
 
     #[test]
@@ -670,17 +692,26 @@ mod tests {
         // and no key. It has to stop and ask for the right variable rather
         // than write a configuration that cannot run.
         let c = config();
-        let err = scripted_gap(&c.llm.provider, &c.llm.model, &c.llm.base_url, &c.llm.api_key)
-            .err()
-            .expect("preset defaults with no key must not be saved");
+        let err = scripted_gap(
+            &c.llm.provider,
+            &c.llm.model,
+            &c.llm.base_url,
+            &c.llm.api_key,
+        )
+        .err()
+        .expect("preset defaults with no key must not be saved");
         assert!(err.contains("DEEPSEEK_API_KEY"), "{err}");
     }
 
     #[test]
     fn a_scripted_setup_stores_what_the_environment_already_says() {
-        assert!(
-            scripted_gap("deepseek", "deepseek-flash", "https://api.deepseek.com", "sk-x").is_ok()
-        );
+        assert!(scripted_gap(
+            "deepseek",
+            "deepseek-flash",
+            "https://api.deepseek.com",
+            "sk-x"
+        )
+        .is_ok());
         // A keyless endpoint is complete without a key at all.
         assert!(scripted_gap("ollama", "llama3.2", "http://127.0.0.1:11434/v1", "").is_ok());
         assert!(scripted_gap("custom", "mymodel", "http://127.0.0.1:8000/v1", "").is_ok());

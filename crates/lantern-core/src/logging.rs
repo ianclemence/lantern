@@ -21,8 +21,8 @@ pub fn init(config: &Config) -> Result<LogGuard> {
     let dir = config.paths.logs();
     std::fs::create_dir_all(&dir).map_err(|e| CoreError::io(dir.display().to_string(), e))?;
 
-    let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new("lantern=info,warn"));
+    let filter =
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("lantern=info,warn"));
 
     let file_appender = tracing_appender::rolling::daily(&dir, "lantern.log");
     let (nb, guard) = tracing_appender::non_blocking(file_appender);
@@ -53,7 +53,9 @@ pub fn init(config: &Config) -> Result<LogGuard> {
 /// Order: drop anything past the age limit, gzip yesterday's files, then delete
 /// the oldest files until the directory fits under the byte cap.
 pub fn enforce_log_cap(dir: &Path, max_bytes: u64, max_age_days: u64) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
     let mut files: Vec<(PathBuf, u64, std::time::SystemTime)> = Vec::new();
     for e in entries.flatten() {
         let Ok(md) = e.metadata() else { continue };
@@ -80,7 +82,11 @@ pub fn enforce_log_cap(dir: &Path, max_bytes: u64, max_age_days: u64) {
         if total <= max_bytes {
             break;
         }
-        if now.duration_since(mtime).map(|d| d > max_age).unwrap_or(false) {
+        if now
+            .duration_since(mtime)
+            .map(|d| d > max_age)
+            .unwrap_or(false)
+        {
             if std::fs::remove_file(&path).is_ok() {
                 total = total.saturating_sub(size);
             }
@@ -92,7 +98,11 @@ pub fn enforce_log_cap(dir: &Path, max_bytes: u64, max_age_days: u64) {
         if path.extension().map(|e| e == "gz").unwrap_or(false) {
             continue;
         }
-        if now.duration_since(mtime).map(|d| d.as_secs() > 86_400).unwrap_or(false) {
+        if now
+            .duration_since(mtime)
+            .map(|d| d.as_secs() > 86_400)
+            .unwrap_or(false)
+        {
             compress(&path);
         }
     }

@@ -29,7 +29,9 @@ pub struct DeviceProfile {
 }
 
 fn read_first(path: &Path) -> Option<String> {
-    std::fs::read_to_string(path).ok().map(|s| s.trim().to_string())
+    std::fs::read_to_string(path)
+        .ok()
+        .map(|s| s.trim().to_string())
 }
 
 /// CPU vendors this profile is willing to quote back. Anything else in the
@@ -93,9 +95,10 @@ fn cpu_model() -> String {
         return String::new();
     };
     for key in ["model name", "Model", "Hardware", "Processor"] {
-        let found = text.lines().filter_map(|l| l.split_once(':')).find(
-            |(k, _)| k.trim() == key,
-        );
+        let found = text
+            .lines()
+            .filter_map(|l| l.split_once(':'))
+            .find(|(k, _)| k.trim() == key);
         if let Some((_, v)) = found {
             let v = v.trim();
             if !v.is_empty() && names_a_cpu(v) {
@@ -122,7 +125,8 @@ fn os_pretty() -> String {
 /// usable accelerator we report none, so nothing downstream assumes one exists.
 /// Device-tree node names are deliberately left out: they identify the board.
 fn gpu_summary() -> String {
-    if std::path::Path::new("/dev/nvidia0").exists() || std::path::Path::new("/dev/nvidiactl").exists()
+    if std::path::Path::new("/dev/nvidia0").exists()
+        || std::path::Path::new("/dev/nvidiactl").exists()
     {
         return "NVIDIA device nodes present".into();
     }
@@ -141,8 +145,8 @@ fn gpu_summary() -> String {
 /// Kernel release without the packaging tags: the part after `+` is the
 /// distro's local build, and a vendor suffix can name the board.
 fn kernel_release() -> String {
-    let raw = read_first(Path::new("/proc/sys/kernel/osrelease"))
-        .unwrap_or_else(|| "unknown".into());
+    let raw =
+        read_first(Path::new("/proc/sys/kernel/osrelease")).unwrap_or_else(|| "unknown".into());
     kernel_release_of(&raw)
 }
 
@@ -199,11 +203,14 @@ impl DeviceProfile {
 
         Self {
             arch: arch.clone(),
-            hostname: read_first(Path::new("/proc/sys/kernel/hostname")).unwrap_or_else(|| "unknown".into()),
+            hostname: read_first(Path::new("/proc/sys/kernel/hostname"))
+                .unwrap_or_else(|| "unknown".into()),
             kernel: kernel_release(),
             os_pretty: os_pretty(),
             libc: libc_version(),
-            cores: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1),
+            cores: std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(1),
             cpu_model: cpu_model(),
             mem,
             fs_total_bytes: fs.total_bytes,

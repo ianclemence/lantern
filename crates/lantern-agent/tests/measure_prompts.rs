@@ -63,7 +63,10 @@ fn the_fixed_overhead_of_a_call_stays_small() {
         }
 
         let defs = reg.defs_for(r.focus);
-        let schema: usize = defs.iter().map(|d| (d.wire().to_string().len() + 3) / 4).sum();
+        let schema: usize = defs
+            .iter()
+            .map(|d| (d.wire().to_string().len() + 3) / 4)
+            .sum();
         let overhead = schema + sys_tokens;
         worst = worst.max(overhead);
         println!(
@@ -84,9 +87,12 @@ fn the_fixed_overhead_of_a_call_stays_small() {
     // (host_getuserspns/host_getnpusers/host_crackmapexec/host_bloodhound),
     // kube-hunter, and the cloud/container exposure checks on top of
     // everything it already had - real, intentional capability cost, not
-    // drift. 4,500 still leaves it 25% of the budget.
+    // drift. The pentester also gained the skill index and `skill_load` (the
+    // audit and reverse-engineering methodologies are core to its mission),
+    // which is real, intentional capability cost. 5,000 still leaves a sixth
+    // of the budget for the conversation itself.
     assert!(
-        worst <= 4_500,
+        worst <= 5_000,
         "the fixed overhead of a call is now {worst} tokens - either shrink the \
          prompts, narrow a role's focus, or move LANTERN_TOKEN_BUDGET"
     );
@@ -111,7 +117,11 @@ fn role_scoped_schemas_are_never_larger_than_the_full_registry() {
             .iter()
             .map(|d| (d.wire().to_string().len() + 3) / 4)
             .sum();
-        assert!(scoped_tokens <= all_tokens, "{} exceeded the full registry cost", r.id);
+        assert!(
+            scoped_tokens <= all_tokens,
+            "{} exceeded the full registry cost",
+            r.id
+        );
         if !r.focus.is_empty() {
             assert!(
                 scoped_tokens < all_tokens,

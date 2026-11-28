@@ -66,6 +66,10 @@ mod tests {
         let client = reqwest::Client::new();
         let resp = client.get(format!("http://{addr}/")).send().await.unwrap();
         let text = read_capped_text(resp, 1_024).await;
-        assert!(text.len() <= 1_024, "must never buffer past the cap: got {}", text.len());
+        assert!(
+            text.len() <= 1_024,
+            "must never buffer past the cap: got {}",
+            text.len()
+        );
     }
 }

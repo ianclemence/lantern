@@ -49,7 +49,8 @@ impl Db {
             )?;
             Ok(())
         })?;
-        self.get_flow(id)?.ok_or_else(|| crate::CoreError::Other("flow disappeared".into()))
+        self.get_flow(id)?
+            .ok_or_else(|| crate::CoreError::Other("flow disappeared".into()))
     }
 
     fn flow_from_row(r: &Row<'_>) -> rusqlite::Result<Flow> {
@@ -198,8 +199,7 @@ impl Db {
             role: r.get(2)?,
             kind: r.get(3)?,
             input: serde_json::from_str(&input).unwrap_or(serde_json::Value::Null),
-            output: output
-                .and_then(|s| serde_json::from_str(&s).ok()),
+            output: output.and_then(|s| serde_json::from_str(&s).ok()),
             status: r.get(6)?,
             error: r.get(7)?,
             created_at: r.get(8)?,
@@ -500,9 +500,11 @@ impl Db {
     /// `rusqlite::Transaction`, which needs `&mut`.
     pub fn delete_flow(&self, flow_id: &str) -> Result<Option<DeleteSummary>> {
         self.with(|c| {
-            if c.query_row("SELECT 1 FROM flows WHERE id=?1", params![flow_id], |_| Ok(()))
-                .optional()?
-                .is_none()
+            if c.query_row("SELECT 1 FROM flows WHERE id=?1", params![flow_id], |_| {
+                Ok(())
+            })
+            .optional()?
+            .is_none()
             {
                 return Ok(None);
             }
@@ -523,11 +525,16 @@ impl Db {
                     let rows = st.query_map(params![flow_id], Self::artifact_from_row)?;
                     rows.collect::<rusqlite::Result<Vec<_>>>()?
                 };
-                let commands = c.execute("DELETE FROM commands WHERE flow_id=?1", params![flow_id])?;
+                let commands =
+                    c.execute("DELETE FROM commands WHERE flow_id=?1", params![flow_id])?;
                 let events = c.execute("DELETE FROM events WHERE flow_id=?1", params![flow_id])?;
                 c.execute("DELETE FROM artifacts WHERE flow_id=?1", params![flow_id])?;
                 c.execute("DELETE FROM flows WHERE id=?1", params![flow_id])?;
-                Ok(DeleteSummary { commands, events, artifacts })
+                Ok(DeleteSummary {
+                    commands,
+                    events,
+                    artifacts,
+                })
             })();
 
             match result {
@@ -545,20 +552,54 @@ impl Db {
 
     // -------------------------------------------------------------- memory
 
+    /// Insert an L1 memory, or bump an existing near-identical one. Dedup is
+    /// exact after normalisation (trimmed, case-folded, whitespace collapsed):
+    /// the LLM extractor has its own semantic dedup pass, this is the cheap
+    /// guard that keeps repeated tool summaries from flooding the store.
     #[allow(clippy::too_many_arguments)]
-    pub fn memory_add(
+    pub fn memory_add_full(
         &self,
         scope: &str,
         kind: &str,
         text: &str,
         embedding: Option<&[f32]>,
+        priority: i64,
+        scene: &str,
+        source_ids: &str,
+        metadata: &str,
     ) -> Result<i64> {
         let blob = embedding.map(encode_embedding);
+        let now = timeutil::now();
+        let priority = priority.clamp(0, 100);
         self.with(|c| {
+            let existing: Option<i64> = c
+                .query_row(
+                    "SELECT id FROM memory
+                     WHERE scope = ?1 AND kind = ?2
+                       AND lower(trim(text)) = lower(trim(?3))
+                     LIMIT 1",
+                    params![scope, kind, text],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(id) = existing {
+                c.execute(
+                    "UPDATE memory
+                     SET hits = hits + 1,
+                         priority = MAX(priority, ?2),
+                         updated_at = ?3,
+                         version = version + 1
+                     WHERE id = ?1",
+                    params![id, priority, now],
+                )?;
+                return Ok(id);
+            }
             c.execute(
-                "INSERT INTO memory (scope, kind, text, embedding, hits, created_at)
-                 VALUES (?1,?2,?3,?4,0,?5)",
-                params![scope, kind, text, blob, timeutil::now()],
+                "INSERT INTO memory
+                    (scope, kind, text, embedding, hits, created_at, priority, scene,
+                     source_ids, metadata, updated_at, version)
+                 VALUES (?1,?2,?3,?4,0,?5,?6,?7,?8,?9,?5,0)",
+                params![scope, kind, text, blob, now, priority, scene, source_ids, metadata],
             )?;
             let id = c.last_insert_rowid();
             c.execute(
@@ -569,6 +610,17 @@ impl Db {
         })
     }
 
+    /// Backwards-compatible insertion used by callers that only have a note.
+    pub fn memory_add(
+        &self,
+        scope: &str,
+        kind: &str,
+        text: &str,
+        embedding: Option<&[f32]>,
+    ) -> Result<i64> {
+        self.memory_add_full(scope, kind, text, embedding, 50, "", "", "{}")
+    }
+
     fn memory_from_row(r: &Row<'_>) -> rusqlite::Result<MemoryRow> {
         Ok(MemoryRow {
             id: r.get(0)?,
@@ -577,9 +629,15 @@ impl Db {
             text: r.get(3)?,
             hits: r.get(4)?,
             created_at: r.get(5)?,
+            priority: r.get(6)?,
+            scene: r.get(7)?,
+            updated_at: r.get(8)?,
             score: None,
         })
     }
+
+    const MEMORY_COLUMNS: &'static str =
+        "m.id, m.scope, m.kind, m.text, m.hits, m.created_at, m.priority, m.scene, m.updated_at";
 
     /// Keyword (FTS5, `LIKE` fallback) search over memory.
     pub fn memory_keyword(&self, scope: &str, query: &str, limit: i64) -> Result<Vec<MemoryRow>> {
@@ -592,14 +650,16 @@ impl Db {
         if !tokens.is_empty() {
             let match_expr = tokens.join(" OR ");
             let rows = self.with(|c| {
-                let mut st = c.prepare(
-                    "SELECT m.id, m.scope, m.kind, m.text, m.hits, m.created_at
+                let mut st = c.prepare(&format!(
+                    "SELECT {}
                      FROM memory_fts f
                      JOIN memory m ON m.id = f.rowid
                      WHERE memory_fts MATCH ?1 AND (m.scope = ?2 OR m.scope = 'global')
                      ORDER BY rank LIMIT ?3",
-                )?;
-                let rows = st.query_map(params![match_expr, scope, limit], Self::memory_from_row)?;
+                    Self::MEMORY_COLUMNS
+                ))?;
+                let rows =
+                    st.query_map(params![match_expr, scope, limit], Self::memory_from_row)?;
                 Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
             });
             if let Ok(rows) = rows {
@@ -612,11 +672,12 @@ impl Db {
         // FTS5 unavailable or no match: plain substring search (still bounded).
         let like = format!("%{}%", query.replace('%', "").replace('_', ""));
         self.with(|c| {
-            let mut st = c.prepare(
-                "SELECT id, scope, kind, text, hits, created_at FROM memory
-                 WHERE (scope = ?1 OR scope = 'global') AND text LIKE ?2
-                 ORDER BY created_at DESC LIMIT ?3",
-            )?;
+            let mut st = c.prepare(&format!(
+                "SELECT {} FROM memory m
+                 WHERE (m.scope = ?1 OR m.scope = 'global') AND m.text LIKE ?2
+                 ORDER BY m.priority DESC, m.created_at DESC LIMIT ?3",
+                Self::MEMORY_COLUMNS
+            ))?;
             let rows = st.query_map(params![scope, like, limit], Self::memory_from_row)?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
         })
@@ -630,14 +691,14 @@ impl Db {
         limit: i64,
     ) -> Result<Vec<MemoryRow>> {
         let mut rows = self.with(|c| {
-            let mut st = c.prepare(
-                "SELECT id, scope, kind, text, hits, created_at, embedding
-                 FROM memory WHERE scope = ?1 OR scope = 'global'",
-            )?;
+            let mut st = c.prepare(&format!(
+                "SELECT {}, m.embedding FROM memory m WHERE m.scope = ?1 OR m.scope = 'global'",
+                Self::MEMORY_COLUMNS
+            ))?;
             let mut cur = st.query(params![scope])?;
             let mut out: Vec<(MemoryRow, Option<Vec<u8>>)> = Vec::new();
             while let Some(r) = cur.next()? {
-                out.push((Self::memory_from_row(r)?, r.get::<_, Option<Vec<u8>>>(6)?));
+                out.push((Self::memory_from_row(r)?, r.get::<_, Option<Vec<u8>>>(9)?));
             }
             Ok(out)
         })?;
@@ -663,6 +724,109 @@ impl Db {
         Ok(scored)
     }
 
+    /// Hybrid retrieval: keyword and vector lists fused with Reciprocal Rank
+    /// Fusion (the same rank-fusion rule the layered-memory design uses),
+    /// then a small priority and recency lift so a durable, important memory
+    /// outranks a recent trivial one at equal textual relevance. An empty
+    /// query falls back to the highest-priority recent records.
+    pub fn memory_search(
+        &self,
+        scope: &str,
+        query: &str,
+        query_vec: Option<&[f32]>,
+        limit: i64,
+    ) -> Result<Vec<MemoryRow>> {
+        const RRF_K: f64 = 60.0;
+        if query.trim().is_empty() {
+            return self.memory_recent(scope, limit);
+        }
+        let pool = (limit.max(1) * 3).max(12);
+        let keyword = self.memory_keyword(scope, query, pool).unwrap_or_default();
+        let vector = match query_vec {
+            Some(v) => self.memory_vector(scope, v, pool).unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let now = timeutil::now();
+        let mut fused: std::collections::HashMap<i64, (MemoryRow, f64)> =
+            std::collections::HashMap::new();
+        for (rank, row) in keyword.into_iter().enumerate() {
+            let entry = fused.entry(row.id).or_insert_with(|| (row, 0.0));
+            entry.1 += 1.0 / (RRF_K + rank as f64 + 1.0);
+        }
+        for (rank, row) in vector.into_iter().enumerate() {
+            let entry = fused.entry(row.id).or_insert_with(|| (row, 0.0));
+            entry.1 += 1.0 / (RRF_K + rank as f64 + 1.0);
+        }
+        let mut out: Vec<MemoryRow> = fused
+            .into_values()
+            .map(|(mut row, base)| {
+                let age_days =
+                    ((now - row.updated_at.max(row.created_at)).max(0) as f64) / 86_400.0;
+                let recency = 0.05 * (-age_days / 30.0).exp();
+                let priority = (row.priority.clamp(0, 100) as f64) / 2_000.0;
+                row.score = Some(base + recency + priority);
+                row
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            b.score
+                .partial_cmp(&a.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        out.truncate(limit.max(0) as usize);
+        Ok(out)
+    }
+
+    /// Remove every memory layer in one scope. Returns the L1 rows removed.
+    /// FTS is a separate table keyed by rowid, so it is cleaned in the same
+    /// statement batch before the rows disappear.
+    pub fn memory_forget(&self, scope: &str) -> Result<usize> {
+        self.with(|c| {
+            c.execute(
+                "DELETE FROM memory_fts WHERE rowid IN (SELECT id FROM memory WHERE scope = ?1)",
+                params![scope],
+            )?;
+            let removed = c.execute("DELETE FROM memory WHERE scope = ?1", params![scope])?;
+            c.execute("DELETE FROM memory_scenes WHERE scope = ?1", params![scope])?;
+            c.execute(
+                "DELETE FROM memory_persona WHERE scope = ?1",
+                params![scope],
+            )?;
+            c.execute("DELETE FROM memory_l0 WHERE scope = ?1", params![scope])?;
+            c.execute(
+                "DELETE FROM meta WHERE key = ?1",
+                params![format!("memory_l0_cursor:{scope}")],
+            )?;
+            Ok(removed)
+        })
+    }
+
+    /// Every L1 row, newest first, for export and the CLI list view.
+    pub fn memory_all(&self, limit: i64) -> Result<Vec<MemoryRow>> {
+        self.with(|c| {
+            let mut st = c.prepare(&format!(
+                "SELECT {} FROM memory m ORDER BY m.updated_at DESC LIMIT ?1",
+                Self::MEMORY_COLUMNS
+            ))?;
+            let rows = st.query_map(params![limit], Self::memory_from_row)?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
+    /// Highest-priority recent memories, used when there is no query.
+    pub fn memory_recent(&self, scope: &str, limit: i64) -> Result<Vec<MemoryRow>> {
+        self.with(|c| {
+            let mut st = c.prepare(&format!(
+                "SELECT {} FROM memory m
+                 WHERE m.scope = ?1 OR m.scope = 'global'
+                 ORDER BY m.priority DESC, m.updated_at DESC LIMIT ?2",
+                Self::MEMORY_COLUMNS
+            ))?;
+            let rows = st.query_map(params![scope, limit], Self::memory_from_row)?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
     pub fn memory_touch(&self, id: i64) -> Result<()> {
         self.with(|c| {
             c.execute("UPDATE memory SET hits = hits + 1 WHERE id=?1", params![id])?;
@@ -681,6 +845,195 @@ impl Db {
                 [],
                 |r| r.get(0),
             )?)
+        })
+    }
+
+    /// L0: append one raw observation.
+    pub fn memory_l0_add(
+        &self,
+        scope: &str,
+        flow_id: Option<&str>,
+        role: &str,
+        text: &str,
+    ) -> Result<i64> {
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO memory_l0 (scope, flow_id, role, text, created_at)
+                 VALUES (?1,?2,?3,?4,?5)",
+                params![scope, flow_id, role, text, timeutil::now()],
+            )?;
+            Ok(c.last_insert_rowid())
+        })
+    }
+
+    /// L0 rows after a cursor, oldest first.
+    pub fn memory_l0_after(&self, scope: &str, after_id: i64, limit: i64) -> Result<Vec<L0Row>> {
+        self.with(|c| {
+            let mut st = c.prepare(
+                "SELECT id, scope, flow_id, role, text, created_at
+                 FROM memory_l0 WHERE scope = ?1 AND id > ?2
+                 ORDER BY id ASC LIMIT ?3",
+            )?;
+            let rows = st.query_map(params![scope, after_id, limit], |r| {
+                Ok(L0Row {
+                    id: r.get(0)?,
+                    scope: r.get(1)?,
+                    flow_id: r.get(2)?,
+                    role: r.get(3)?,
+                    text: r.get(4)?,
+                    created_at: r.get(5)?,
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
+    pub fn memory_l0_count(&self, scope: &str) -> Result<i64> {
+        self.with(|c| {
+            Ok(c.query_row(
+                "SELECT COUNT(*) FROM memory_l0 WHERE scope = ?1",
+                params![scope],
+                |r| r.get(0),
+            )?)
+        })
+    }
+
+    /// Per-scope consolidation cursor, stored in the shared `meta` table.
+    pub fn memory_cursor(&self, scope: &str) -> Result<i64> {
+        let key = format!("memory_l0_cursor:{scope}");
+        self.with(|c| {
+            let value: Option<String> = c
+                .query_row("SELECT value FROM meta WHERE key = ?1", params![key], |r| {
+                    r.get(0)
+                })
+                .optional()?;
+            Ok(value.and_then(|v| v.parse().ok()).unwrap_or(0))
+        })
+    }
+
+    pub fn set_memory_cursor(&self, scope: &str, value: i64) -> Result<()> {
+        let key = format!("memory_l0_cursor:{scope}");
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO meta (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![key, value.to_string()],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// L2 scene upsert. A scene keeps the highest priority it has ever seen
+    /// and the newest summary.
+    pub fn memory_scene_upsert(
+        &self,
+        scope: &str,
+        name: &str,
+        summary: &str,
+        priority: i64,
+    ) -> Result<()> {
+        let now = timeutil::now();
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO memory_scenes (scope, name, summary, priority, created_at, updated_at)
+                 VALUES (?1,?2,?3,?4,?5,?5)
+                 ON CONFLICT(scope, name) DO UPDATE SET
+                    summary = excluded.summary,
+                    priority = MAX(memory_scenes.priority, excluded.priority),
+                    updated_at = excluded.updated_at",
+                params![scope, name, summary, priority.clamp(0, 100), now],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn memory_scenes(&self, scope: &str, limit: i64) -> Result<Vec<SceneRow>> {
+        self.with(|c| {
+            let mut st = c.prepare(
+                "SELECT name, summary, priority, updated_at FROM memory_scenes
+                 WHERE scope = ?1 ORDER BY priority DESC, updated_at DESC LIMIT ?2",
+            )?;
+            let rows = st.query_map(params![scope, limit], |r| {
+                Ok(SceneRow {
+                    name: r.get(0)?,
+                    summary: r.get(1)?,
+                    priority: r.get(2)?,
+                    updated_at: r.get(3)?,
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
+    pub fn memory_scene_count(&self, scope: &str) -> Result<i64> {
+        self.with(|c| {
+            Ok(c.query_row(
+                "SELECT COUNT(*) FROM memory_scenes WHERE scope = ?1",
+                params![scope],
+                |r| r.get(0),
+            )?)
+        })
+    }
+
+    pub fn memory_persona(&self, scope: &str) -> Result<Option<String>> {
+        self.with(|c| {
+            let value: Option<String> = c
+                .query_row(
+                    "SELECT text FROM memory_persona WHERE scope = ?1",
+                    params![scope],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok(value)
+        })
+    }
+
+    pub fn memory_persona_updated(&self, scope: &str) -> Result<Option<i64>> {
+        self.with(|c| {
+            let value: Option<i64> = c
+                .query_row(
+                    "SELECT updated_at FROM memory_persona WHERE scope = ?1",
+                    params![scope],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok(value)
+        })
+    }
+
+    pub fn set_memory_persona(&self, scope: &str, text: &str) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO memory_persona (scope, text, updated_at) VALUES (?1,?2,?3)
+                 ON CONFLICT(scope) DO UPDATE SET text = excluded.text, updated_at = excluded.updated_at",
+                params![scope, text, timeutil::now()],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Counts for `lantern memory stats` and `lantern status`.
+    pub fn memory_stats(&self) -> Result<MemoryStats> {
+        self.with(|c| {
+            let mut stats = MemoryStats::default();
+            stats.l1 = c.query_row("SELECT COUNT(*) FROM memory", [], |r| r.get(0))?;
+            stats.embedded = c.query_row(
+                "SELECT COUNT(*) FROM memory WHERE embedding IS NOT NULL",
+                [],
+                |r| r.get(0),
+            )?;
+            stats.l0 = c.query_row("SELECT COUNT(*) FROM memory_l0", [], |r| r.get(0))?;
+            stats.scenes = c.query_row("SELECT COUNT(*) FROM memory_scenes", [], |r| r.get(0))?;
+            stats.personas =
+                c.query_row("SELECT COUNT(*) FROM memory_persona", [], |r| r.get(0))?;
+            let mut st = c.prepare(
+                "SELECT kind, COUNT(*) FROM memory GROUP BY kind ORDER BY COUNT(*) DESC",
+            )?;
+            let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+            for row in rows {
+                stats.by_kind.push(row?);
+            }
+            Ok(stats)
         })
     }
 
@@ -727,7 +1080,9 @@ impl Db {
             s.events = c.query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))?;
             s.artifacts = c.query_row("SELECT COUNT(*) FROM artifacts", [], |r| r.get(0))?;
             s.artifact_bytes =
-                c.query_row("SELECT COALESCE(SUM(bytes),0) FROM artifacts", [], |r| r.get(0))?;
+                c.query_row("SELECT COALESCE(SUM(bytes),0) FROM artifacts", [], |r| {
+                    r.get(0)
+                })?;
             Ok(s)
         })
     }
@@ -837,7 +1192,12 @@ impl Db {
         })
     }
 
-    pub fn finish_queue_job(&self, id: i64, flow_id: Option<&str>, error: Option<&str>) -> Result<()> {
+    pub fn finish_queue_job(
+        &self,
+        id: i64,
+        flow_id: Option<&str>,
+        error: Option<&str>,
+    ) -> Result<()> {
         let status = if error.is_some() { "failed" } else { "done" };
         self.with(|c| {
             c.execute(
@@ -853,13 +1213,15 @@ impl Db {
     pub fn remove_queue_job(&self, id: i64) -> Result<bool> {
         self.with(|c| {
             let status: Option<String> = c
-                .query_row("SELECT status FROM queue WHERE id=?1", params![id], |r| r.get(0))
+                .query_row("SELECT status FROM queue WHERE id=?1", params![id], |r| {
+                    r.get(0)
+                })
                 .optional()?;
             match status.as_deref() {
                 None => Ok(false),
-                Some("running") => {
-                    Err(crate::CoreError::Other(format!("job {id} is currently running")))
-                }
+                Some("running") => Err(crate::CoreError::Other(format!(
+                    "job {id} is currently running"
+                ))),
                 Some(_) => {
                     c.execute("DELETE FROM queue WHERE id=?1", params![id])?;
                     Ok(true)
@@ -875,11 +1237,7 @@ mod tests {
     use crate::storage::Db;
 
     fn db(name: &str) -> Db {
-        let dir = std::env::temp_dir().join(format!(
-            "lantern-q-{}-{}",
-            std::process::id(),
-            name
-        ));
+        let dir = std::env::temp_dir().join(format!("lantern-q-{}-{}", std::process::id(), name));
         let _ = std::fs::remove_dir_all(&dir);
         Db::open(&dir.join("t.db")).expect("open")
     }
@@ -908,13 +1266,21 @@ mod tests {
     fn flow_task_finding_lifecycle() {
         let db = db("lifecycle");
         let f = db
-            .create_flow("flw_1", "192.168.0.107", "192.168.0.0/24", &serde_json::json!({}))
+            .create_flow(
+                "flw_1",
+                "192.168.0.107",
+                "192.168.0.0/24",
+                &serde_json::json!({}),
+            )
             .unwrap();
         assert_eq!(f.status, "created");
 
-        let t = db.insert_task(&f.id, "planner", "recon", &serde_json::json!({"k": 1})).unwrap();
+        let t = db
+            .insert_task(&f.id, "planner", "recon", &serde_json::json!({"k": 1}))
+            .unwrap();
         db.task_started(t).unwrap();
-        db.task_finished(t, "done", Some(&serde_json::json!({"ok": true})), None).unwrap();
+        db.task_finished(t, "done", Some(&serde_json::json!({"ok": true})), None)
+            .unwrap();
         let tasks = db.tasks_for_flow(&f.id).unwrap();
         assert_eq!(tasks.len(), 1);
         assert_eq!(tasks[0].status, "done");
@@ -1005,7 +1371,8 @@ mod tests {
         db.memory_add("global", "note", "nmap found port 22 open on host", None)
             .unwrap();
         let v = [1.0f32, 0.0, 0.0];
-        db.memory_add("flow:1", "result", "http 404 on /admin", Some(&v)).unwrap();
+        db.memory_add("flow:1", "result", "http 404 on /admin", Some(&v))
+            .unwrap();
 
         let hits = db.memory_keyword("flow:1", "port nmap", 10).unwrap();
         assert!(!hits.is_empty(), "FTS/LIKE fallback should match");
@@ -1024,8 +1391,10 @@ mod tests {
     #[test]
     fn artifacts_expiry_query() {
         let db = db("artifacts");
-        db.add_artifact(Some("flw_1"), "scan", "/tmp/a.txt", 10, 100).unwrap();
-        db.add_artifact(Some("flw_1"), "scan", "/tmp/b.txt", 20, 1_000_000).unwrap();
+        db.add_artifact(Some("flw_1"), "scan", "/tmp/a.txt", 10, 100)
+            .unwrap();
+        db.add_artifact(Some("flw_1"), "scan", "/tmp/b.txt", 20, 1_000_000)
+            .unwrap();
         assert_eq!(db.artifacts_expired(500).unwrap().len(), 1);
         assert_eq!(db.all_artifacts().unwrap().len(), 2);
     }
@@ -1033,8 +1402,13 @@ mod tests {
     #[test]
     fn delete_flow_removes_every_owned_row_across_every_table() {
         let db = db("delete");
-        db.create_flow("flw_d", "example.com", "example.com", &serde_json::json!({}))
-            .unwrap();
+        db.create_flow(
+            "flw_d",
+            "example.com",
+            "example.com",
+            &serde_json::json!({}),
+        )
+        .unwrap();
         db.add_command(&CommandRow {
             id: 0,
             flow_id: Some("flw_d".into()),
@@ -1053,9 +1427,16 @@ mod tests {
             resolved_ips: vec![],
         })
         .unwrap();
-        db.add_event(Some("flw_d"), None, "info", "tool", "ran port_scan", None).unwrap();
-        db.add_artifact(Some("flw_d"), "scan", "/tmp/flw_d-out.txt", 10, 999_999_999_999)
+        db.add_event(Some("flw_d"), None, "info", "tool", "ran port_scan", None)
             .unwrap();
+        db.add_artifact(
+            Some("flw_d"),
+            "scan",
+            "/tmp/flw_d-out.txt",
+            10,
+            999_999_999_999,
+        )
+        .unwrap();
         db.add_finding(
             "flw_d",
             &NewFinding {
@@ -1083,8 +1464,14 @@ mod tests {
         assert!(db.commands_for_flow("flw_d").unwrap().is_empty());
         assert!(db.events_for_flow("flw_d").unwrap().is_empty());
         assert!(db.all_artifacts().unwrap().is_empty());
-        assert!(db.findings_for_flow("flw_d").unwrap().is_empty(), "cascades via the FK");
-        assert!(db.tasks_for_flow("flw_d").unwrap().is_empty(), "cascades via the FK");
+        assert!(
+            db.findings_for_flow("flw_d").unwrap().is_empty(),
+            "cascades via the FK"
+        );
+        assert!(
+            db.tasks_for_flow("flw_d").unwrap().is_empty(),
+            "cascades via the FK"
+        );
     }
 
     #[test]
@@ -1096,12 +1483,24 @@ mod tests {
     #[test]
     fn deleting_one_flow_never_touches_another() {
         let db = db("delete-isolated");
-        db.create_flow("flw_keep", "a.example.com", "a.example.com", &serde_json::json!({}))
+        db.create_flow(
+            "flw_keep",
+            "a.example.com",
+            "a.example.com",
+            &serde_json::json!({}),
+        )
+        .unwrap();
+        db.create_flow(
+            "flw_gone",
+            "b.example.com",
+            "b.example.com",
+            &serde_json::json!({}),
+        )
+        .unwrap();
+        db.add_event(Some("flw_keep"), None, "info", "tool", "kept", None)
             .unwrap();
-        db.create_flow("flw_gone", "b.example.com", "b.example.com", &serde_json::json!({}))
+        db.add_event(Some("flw_gone"), None, "info", "tool", "gone", None)
             .unwrap();
-        db.add_event(Some("flw_keep"), None, "info", "tool", "kept", None).unwrap();
-        db.add_event(Some("flw_gone"), None, "info", "tool", "gone", None).unwrap();
 
         db.delete_flow("flw_gone").unwrap();
 
@@ -1113,9 +1512,19 @@ mod tests {
     #[test]
     fn queue_jobs_are_claimed_oldest_first_and_exactly_once() {
         let db = db("queue-order");
-        let a = db.enqueue("a.example.com", "a.example.com", None, false, false, None).unwrap();
+        let a = db
+            .enqueue("a.example.com", "a.example.com", None, false, false, None)
+            .unwrap();
         std::thread::sleep(std::time::Duration::from_millis(5));
-        let b = db.enqueue("b.example.com", "b.example.com", Some("researcher"), true, false, Some(4))
+        let b = db
+            .enqueue(
+                "b.example.com",
+                "b.example.com",
+                Some("researcher"),
+                true,
+                false,
+                Some(4),
+            )
             .unwrap();
         assert_eq!(a.status, "pending");
         assert_eq!(b.roles.as_deref(), Some("researcher"));
@@ -1130,13 +1539,18 @@ mod tests {
         // The same job is never handed out twice while it is running.
         let next = db.claim_next_queued().unwrap().expect("b job");
         assert_eq!(next.id, b.id);
-        assert!(db.claim_next_queued().unwrap().is_none(), "nothing left pending");
+        assert!(
+            db.claim_next_queued().unwrap().is_none(),
+            "nothing left pending"
+        );
     }
 
     #[test]
     fn finishing_a_job_records_success_or_failure() {
         let db = db("queue-finish");
-        let job = db.enqueue("x.example.com", "x.example.com", None, false, false, None).unwrap();
+        let job = db
+            .enqueue("x.example.com", "x.example.com", None, false, false, None)
+            .unwrap();
         db.claim_next_queued().unwrap();
         db.finish_queue_job(job.id, Some("flw_abc"), None).unwrap();
         let done = db.get_queue_job(job.id).unwrap().unwrap();
@@ -1145,7 +1559,9 @@ mod tests {
         assert!(done.error.is_none());
         assert!(done.finished_at.is_some());
 
-        let job2 = db.enqueue("y.example.com", "y.example.com", None, false, false, None).unwrap();
+        let job2 = db
+            .enqueue("y.example.com", "y.example.com", None, false, false, None)
+            .unwrap();
         db.claim_next_queued().unwrap();
         db.finish_queue_job(job2.id, None, Some("boom")).unwrap();
         let failed = db.get_queue_job(job2.id).unwrap().unwrap();
@@ -1156,24 +1572,38 @@ mod tests {
     #[test]
     fn removing_a_running_job_is_refused() {
         let db = db("queue-remove");
-        let job = db.enqueue("z.example.com", "z.example.com", None, false, false, None).unwrap();
-        assert!(db.remove_queue_job(job.id).unwrap(), "pending job removes cleanly");
+        let job = db
+            .enqueue("z.example.com", "z.example.com", None, false, false, None)
+            .unwrap();
+        assert!(
+            db.remove_queue_job(job.id).unwrap(),
+            "pending job removes cleanly"
+        );
         assert!(db.get_queue_job(job.id).unwrap().is_none());
 
-        let job2 = db.enqueue("w.example.com", "w.example.com", None, false, false, None).unwrap();
+        let job2 = db
+            .enqueue("w.example.com", "w.example.com", None, false, false, None)
+            .unwrap();
         db.claim_next_queued().unwrap();
         let err = db.remove_queue_job(job2.id).unwrap_err();
         assert!(err.to_string().contains("running"), "{err}");
         assert!(db.get_queue_job(job2.id).unwrap().is_some(), "still there");
 
-        assert!(!db.remove_queue_job(999_999).unwrap(), "missing id is a clean false");
+        assert!(
+            !db.remove_queue_job(999_999).unwrap(),
+            "missing id is a clean false"
+        );
     }
 
     #[test]
     fn list_queue_filters_by_status() {
         let db = db("queue-list");
-        let a = db.enqueue("a.example.com", "a.example.com", None, false, false, None).unwrap();
-        let _b = db.enqueue("b.example.com", "b.example.com", None, false, false, None).unwrap();
+        let a = db
+            .enqueue("a.example.com", "a.example.com", None, false, false, None)
+            .unwrap();
+        let _b = db
+            .enqueue("b.example.com", "b.example.com", None, false, false, None)
+            .unwrap();
         db.claim_next_queued().unwrap();
         db.finish_queue_job(a.id, Some("flw_a"), None).unwrap();
 

@@ -93,11 +93,14 @@ static ROLES: [Role; 6] = [
             "container_expose_check",
             "web_search",
             "port_scan",
+            "skill_list",
+            "skill_load",
             "memory_search",
             "memory_store",
             "ask_operator",
             "plan_patch",
             "delegate_task",
+            "triage_finding",
         ],
         max_steps: 6,
         emits_findings: true,
@@ -111,6 +114,8 @@ static ROLES: [Role; 6] = [
             "ask_operator",
             "plan_patch",
             "code_run",
+            "skill_list",
+            "skill_load",
             "secret_scan",
             "delegate_task",
         ],
@@ -140,6 +145,8 @@ static ROLES: [Role; 6] = [
             "host_crackmapexec",
             "host_bloodhound",
             "host_kubehunter",
+            "skill_load",
+            "triage_finding",
             "cloud_bucket_check",
             "container_expose_check",
             "waf_fingerprint",
@@ -208,8 +215,7 @@ mod tests {
         // Derive the gated set from the registry itself, so a newly added
         // offensive tool is covered without touching this test.
         let config = lantern_core::config::Config::load().expect("config");
-        let registry =
-            lantern_tools::registry::Registry::new(&config).expect("registry");
+        let registry = lantern_tools::registry::Registry::new(&config).expect("registry");
         let gated: Vec<&str> = registry
             .tools()
             .iter()

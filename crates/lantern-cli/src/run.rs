@@ -296,6 +296,9 @@ mod tests {
         };
         let line = context_line(f, 6_000);
         assert!(line.contains("peak 5,900 / 6,000 tokens"), "{line}");
-        assert!(line.contains("2 summarization(s), 1 budget stop(s)"), "{line}");
+        assert!(
+            line.contains("2 summarization(s), 1 budget stop(s)"),
+            "{line}"
+        );
     }
 }

@@ -145,6 +145,95 @@ pub struct Usage {
     pub output_tokens: u64,
 }
 
+/// Reasoning effort, normalized across providers. `None` on a request means
+/// "leave the provider default alone"; `Effort::Off` explicitly disables
+/// thinking. Each provider client maps it to its own wire field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Effort {
+    Off,
+    Minimal,
+    Low,
+    Medium,
+    High,
+    XHigh,
+    Max,
+}
+
+impl Effort {
+    /// Every level, weakest to strongest. `off` first, because disabling is
+    /// the strongest statement a caller can make about not thinking.
+    pub const ALL: [Effort; 7] = [
+        Effort::Off,
+        Effort::Minimal,
+        Effort::Low,
+        Effort::Medium,
+        Effort::High,
+        Effort::XHigh,
+        Effort::Max,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Effort::Off => "off",
+            Effort::Minimal => "minimal",
+            Effort::Low => "low",
+            Effort::Medium => "medium",
+            Effort::High => "high",
+            Effort::XHigh => "xhigh",
+            Effort::Max => "max",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "off" | "none" | "false" | "0" => Some(Effort::Off),
+            "minimal" | "min" => Some(Effort::Minimal),
+            "low" => Some(Effort::Low),
+            "medium" | "med" | "default" | "auto" => Some(Effort::Medium),
+            "high" => Some(Effort::High),
+            "xhigh" | "x-high" => Some(Effort::XHigh),
+            "max" | "ultra" => Some(Effort::Max),
+            _ => None,
+        }
+    }
+
+    /// The value OpenAI-style endpoints accept. DeepSeek maps anything other
+    /// than `max` to `high` itself, so the raw name is safe to send.
+    pub fn openai(self) -> &'static str {
+        match self {
+            Effort::Off => "none",
+            Effort::Minimal => "minimal",
+            Effort::Low => "low",
+            Effort::Medium => "medium",
+            Effort::High => "high",
+            Effort::XHigh => "xhigh",
+            Effort::Max => "max",
+        }
+    }
+
+    /// A thinking-token budget for providers that take one (Anthropic manual
+    /// thinking, Qwen's `thinking_budget`). Clamped by the caller to the
+    /// request's own `max_tokens`.
+    pub fn token_budget(self) -> u32 {
+        match self {
+            Effort::Off => 0,
+            Effort::Minimal => 1_024,
+            Effort::Low => 2_048,
+            Effort::Medium => 8_000,
+            Effort::High => 16_000,
+            Effort::XHigh => 24_000,
+            Effort::Max => 31_999,
+        }
+    }
+}
+
+impl std::fmt::Display for Effort {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatRequest {
     pub messages: Vec<Message>,
@@ -153,6 +242,8 @@ pub struct ChatRequest {
     pub temperature: f32,
     /// Ask for a JSON object body (sets `response_format` where supported).
     pub json_mode: bool,
+    /// Reasoning effort for this call. `None` keeps the provider default.
+    pub effort: Option<Effort>,
 }
 
 impl ChatRequest {
@@ -163,6 +254,7 @@ impl ChatRequest {
             max_tokens: 2_000,
             temperature: 0.2,
             json_mode: false,
+            effort: None,
         }
     }
 
@@ -183,6 +275,11 @@ impl ChatRequest {
 
     pub fn temperature(mut self, t: f32) -> Self {
         self.temperature = t;
+        self
+    }
+
+    pub fn effort(mut self, e: Option<Effort>) -> Self {
+        self.effort = e;
         self
     }
 
@@ -222,6 +319,9 @@ impl ChatReply {
 pub trait ChatProvider: Send + Sync {
     fn name(&self) -> &str;
     fn chat<'a>(&'a self, request: ChatRequest) -> BoxFuture<'a, anyhow::Result<ChatReply>>;
+    /// Switch the model for subsequent calls. Providers that cannot do it at
+    /// runtime keep the configured model; `/model` reports the truth.
+    fn set_model(&self, _model: &str) {}
 }
 
 #[cfg(test)]
@@ -256,14 +356,35 @@ mod tests {
         let bare = ChatRequest::new(messages()).estimate_tokens();
         let with_tools = ChatRequest::new(messages())
             .with_tools(vec![
-                ToolDef::new("port_scan", "scan a host", serde_json::json!({"type":"object"})),
-                ToolDef::new("dns_lookup", "resolve names", serde_json::json!({"type":"object"})),
+                ToolDef::new(
+                    "port_scan",
+                    "scan a host",
+                    serde_json::json!({"type":"object"}),
+                ),
+                ToolDef::new(
+                    "dns_lookup",
+                    "resolve names",
+                    serde_json::json!({"type":"object"}),
+                ),
             ])
             .estimate_tokens();
         assert!(
             with_tools > bare,
             "schemas must count: {bare} tokens bare, {with_tools} with two tools"
         );
+    }
+
+    #[test]
+    fn effort_round_trips_and_maps_to_the_openai_vocabulary() {
+        for e in Effort::ALL {
+            assert_eq!(Effort::parse(e.as_str()), Some(e));
+        }
+        assert_eq!(Effort::parse("none"), Some(Effort::Off));
+        assert_eq!(Effort::parse("ultra"), Some(Effort::Max));
+        assert_eq!(Effort::parse("bogus"), None);
+        assert_eq!(Effort::Off.openai(), "none");
+        assert_eq!(Effort::XHigh.openai(), "xhigh");
+        assert_eq!(Effort::Max.token_budget(), 31_999);
     }
 
     #[test]

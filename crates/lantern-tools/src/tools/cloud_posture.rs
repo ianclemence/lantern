@@ -14,7 +14,8 @@ pub struct CloudBucketCheck;
 fn valid_bucket_name(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 255
-        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.' || c == '_')
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.' || c == '_')
 }
 
 impl Tool for CloudBucketCheck {
@@ -99,8 +100,7 @@ impl Tool for CloudBucketCheck {
                     }
                 }
                 "gcs" => {
-                    if status.is_success() && text.contains("\"items\"") || status.as_u16() == 200
-                    {
+                    if status.is_success() && text.contains("\"items\"") || status.as_u16() == 200 {
                         (true, "public - anonymous listing succeeded")
                     } else if status.as_u16() == 403 {
                         (false, "private (403 Forbidden)")
@@ -116,7 +116,10 @@ impl Tool for CloudBucketCheck {
                     } else if status.as_u16() == 403 {
                         (false, "private (403 AuthenticationFailed/ResourceNotFound anon access denied)")
                     } else if status.as_u16() == 404 {
-                        (false, "container/account does not exist or name is wrong (404)")
+                        (
+                            false,
+                            "container/account does not exist or name is wrong (404)",
+                        )
                     } else {
                         (false, "not publicly listable")
                     }
@@ -125,7 +128,11 @@ impl Tool for CloudBucketCheck {
 
             let summary = format!(
                 "cloud_bucket_check: {provider_label}/{name} - {verdict} (HTTP {status}){}",
-                if truncated { " (response truncated)" } else { "" }
+                if truncated {
+                    " (response truncated)"
+                } else {
+                    ""
+                }
             );
 
             Ok(ToolOutput::ok(
@@ -151,7 +158,10 @@ mod tests {
     #[tokio::test]
     async fn refuses_out_of_scope() {
         let err = CloudBucketCheck
-            .execute(json!({"provider": "s3", "name": "not-in-scope-bucket"}), &super::super::test_ctx())
+            .execute(
+                json!({"provider": "s3", "name": "not-in-scope-bucket"}),
+                &super::super::test_ctx(),
+            )
             .await
             .unwrap_err();
         assert!(err.to_string().contains("scope"), "got: {err}");
@@ -161,7 +171,10 @@ mod tests {
     async fn azure_requires_a_container_name() {
         let ctx = super::super::test_ctx_scoped("example-account");
         let err = CloudBucketCheck
-            .execute(json!({"provider": "azure", "name": "example-account"}), &ctx)
+            .execute(
+                json!({"provider": "azure", "name": "example-account"}),
+                &ctx,
+            )
             .await
             .unwrap_err();
         assert!(err.to_string().contains("container"), "got: {err}");

@@ -8,6 +8,7 @@ description = "Native tool implementations, sandboxed host-exec and tool registr
 
 [dependencies]
 lantern-core.workspace = true
+lantern-skills.workspace = true
 lantern-llm.workspace = true
 tokio.workspace = true
 reqwest.workspace = true

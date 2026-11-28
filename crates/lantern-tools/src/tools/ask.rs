@@ -90,13 +90,16 @@ impl Tool for AskOperator {
             for (i, o) in options.iter().enumerate() {
                 println!("  {}) {o}", i + 1);
             }
-            let waited = tokio::time::timeout(WAIT, tokio::task::spawn_blocking(|| {
-                let mut line = String::new();
-                match std::io::stdin().read_line(&mut line) {
-                    Ok(_) => line.trim().to_string(),
-                    Err(_) => String::new(),
-                }
-            }))
+            let waited = tokio::time::timeout(
+                WAIT,
+                tokio::task::spawn_blocking(|| {
+                    let mut line = String::new();
+                    match std::io::stdin().read_line(&mut line) {
+                        Ok(_) => line.trim().to_string(),
+                        Err(_) => String::new(),
+                    }
+                }),
+            )
             .await;
 
             let answer = match waited {

@@ -2,16 +2,16 @@
 //! registry, model provider and embeddings.
 
 use anyhow::Context as _;
-use lantern_tools::memory::Memory;
 use lantern_core::budget::Budget;
 use lantern_core::config::{Config, EmbedMode};
 use lantern_core::scope::Scope;
 use lantern_core::storage::Db;
 use lantern_llm::embed::{Embedder, NoEmbedder, OllamaEmbedder};
-use lantern_llm::provider::{ChatProvider, ChatReply, ChatRequest, Usage};
+use lantern_llm::provider::{ChatProvider, ChatReply, ChatRequest, Effort, Usage};
 use lantern_tools::ctx::ToolCtx;
+use lantern_tools::memory::Memory;
 use lantern_tools::registry::Registry;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 /// What a flow actually spent, read back when it finishes.
@@ -46,8 +46,10 @@ pub struct Counters {
 
 impl Counters {
     pub fn usage(&self, u: Usage) {
-        self.input_tokens.fetch_add(u.input_tokens, Ordering::Relaxed);
-        self.output_tokens.fetch_add(u.output_tokens, Ordering::Relaxed);
+        self.input_tokens
+            .fetch_add(u.input_tokens, Ordering::Relaxed);
+        self.output_tokens
+            .fetch_add(u.output_tokens, Ordering::Relaxed);
     }
 
     /// Note the size of a working set on its way out; only the peak matters.
@@ -83,6 +85,10 @@ pub struct AgentCtx {
     pub provider: Arc<dyn ChatProvider>,
     pub embedder: Arc<dyn Embedder>,
     pub dry_run: bool,
+    /// Live reasoning effort: 0 means "provider default", otherwise the
+    /// index of the level in `Effort::ALL` plus one. `/effort` changes this
+    /// for the rest of the session without rebuilding the client.
+    pub effort: Arc<AtomicU8>,
     /// What the flow has spent so far. Counted, never estimated.
     pub counters: Counters,
 }
@@ -91,9 +97,7 @@ impl AgentCtx {
     /// Build a context. `scope_spec` is the operator's declaration for this run
     /// and is what every tool will be checked against.
     pub fn new(config: Config, scope_spec: &str, dry_run: bool) -> anyhow::Result<Self> {
-        config
-            .init_dirs()
-            .context("creating the data root")?;
+        config.init_dirs().context("creating the data root")?;
         let scope = Scope::parse(scope_spec).context("parsing scope")?;
         if scope.is_empty() {
             anyhow::bail!("scope is empty: pass at least one host, IP or CIDR");
@@ -117,6 +121,13 @@ impl AgentCtx {
             EmbedMode::Disabled => Arc::new(NoEmbedder),
         };
 
+        let effort = config
+            .llm
+            .effort
+            .as_deref()
+            .and_then(Effort::parse)
+            .map(effort_code)
+            .unwrap_or(0);
         Ok(Self {
             config: Arc::new(config),
             db,
@@ -126,6 +137,7 @@ impl AgentCtx {
             provider,
             embedder,
             dry_run,
+            effort: Arc::new(AtomicU8::new(effort)),
             counters: Counters::default(),
         })
     }
@@ -154,12 +166,26 @@ impl AgentCtx {
         Memory::new(self.db.clone(), scope_key, self.embedder.clone())
     }
 
+    /// The live effort, or `None` for the provider default.
+    pub fn effort(&self) -> Option<Effort> {
+        effort_from_code(self.effort.load(Ordering::Relaxed))
+    }
+
+    /// Change the effort for every later call in this session.
+    pub fn set_effort(&self, effort: Option<Effort>) {
+        self.effort
+            .store(effort.map(effort_code).unwrap_or(0), Ordering::Relaxed);
+    }
+
     /// One model call, counted.
     ///
     /// Every phase reaches the provider through here, so what the flow reports
     /// at the end is what the endpoint actually billed rather than a number
     /// reconstructed afterwards from logs.
-    pub async fn chat(&self, request: ChatRequest) -> anyhow::Result<ChatReply> {
+    pub async fn chat(&self, mut request: ChatRequest) -> anyhow::Result<ChatReply> {
+        if request.effort.is_none() {
+            request.effort = self.effort();
+        }
         let reply = self.provider.chat(request).await?;
         if let Some(u) = reply.usage {
             self.counters.usage(u);
@@ -198,6 +224,19 @@ impl AgentCtx {
         }
         anyhow::bail!("model returned no content with {budget} tokens of budget")
     }
+}
+
+fn effort_code(effort: Effort) -> u8 {
+    Effort::ALL
+        .iter()
+        .position(|e| *e == effort)
+        .map(|i| i as u8 + 1)
+        .unwrap_or(0)
+}
+
+fn effort_from_code(code: u8) -> Option<Effort> {
+    code.checked_sub(1)
+        .and_then(|i| Effort::ALL.get(i as usize).copied())
 }
 
 #[cfg(test)]
@@ -331,6 +370,22 @@ mod tests {
             fp.output_tokens, 16,
             "two scripted replies at 8 output tokens each"
         );
+    }
+
+    #[test]
+    fn effort_round_trips_through_the_live_override() {
+        let ctx = AgentCtx::new(config(), "example.com", true).unwrap();
+        assert_eq!(
+            ctx.effort(),
+            None,
+            "no configured effort means provider default"
+        );
+        for e in Effort::ALL {
+            ctx.set_effort(Some(e));
+            assert_eq!(ctx.effort(), Some(e));
+        }
+        ctx.set_effort(None);
+        assert_eq!(ctx.effort(), None);
     }
 
     #[test]

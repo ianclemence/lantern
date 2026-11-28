@@ -39,11 +39,8 @@ pub(crate) async fn resolve_addresses(host: &str) -> anyhow::Result<Vec<std::net
         return Ok(vec![ip]);
     }
     let resolver = build_resolver()?;
-    let lookup = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        resolver.lookup_ip(host),
-    )
-    .await;
+    let lookup =
+        tokio::time::timeout(std::time::Duration::from_secs(5), resolver.lookup_ip(host)).await;
     match lookup {
         Ok(Ok(ips)) => Ok(ips.iter().collect()),
         Ok(Err(_)) => Ok(Vec::new()), // NXDOMAIN / no records: normal, not an error
@@ -124,8 +121,7 @@ impl Tool for DnsLookup {
                 }
                 match resolver.lookup(host.as_str(), *rtype).await {
                     Ok(lookup) => {
-                        let values: Vec<String> =
-                            lookup.iter().map(|r| r.to_string()).collect();
+                        let values: Vec<String> = lookup.iter().map(|r| r.to_string()).collect();
                         if !values.is_empty() {
                             records.insert(name.to_string(), json!(values));
                         }
@@ -148,7 +144,10 @@ impl Tool for DnsLookup {
                 .map(|v| v.as_array().map(|a| a.len()).unwrap_or(0))
                 .sum();
             let summary = if found == 0 && addresses.is_empty() {
-                format!("dns: no usable records for {host} ({} errors)", errors.len())
+                format!(
+                    "dns: no usable records for {host} ({} errors)",
+                    errors.len()
+                )
             } else {
                 format!(
                     "dns for {host}: {} address(es), {} record type(s) in {elapsed} ms",

@@ -9,7 +9,6 @@
 use lantern_core::storage::models::MemoryRow;
 use lantern_core::storage::Db;
 use lantern_llm::embed::Embedder;
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -52,58 +51,81 @@ impl Memory {
     /// Store one observation in this engagement's namespace.
     /// Returns `None` when nothing was written.
     pub async fn remember(&self, kind: &str, text: &str) -> Option<i64> {
-        self.store(&self.scope_key, kind, text, NOTE_BUDGET).await
+        self.remember_with(kind, text, 50, "").await
+    }
+
+    /// Store a durable statement with an explicit priority (0-100) and scene.
+    /// The LLM extractor uses this path; tools use `remember`, which is the
+    /// same store with the neutral defaults.
+    pub async fn remember_with(
+        &self,
+        kind: &str,
+        text: &str,
+        priority: i64,
+        scene: &str,
+    ) -> Option<i64> {
+        self.remember_in(&self.scope_key, kind, text, priority, scene, NOTE_BUDGET)
+            .await
     }
 
     /// Store a note in the shared namespace: every later flow can read it.
     pub async fn remember_global(&self, kind: &str, text: &str) -> Option<i64> {
-        self.store(GLOBAL_SCOPE, kind, text, GUIDE_BUDGET).await
+        self.remember_global_with(kind, text, 70, "").await
+    }
+
+    /// Shared-namespace store with an explicit priority and scene.
+    pub async fn remember_global_with(
+        &self,
+        kind: &str,
+        text: &str,
+        priority: i64,
+        scene: &str,
+    ) -> Option<i64> {
+        self.remember_in(GLOBAL_SCOPE, kind, text, priority, scene, GUIDE_BUDGET)
+            .await
+    }
+
+    /// Append a raw L0 observation. Roles and tools call this while a flow
+    /// runs; consolidation later distils the useful parts into L1.
+    pub fn record_l0(&self, flow_id: Option<&str>, role: &str, text: &str) -> Option<i64> {
+        let text = lantern_core::text_clip(text.trim(), 4_000);
+        if text.is_empty() {
+            return None;
+        }
+        self.db
+            .memory_l0_add(&self.scope_key, flow_id, role, &text)
+            .ok()
     }
 
     /// Keyword recall over this engagement's namespace plus the shared guides.
     pub fn recall(&self, query: &str, limit: i64) -> Vec<MemoryRow> {
-        let mut merged: HashMap<i64, MemoryRow> = HashMap::new();
-        for scope in self.namespaces() {
-            for r in self.db.memory_keyword(scope, query, limit).unwrap_or_default() {
-                merged.insert(r.id, r);
-            }
-        }
-        let mut out: Vec<MemoryRow> = merged.into_values().collect();
-        out.sort_by_key(|r| std::cmp::Reverse(r.hits));
-        out.truncate(limit as usize);
-        out
+        self.db
+            .memory_search(&self.scope_key, query, None, limit)
+            .unwrap_or_default()
     }
 
-    /// Keyword + vector recall, merged by id, over both namespaces.
+    /// Hybrid recall (FTS + vector fused with RRF) over both namespaces.
     pub async fn recall_async(&self, query: &str, limit: i64) -> Vec<MemoryRow> {
-        let mut merged: HashMap<i64, MemoryRow> = HashMap::new();
-        for r in self.recall(query, limit) {
-            merged.insert(r.id, r);
-        }
-        if self.semantic() {
+        let vector = if self.semantic() {
             match self.embedder.embed(query).await {
-                Ok(vec) => {
-                    for scope in self.namespaces() {
-                        if let Ok(rows) = self.db.memory_vector(scope, &vec, limit) {
-                            for r in rows {
-                                merged.entry(r.id).or_insert(r);
-                            }
-                        }
-                    }
-                }
+                Ok(vec) => Some(vec),
                 Err(e) => {
                     tracing::warn!(error = %e, "vector recall failed; keyword results only");
                     self.embeddings_broken.store(true, Ordering::Relaxed);
+                    None
                 }
             }
-        }
-        let mut out: Vec<MemoryRow> = merged.into_values().collect();
-        out.sort_by_key(|r| std::cmp::Reverse(r.hits));
-        out.truncate(limit as usize);
-        for r in &out {
+        } else {
+            None
+        };
+        let rows = self
+            .db
+            .memory_search(&self.scope_key, query, vector.as_deref(), limit)
+            .unwrap_or_default();
+        for r in &rows {
             let _ = self.db.memory_touch(r.id);
         }
-        out
+        rows
     }
 
     /// Render recalled rows as prompt text.
@@ -114,15 +136,14 @@ impl Memory {
             .join("\n")
     }
 
-    fn namespaces(&self) -> [&str; 2] {
-        [&self.scope_key, GLOBAL_SCOPE]
-    }
-
-    async fn store(
+    #[allow(clippy::too_many_arguments)]
+    async fn remember_in(
         &self,
         scope_key: &str,
         kind: &str,
         text: &str,
+        priority: i64,
+        scene: &str,
         budget: usize,
     ) -> Option<i64> {
         let text = lantern_core::text_clip(text.trim(), budget);
@@ -131,6 +152,7 @@ impl Memory {
         }
         let kind = kind.trim();
         let kind = if kind.is_empty() { "note" } else { kind };
+        let scene = scene.trim();
         let embedding = if self.semantic() {
             match self.embedder.embed(&text).await {
                 Ok(v) if v.len() == self.embedder.dims() => Some(v),
@@ -145,7 +167,16 @@ impl Memory {
             None
         };
         self.db
-            .memory_add(scope_key, kind, &text, embedding.as_deref())
+            .memory_add_full(
+                scope_key,
+                kind,
+                &text,
+                embedding.as_deref(),
+                priority,
+                scene,
+                "",
+                "{}",
+            )
             .ok()
     }
 }
@@ -176,7 +207,9 @@ mod tests {
         let db = db();
         let mem = Memory::new(db.clone(), "example.com", Arc::new(NoEmbedder));
         assert!(!mem.semantic(), "NoEmbedder must not claim semantics");
-        let id = mem.remember("recon", "DNS: example.com A 93.184.216.34").await;
+        let id = mem
+            .remember("recon", "DNS: example.com A 93.184.216.34")
+            .await;
         assert!(id.is_some());
 
         let rows = mem.recall_async("example.com", 5).await;

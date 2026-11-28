@@ -10,6 +10,7 @@ description = "Multi-role agent runtime, memory and reporting for Lantern"
 lantern-core.workspace = true
 lantern-llm.workspace = true
 lantern-tools.workspace = true
+lantern-skills.workspace = true
 tokio.workspace = true
 reqwest.workspace = true
 serde.workspace = true

@@ -25,10 +25,7 @@ pub struct ContextWindow {
 /// Only the front is ever cut, so dropping the replies at the front restores
 /// the pairing for the whole remaining slice.
 fn drop_orphan_replies(messages: &mut Vec<Message>) {
-    let cut = messages
-        .iter()
-        .take_while(|m| m.role == Role::Tool)
-        .count();
+    let cut = messages.iter().take_while(|m| m.role == Role::Tool).count();
     if cut > 0 {
         messages.drain(..cut);
     }
@@ -66,7 +63,10 @@ impl ContextWindow {
     }
 
     pub fn tokens(&self) -> usize {
-        self.messages.iter().map(|m| m.estimate_tokens()).sum::<usize>()
+        self.messages
+            .iter()
+            .map(|m| m.estimate_tokens())
+            .sum::<usize>()
             + self
                 .summary
                 .as_deref()
@@ -252,7 +252,9 @@ mod tests {
         // summary is surfaced as a system message
         let rendered = cw.render("system prompt");
         assert!(rendered[0].content.contains("system prompt"));
-        assert!(rendered.iter().any(|m| m.content.contains("Summary of earlier work")));
+        assert!(rendered
+            .iter()
+            .any(|m| m.content.contains("Summary of earlier work")));
     }
 
     #[test]

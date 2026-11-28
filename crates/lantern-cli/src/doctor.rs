@@ -94,7 +94,9 @@ pub async fn run(config: &Config) -> anyhow::Result<()> {
         None
     } else {
         Some(
-            OllamaEmbedder::probe(&config.embed.url, &config.embed.model).await.is_some(),
+            OllamaEmbedder::probe(&config.embed.url, &config.embed.model)
+                .await
+                .is_some(),
         )
     };
     let embed_line = match &embed_status {
@@ -131,7 +133,13 @@ pub async fn run(config: &Config) -> anyhow::Result<()> {
             Ok(p) => {
                 let gate = registry
                     .host_tool(name)
-                    .map(|h| if h.offensive { " [requires --offensive]" } else { "" })
+                    .map(|h| {
+                        if h.offensive {
+                            " [requires --offensive]"
+                        } else {
+                            ""
+                        }
+                    })
                     .unwrap_or("");
                 println!("    {name:<8} : {}{gate}", p.display());
             }

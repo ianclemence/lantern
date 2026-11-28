@@ -98,10 +98,7 @@ impl Composer {
     fn insert(&mut self, s: &str) {
         self.floor();
         // One line only: pasted newlines become spaces, Enter stays submit.
-        let clean: String = s
-            .chars()
-            .map(|c| if c == '\n' { ' ' } else { c })
-            .collect();
+        let clean: String = s.chars().map(|c| if c == '\n' { ' ' } else { c }).collect();
         self.text.insert_str(self.cursor, &clean);
         self.cursor += clean.len();
         self.hist_pos = None;
@@ -186,11 +183,7 @@ impl Composer {
                 self.hist_pos = Some(self.history.len() - 1);
             }
             Some(i) => {
-                let next = if older {
-                    i.saturating_sub(1)
-                } else {
-                    i + 1
-                };
+                let next = if older { i.saturating_sub(1) } else { i + 1 };
                 if next >= self.history.len() {
                     self.text = std::mem::take(&mut self.saved);
                     self.hist_pos = None;
@@ -222,18 +215,96 @@ struct PaletteCmd {
 }
 
 const COMMANDS: &[PaletteCmd] = &[
-    PaletteCmd { name: "help", desc: "list commands and keys", needs_args: false },
-    PaletteCmd { name: "target", desc: "set target (/target example.com)", needs_args: true },
-    PaletteCmd { name: "scope", desc: "set scope (/scope a.com, 1.2.3.0/24)", needs_args: true },
-    PaletteCmd { name: "roles", desc: "set roles (/roles researcher,pentester)", needs_args: true },
-    PaletteCmd { name: "offensive", desc: "gated tools on|off", needs_args: true },
-    PaletteCmd { name: "dry-run", desc: "scripted runs on|off", needs_args: true },
-    PaletteCmd { name: "steps", desc: "cap steps per role (/steps 4)", needs_args: true },
-    PaletteCmd { name: "new", desc: "start a fresh session (clears target/scope/roles)", needs_args: false },
-    PaletteCmd { name: "flows", desc: "list recorded flows", needs_args: false },
-    PaletteCmd { name: "delete", desc: "permanently remove a flow (/delete flw_... yes)", needs_args: true },
-    PaletteCmd { name: "clear", desc: "clear the screen", needs_args: false },
-    PaletteCmd { name: "quit", desc: "exit", needs_args: false },
+    PaletteCmd {
+        name: "help",
+        desc: "list commands and keys",
+        needs_args: false,
+    },
+    PaletteCmd {
+        name: "target",
+        desc: "set target (/target example.com)",
+        needs_args: true,
+    },
+    PaletteCmd {
+        name: "scope",
+        desc: "set scope (/scope a.com, 1.2.3.0/24)",
+        needs_args: true,
+    },
+    PaletteCmd {
+        name: "roles",
+        desc: "set roles (/roles researcher,pentester)",
+        needs_args: true,
+    },
+    PaletteCmd {
+        name: "offensive",
+        desc: "gated tools on|off",
+        needs_args: true,
+    },
+    PaletteCmd {
+        name: "dry-run",
+        desc: "scripted runs on|off",
+        needs_args: true,
+    },
+    PaletteCmd {
+        name: "steps",
+        desc: "cap steps per role (/steps 4)",
+        needs_args: true,
+    },
+    PaletteCmd {
+        name: "effort",
+        desc: "reasoning effort: low|medium|high|max|default",
+        needs_args: false,
+    },
+    PaletteCmd {
+        name: "model",
+        desc: "show or switch model (/model provider:model)",
+        needs_args: false,
+    },
+    PaletteCmd {
+        name: "models",
+        desc: "list the models the providers actually serve",
+        needs_args: false,
+    },
+    PaletteCmd {
+        name: "status",
+        desc: "session, budget and memory rollup",
+        needs_args: false,
+    },
+    PaletteCmd {
+        name: "memory",
+        desc: "memory counts by layer and kind",
+        needs_args: false,
+    },
+    PaletteCmd {
+        name: "skills",
+        desc: "list the built-in skills",
+        needs_args: false,
+    },
+    PaletteCmd {
+        name: "new",
+        desc: "start a fresh session (clears target/scope/roles)",
+        needs_args: false,
+    },
+    PaletteCmd {
+        name: "flows",
+        desc: "list recorded flows",
+        needs_args: false,
+    },
+    PaletteCmd {
+        name: "delete",
+        desc: "permanently remove a flow (/delete flw_... yes)",
+        needs_args: true,
+    },
+    PaletteCmd {
+        name: "clear",
+        desc: "clear the screen",
+        needs_args: false,
+    },
+    PaletteCmd {
+        name: "quit",
+        desc: "exit",
+        needs_args: false,
+    },
 ];
 
 /// Indices into COMMANDS matching the query (prefix match on the name).
@@ -376,6 +447,9 @@ struct Ui {
     /// Approval card selection (0 allow, 1 deny) with its pending flow.
     approval: Option<(usize, PendingFlow)>,
     model: String,
+    provider: String,
+    base_url: String,
+    effort: Option<lantern_llm::provider::Effort>,
     flows: usize,
 }
 
@@ -396,7 +470,13 @@ impl Ui {
         } else {
             spans.push(Span::styled(" recon", Style::default().fg(Color::Green)));
         }
-        spans.push(Span::raw(format!(" | {} ", self.model)));
+        spans.push(Span::raw(format!(
+            " | {}{} ",
+            self.model,
+            self.effort
+                .map(|e| format!("#{e}"))
+                .unwrap_or_else(|| "#default".to_string())
+        )));
         if self.session.dry_run {
             spans.push(Span::styled("dry-run", Style::default().fg(Color::Yellow)));
             spans.push(Span::raw(" | "));
@@ -404,7 +484,13 @@ impl Ui {
         if let Some(r) = &self.run {
             let el = r.started.elapsed().as_secs();
             spans.push(Span::styled(
-                format!("◌ {} · {} steps · {:02}:{:02}", r.role, r.steps, el / 60, el % 60),
+                format!(
+                    "◌ {} · {} steps · {:02}:{:02}",
+                    r.role,
+                    r.steps,
+                    el / 60,
+                    el % 60
+                ),
                 Style::default().fg(Color::Yellow),
             ));
         } else {
@@ -627,7 +713,10 @@ fn start_flow(
     handle: tokio::runtime::Handle,
 ) -> anyhow::Result<()> {
     let Some(target) = ui.session.target.clone() else {
-        say(terminal, &["set a target first (/target example.com)".into()])?;
+        say(
+            terminal,
+            &["set a target first (/target example.com)".into()],
+        )?;
         return Ok(());
     };
     let Some(scope_spec) = ui.session.scope.clone() else {
@@ -641,7 +730,10 @@ fn start_flow(
     let roles = match crate::run::parse_roles(ui.session.roles.as_deref()) {
         Ok(r) => r,
         Err(e) => {
-            say(terminal, &[format!("roles rejected: {e:#} (/roles to fix)")])?;
+            say(
+                terminal,
+                &[format!("roles rejected: {e:#} (/roles to fix)")],
+            )?;
             return Ok(());
         }
     };
@@ -655,13 +747,18 @@ fn start_flow(
     // the per-flow config so the runtime's process-level check reads true.
     let mut flow_config = config.clone();
     flow_config.offensive = flow_config.offensive || offensive;
+    flow_config.llm.provider = ui.provider.clone();
+    flow_config.llm.model = ui.model.clone();
+    flow_config.llm.base_url = ui.base_url.clone();
+    flow_config.llm.effort = ui.effort.map(|e| e.as_str().to_string());
     let agent = match AgentCtx::new(flow_config, &scope_spec, ui.session.dry_run) {
         Ok(a) => a,
         Err(e) => {
             say(terminal, &[format!("could not start: {e:#}")])?;
             return Ok(());
         }
-    };    let scope_render = agent.scope.render();
+    };
+    let scope_render = agent.scope.render();
     let mut opts = FlowOptions::new(&target, &scope_render)
         .offensive(offensive)
         .roles(roles);
@@ -681,7 +778,10 @@ fn start_flow(
 
     say(
         terminal,
-        &[format!("◆ assessing {target} ({})", if offensive { "active" } else { "recon" })],
+        &[format!(
+            "◆ assessing {target} ({})",
+            if offensive { "active" } else { "recon" }
+        )],
     )?;
     ui.trail.clear();
     let thread = std::thread::spawn(move || {
@@ -702,7 +802,10 @@ fn start_flow(
 }
 
 const HELP_LINES: &[&str] = &[
-    "commands: /target /scope /roles /offensive /dry-run /steps /new /flows /delete /clear /quit",
+    "session:  /target /scope /roles /offensive /dry-run /steps /new",
+    "model:    /model [provider:model] · /models · /effort [level]",
+    "data:     /flows /memory /skills /status /delete /clear",
+    "commands: /help /quit",
     "keys: Enter send · Esc abort/close · Tab complete · ↑↓ history · ^C quit",
     "while a flow runs, a typed line is noted for its later roles; Esc stops it.",
 ];
@@ -719,6 +822,7 @@ fn run_command(
     terminal: &mut DefaultTerminal,
     config: &Config,
     line: &str,
+    handle: &tokio::runtime::Handle,
 ) -> anyhow::Result<bool> {
     let mut parts = line.trim_start_matches('/').split_whitespace();
     let name = parts.next().unwrap_or("").to_ascii_lowercase();
@@ -763,7 +867,10 @@ fn run_command(
         "offensive" => match args.first().map(|s| s.to_ascii_lowercase()).as_deref() {
             Some("on") => {
                 ui.session.offensive = true;
-                say(terminal, &["gated tools allowed (prompts may still restrain)".into()])?;
+                say(
+                    terminal,
+                    &["gated tools allowed (prompts may still restrain)".into()],
+                )?;
             }
             Some("off") => {
                 ui.session.offensive = false;
@@ -774,7 +881,10 @@ fn run_command(
         "dry-run" => match args.first().map(|s| s.to_ascii_lowercase()).as_deref() {
             Some("on") => {
                 ui.session.dry_run = true;
-                say(terminal, &["dry-run on: scripted provider, nothing spent".into()])?;
+                say(
+                    terminal,
+                    &["dry-run on: scripted provider, nothing spent".into()],
+                )?;
             }
             Some("off") => {
                 ui.session.dry_run = false;
@@ -809,7 +919,10 @@ fn run_command(
                 &[format!(
                     "new session - target/scope/roles/offensive/dry-run/steps reset{}",
                     match was.0 {
-                        Some(t) => format!(" (previous target was {t}; {} flow(s) run so far stay recorded)", was.1),
+                        Some(t) => format!(
+                            " (previous target was {t}; {} flow(s) run so far stay recorded)",
+                            was.1
+                        ),
                         None => String::new(),
                     }
                 )],
@@ -833,12 +946,192 @@ fn run_command(
             if flow_id.is_empty() {
                 say(terminal, &["usage: /delete flw_abc123 yes".into()])?;
             } else {
-                let yes = args.get(1).map(|a| a.eq_ignore_ascii_case("yes")).unwrap_or(false);
+                let yes = args
+                    .get(1)
+                    .map(|a| a.eq_ignore_ascii_case("yes"))
+                    .unwrap_or(false);
                 match crate::misc::delete_flow(config, flow_id, yes) {
                     Ok(msg) => say(terminal, &[msg])?,
                     Err(e) => say(terminal, &[format!("{e:#}")])?,
                 }
             }
+        }
+        "effort" => {
+            let arg = args.first().map(|s| s.to_ascii_lowercase());
+            match arg.as_deref() {
+                None => {
+                    let mut lines = vec![format!(
+                        "effort: {} (default is the provider's own default)",
+                        ui.effort
+                            .map(|e| e.to_string())
+                            .unwrap_or_else(|| "default".into())
+                    )];
+                    lines.push(format!(
+                        "levels: {}",
+                        lantern_llm::provider::Effort::ALL
+                            .iter()
+                            .map(|e| e.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ));
+                    say(terminal, &lines)?;
+                }
+                Some("default") | Some("reset") | Some("auto") => {
+                    ui.effort = None;
+                    let path = crate::prefs::save_effort(None)?;
+                    say(
+                        terminal,
+                        &[format!(
+                            "effort: provider default (saved to {})",
+                            path.display()
+                        )],
+                    )?;
+                }
+                Some(level) => match lantern_llm::provider::Effort::parse(level) {
+                    Some(e) => {
+                        ui.effort = Some(e);
+                        let path = crate::prefs::save_effort(Some(e.as_str()))?;
+                        say(
+                            terminal,
+                            &[format!("effort: {e} (saved to {})", path.display())],
+                        )?;
+                    }
+                    None => say(
+                        terminal,
+                        &[format!(
+                            "unknown effort `{level}`; use one of: {}, or `default`",
+                            lantern_llm::provider::Effort::ALL
+                                .iter()
+                                .map(|e| e.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )],
+                    )?,
+                },
+            }
+        }
+        "model" => match args.first() {
+            None => {
+                let mut lines = vec![format!(
+                    "model: {}:{}  effort: {}",
+                    ui.provider,
+                    ui.model,
+                    ui.effort
+                        .map(|e| e.to_string())
+                        .unwrap_or_else(|| "default".into())
+                )];
+                lines.push(
+                    "use /model provider:model, or /models to list what each provider serves"
+                        .into(),
+                );
+                say(terminal, &lines)?;
+            }
+            Some(target) => {
+                let (provider, model) = lantern_llm::models::parse_target(target, &ui.provider);
+                let Some(preset) = lantern_core::providers::by_id(&provider) else {
+                    say(terminal, &[format!("unknown provider `{provider}`")])?;
+                    return Ok(false);
+                };
+                let base = if provider == ui.provider {
+                    ui.base_url.clone()
+                } else {
+                    preset.base_url.to_string()
+                };
+                if base.is_empty() {
+                    say(
+                        terminal,
+                        &[format!(
+                            "provider `{provider}` needs an endpoint; set LANTERN_LLM_BASE_URL"
+                        )],
+                    )?;
+                    return Ok(false);
+                }
+                ui.provider = provider.clone();
+                ui.model = model.clone();
+                ui.base_url = base.clone();
+                let path = crate::prefs::save_prefs(&provider, &model, &base)?;
+                say(
+                    terminal,
+                    &[format!(
+                        "model: {provider}:{model} (saved to {})",
+                        path.display()
+                    )],
+                )?;
+            }
+        },
+        "models" => {
+            let eps = crate::extras::endpoints(config);
+            if eps.is_empty() {
+                say(terminal, &["no provider is configured".into()])?;
+            } else {
+                let results = handle.block_on(lantern_llm::models::discover(
+                    &eps,
+                    &crate::extras::models_cache_path(),
+                    false,
+                ));
+                let mut lines = Vec::new();
+                for r in results {
+                    lines.push(format!("{} [{}]", r.provider, r.source));
+                    for m in r.models.iter().take(30) {
+                        lines.push(format!("   {m}"));
+                    }
+                }
+                say(terminal, &lines)?;
+            }
+        }
+        "status" => {
+            let db = lantern_core::storage::Db::open(&config.paths.db())?;
+            let mem = db.memory_stats()?;
+            let stats = db.stats()?;
+            say(
+                terminal,
+                &[
+                    format!(
+                        "target {} · scope {}",
+                        ui.session.target.clone().unwrap_or_else(|| "-".into()),
+                        ui.session.scope.clone().unwrap_or_else(|| "-".into())
+                    ),
+                    format!(
+                        "model {}:{}#{}",
+                        ui.provider,
+                        ui.model,
+                        ui.effort
+                            .map(|e| e.to_string())
+                            .unwrap_or_else(|| "default".into())
+                    ),
+                    format!(
+                        "flows {} · findings {} · memory L0 {} / L1 {} / scenes {}",
+                        stats.flows, stats.findings, mem.l0, mem.l1, mem.scenes
+                    ),
+                    format!(
+                        "data root {} · cap {:.0} MB",
+                        config.paths.root.display(),
+                        config.data_cap_bytes as f64 / 1_048_576.0
+                    ),
+                ],
+            )?;
+        }
+        "memory" => {
+            let db = lantern_core::storage::Db::open(&config.paths.db())?;
+            let s = db.memory_stats()?;
+            say(
+                terminal,
+                &[
+                    format!(
+                        "L0 {} · L1 {} · scenes {} · personas {} · embedded {}",
+                        s.l0, s.l1, s.scenes, s.personas, s.embedded
+                    ),
+                    "consolidate from the CLI: lantern memory consolidate <scope>".into(),
+                ],
+            )?;
+        }
+        "skills" => {
+            let mut lines = Vec::new();
+            for s in lantern_skills::all() {
+                lines.push(format!("{} — {}", s.name, s.description));
+            }
+            lines.push("read one in the CLI: lantern skills show <name>".into());
+            say(terminal, &lines)?;
         }
         "clear" => {
             terminal.clear()?;
@@ -898,6 +1191,13 @@ fn ui_loop(config: Config, session: Session, model: String) -> anyhow::Result<()
         run: None,
         approval: None,
         model,
+        provider: config.llm.provider.clone(),
+        base_url: config.llm.base_url.clone(),
+        effort: config
+            .llm
+            .effort
+            .as_deref()
+            .and_then(lantern_llm::provider::Effort::parse),
         flows: 0,
     };
 
@@ -962,7 +1262,10 @@ fn ui_loop(config: Config, session: Session, model: String) -> anyhow::Result<()
             match approval_key(&key.code, &mut sel) {
                 Some(allow) => {
                     let verb = if allow { "allowed once" } else { "denied" };
-                    say(&mut terminal, &[format!("active testing {verb} for this flow")])?;
+                    say(
+                        &mut terminal,
+                        &[format!("active testing {verb} for this flow")],
+                    )?;
                     start_flow(
                         &mut ui,
                         &mut terminal,
@@ -1015,8 +1318,8 @@ fn ui_loop(config: Config, session: Session, model: String) -> anyhow::Result<()
                     let cmd = &COMMANDS[picked];
                     // Compose-first when arguments are missing: running a
                     // command that needs them would only print usage.
-                    let typed_args = query.split_whitespace().nth(1).is_some()
-                        || ui.composer.text.contains(' ');
+                    let typed_args =
+                        query.split_whitespace().nth(1).is_some() || ui.composer.text.contains(' ');
                     if cmd.needs_args && !typed_args {
                         ui.composer.text = format!("/{name} ", name = cmd.name);
                         ui.composer.cursor = ui.composer.text.len();
@@ -1025,7 +1328,7 @@ fn ui_loop(config: Config, session: Session, model: String) -> anyhow::Result<()
                     }
                     let line = ui.composer.submit().unwrap_or_default();
                     ui.palette_sel = 0;
-                    if run_command(&mut ui, &mut terminal, &config, &line)? {
+                    if run_command(&mut ui, &mut terminal, &config, &line, &handle)? {
                         quit = true;
                     }
                     continue;
@@ -1035,7 +1338,12 @@ fn ui_loop(config: Config, session: Session, model: String) -> anyhow::Result<()
                 };
                 if let Some(running) = &ui.run {
                     // Steering: noted for the running flow's later roles.
-                    if running.steering.lock().map(|mut q| q.push(line.clone())).is_ok() {
+                    if running
+                        .steering
+                        .lock()
+                        .map(|mut q| q.push(line.clone()))
+                        .is_ok()
+                    {
                         push_trail(&mut ui, "↳ queued for the running flow".into());
                     }
                     say(&mut terminal, &[format!("› {line}")])?;
@@ -1050,7 +1358,11 @@ fn ui_loop(config: Config, session: Session, model: String) -> anyhow::Result<()
                     let items = palette_matches(q);
                     if !items.is_empty() {
                         let picked = palette_pick(&items, &query, ui.palette_sel);
-                        let rest = query.split_whitespace().skip(1).collect::<Vec<_>>().join(" ");
+                        let rest = query
+                            .split_whitespace()
+                            .skip(1)
+                            .collect::<Vec<_>>()
+                            .join(" ");
                         ui.composer.text = if rest.is_empty() {
                             format!("/{} ", COMMANDS[picked].name)
                         } else {
@@ -1134,7 +1446,10 @@ fn submit_instruction(
     };
     say(terminal, &[format!("intent: {intent_line}")])?;
     if parsed.engagement_profile != intent::EngagementProfile::General {
-        say(terminal, &[format!("profile: {:?}", parsed.engagement_profile)])?;
+        say(
+            terminal,
+            &[format!("profile: {:?}", parsed.engagement_profile)],
+        )?;
     }
     if let Some(w) = crate::ask::target_warning(
         ui.session.target.as_deref().unwrap_or(""),
@@ -1163,7 +1478,11 @@ fn submit_instruction(
         terminal,
         &[format!(
             "offensive: {}",
-            if effective { "allowed for this flow" } else { "disabled — reconnaissance only" }
+            if effective {
+                "allowed for this flow"
+            } else {
+                "disabled — reconnaissance only"
+            }
         )],
     )?;
     start_flow(ui, terminal, config, &line, effective, handle)
@@ -1223,7 +1542,11 @@ mod tests {
         assert_eq!(floor_char_boundary(s, 1), 1); // boundary after 'h'
         assert_eq!(floor_char_boundary(s, 2), 1); // mid-'é': floors to before it
         assert_eq!(floor_char_boundary(s, 3), 3); // boundary after 'é'
-        assert_eq!(floor_char_boundary(s, 100), s.len(), "past the end clamps to len");
+        assert_eq!(
+            floor_char_boundary(s, 100),
+            s.len(),
+            "past the end clamps to len"
+        );
         assert_eq!(floor_char_boundary("", 0), 0);
     }
 
@@ -1279,9 +1602,15 @@ mod tests {
 
         assert!(start.contains("researcher"), "{start}");
         assert!(start.contains("resolve example.com"), "{start}");
-        assert!(nested.len() > top_level.len(), "a delegated call must nest deeper: {nested:?} vs {top_level:?}");
+        assert!(
+            nested.len() > top_level.len(),
+            "a delegated call must nest deeper: {nested:?} vs {top_level:?}"
+        );
         assert!(nested.trim_start() == "→ dns_lookup", "{nested}");
-        assert!(finish_ok.contains('✓') && finish_ok.contains("2 step"), "{finish_ok}");
+        assert!(
+            finish_ok.contains('✓') && finish_ok.contains("2 step"),
+            "{finish_ok}"
+        );
         assert!(finish_err.contains('!'), "{finish_err}");
         // Start and finish lines share a marker (↳) that no plain
         // ToolCalled/RoleFinished line uses, so the block reads as one unit.

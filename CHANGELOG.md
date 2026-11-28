@@ -1,0 +1,103 @@
+# Changelog
+
+All notable changes to lantern are recorded here. The release script reads the
+entry for the version being released, so the heading format matters:
+`## [X.Y.Z] - YYYY-MM-DD`.
+
+## [0.1.7] - 2026-11-28
+
+### Changed
+
+- **The 20% free-space floor is now off by default.** `LANTERN_DISK_FLOOR_PERCENT`
+  defaults to `0`; the guard still exists and can be re-enabled with any value
+  from `1` to `50`. The data-root cap, log cap and vacuum thresholds are
+  unchanged and remain the primary storage controls.
+- The generation provider table now covers the same providers the rest of the
+  fleet uses: DeepSeek, OpenAI, Anthropic, Gemini, OpenRouter, Groq, Mistral,
+  xAI, Qwen/DashScope, Moonshot/Kimi, Zhipu/GLM, NVIDIA NIM, Shengsuanyun,
+  vLLM and Ollama.
+
+### Added
+
+- **`lantern update`**: fetching, verifying and installing a published release.
+  The checksum list must carry a valid Ed25519 signature under a key embedded
+  in the binary; the binary must hash to the signed entry; the staged binary
+  must report the tag's version; the swap is atomic and keeps `lantern.prev`
+  for rollback. A release that fails verification is refused, never replaced
+  by a source build. `--check`, `--dry-run`, `--force`, `--version` and
+  `--notes` are available.
+- **`lantern verify`**: prove that the running binary is byte-identical to the
+  signed asset of its own release, without changing anything.
+- **`lantern-release`** crate: `keygen`, `checksums`, `sign` and `verify`, with
+  the verification logic shared by the signer and the updater so the two cannot
+  drift.
+- **`scripts/release.sh`**: build each architecture, sign the checksum list,
+  verify it exactly as `lantern update` will, check the binary's reported
+  version, tag, publish through `gh`, prune old release builds, and clear the
+  Rust cache when the card is genuinely tight.
+- **Built-in skills**, embedded in the binary and loaded on demand through
+  `skill_list` / `skill_load` (progressive disclosure: the prompt carries an
+  index, not the bodies):
+  - `security-audit`: source-first audit methodology — reconnaissance, a
+    coverage ledger, coverage-led hunting, candidate validation, independent
+    record verification, structured findings and target-neutral reporting,
+    with companion material for memory safety, AI/LLM targets, web protocols,
+    client-side code, supply chain, cloud/deployment, RPC/messaging, resource
+    exhaustion, data isolation, desktop/mobile/local IPC and validation.
+  - `reverse-engineering`: how to use the REA engine
+    (https://github.com/morluto/rea) for shipped binaries, firmware, archives,
+    JavaScript/Electron apps, Android packages and managed assemblies, and how
+    to convert its Evidence into lantern findings.
+  - `socratic-tutor`: structured operator training with a skill map, spaced
+    review and a final assessment.
+- **`offensive-testing`** skill: an authorised adversary-simulation workflow
+  with a seven-question triage gate and per-class playbooks covering web
+  application and client-side classes, API and modern stacks (GraphQL, gRPC,
+  IDOR, shadow APIs, Next.js/Node/Spring/ASP.NET/Laravel/SharePoint), identity
+  protocols, cloud/IAM/Kubernetes/CI-CD/supply chain, mobile and endpoint,
+  AI/agentic systems (prompt injection, tool abuse, RAG and memory poisoning,
+  model supply chain), and validation/reporting.
+- **Engagement features**: `lantern hunt <class>` runs a focused flow with the
+  matching playbook; `lantern triage` applies the seven-question gate to a
+  candidate (also available to the agent as `triage_finding`); `lantern
+  surface` ranks an attack-surface inventory and maps each entry to playbook
+  classes; `lantern diff` reports what a recon snapshot added or removed;
+  `lantern classify` maps one asset to its classes.
+- **`lantern skills`** (`list`, `show`) and **`lantern audit`**
+  (`validate-findings`, `validate-ledger`) to inspect the built-in skills and
+  validate the audit artifacts against the embedded report schema.
+- **Layered memory** (L0 → L1 → L2 → L3): every role and tool appends raw
+  observations; a consolidation pass distils them into durable atoms with
+  priority and provenance, groups them into scenes, and refreshes a persona
+  profile. Extraction is incremental (a per-scope cursor), semantic duplicates
+  are suppressed, and retrieval fuses keyword and vector ranks (Reciprocal Rank
+  Fusion) with a small priority/recency lift. `lantern memory` exposes
+  `list`, `search`, `stats`, `consolidate`, `export` and `forget`.
+- **Reasoning effort**: `/effort` in `lantern chat` (also `/thinking` and
+  `/variants`), `lantern model effort`, and `LANTERN_EFFORT`. One normalized
+  level maps to each provider's documented control: DeepSeek `thinking` +
+  `reasoning_effort`, OpenAI-compatible `reasoning_effort`, OpenRouter
+  `reasoning.effort`, Qwen `enable_thinking` + `thinking_budget`,
+  Moonshot/Zhipu `thinking`, and Anthropic adaptive `thinking` +
+  `output_config.effort` (or a manual `budget_tokens` on 4.5-generation
+  models).
+- **Live model discovery**, mirroring the fleet's provider picker: each
+  configured provider is asked for its own model list, results are cached for
+  six hours and keyed to the credential that fetched them, failures are cached
+  briefly, and the curated catalog is used — marked `catalog` — only when a
+  provider cannot be reached. `lantern model` / `lantern model list` show the
+  source; `lantern model use provider:model` switches and persists.
+- **CLI surfaces**: `lantern status` (one-screen readiness and usage rollup),
+  `lantern version` (build and platform detail), `lantern state export|import`
+  (flows, findings, events and memory as one JSON document) and `lantern
+  memory`.
+- Kaya-style chat chrome: the status line carries the model and effort, the
+  footer carries the same command/quit hints, and the `/` palette lists the
+  same categories of session controls.
+
+### Fixed
+
+- Embedding-provider failures fall back to keyword retrieval without
+  poisoning later calls for the rest of the process.
+- Schema migration from v3 adds the layered-memory columns without touching a
+  fresh database or failing on an already-migrated one.

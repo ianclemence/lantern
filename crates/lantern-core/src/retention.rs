@@ -57,9 +57,16 @@ pub fn run(config: &Config, db: &Db, budget: &Budget) -> Result<Report> {
         let path = Path::new(&a.path);
         if !a.compressed {
             if path.exists() && logging::compress_file(path) {
-                let new_len = std::fs::metadata(logging::gz_path_of(path)).map(|m| m.len()).unwrap_or(a.bytes as u64);
+                let new_len = std::fs::metadata(logging::gz_path_of(path))
+                    .map(|m| m.len())
+                    .unwrap_or(a.bytes as u64);
                 rep.bytes_reclaimed += (a.bytes as u64).saturating_sub(new_len);
-                db.update_artifact(a.id, &logging::gz_path_of(path).display().to_string(), new_len, true)?;
+                db.update_artifact(
+                    a.id,
+                    &logging::gz_path_of(path).display().to_string(),
+                    new_len,
+                    true,
+                )?;
                 rep.artifacts_compressed += 1;
                 continue;
             }
@@ -76,10 +83,7 @@ pub fn run(config: &Config, db: &Db, budget: &Budget) -> Result<Report> {
     }
 
     // 2. trace JSONL
-    rep.traces_deleted = prune_dir(
-        &config.paths.traces(),
-        config.trace_retention_days,
-    );
+    rep.traces_deleted = prune_dir(&config.paths.traces(), config.trace_retention_days);
 
     // 3. logs
     let logs = config.paths.logs();
@@ -121,9 +125,11 @@ pub fn run(config: &Config, db: &Db, budget: &Budget) -> Result<Report> {
 
 /// Delete files in `dir` older than `days`. Returns how many were removed.
 fn prune_dir(dir: &Path, days: u64) -> u64 {
-    let Ok(rd) = std::fs::read_dir(dir) else { return 0 };
-    let cutoff = std::time::SystemTime::now()
-        .checked_sub(std::time::Duration::from_secs(days * 86_400));
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let cutoff =
+        std::time::SystemTime::now().checked_sub(std::time::Duration::from_secs(days * 86_400));
     let Some(cutoff) = cutoff else { return 0 };
     let mut n = 0;
     for e in rd.flatten() {
@@ -177,7 +183,8 @@ pub fn check_floor(config: &Config) -> Result<FsStat> {
 /// The pure comparison `check_floor` makes, split out so it can be tested
 /// against a constructed `FsStat` instead of this machine's real free space.
 /// A hermetic sandbox or CI runner can legitimately have less than the
-/// device's 20% floor free regardless of what `lantern` itself is doing, so a
+/// device's configured floor free (20% when enabled) regardless of what
+/// `lantern` itself is doing, so a
 /// test that calls real `statvfs` and asserts the result is an environment
 /// fact, not a property of this code — see `floor_check_logic` below.
 fn check_floor_against(fs: FsStat, floor_percent: u8) -> Result<()> {
@@ -225,7 +232,11 @@ mod tests {
 
         let budget = Budget::new(config.data_cap_bytes, dir_size(&config.paths.root));
         let r = run(&config, &db, &budget).unwrap();
-        assert_eq!(r.artifacts_compressed, 1, "expired artifact should gzip: {:?}", r);
+        assert_eq!(
+            r.artifacts_compressed, 1,
+            "expired artifact should gzip: {:?}",
+            r
+        );
         assert!(logging::gz_path_of(&art).exists());
 
         // Next pass: already compressed -> deleted.
@@ -235,7 +246,10 @@ mod tests {
         }
         // Expire it again (still `1`, which is in the past).
         let r2 = run(&config, &db, &budget).unwrap();
-        assert_eq!(r2.artifacts_deleted, 1, "compressed artifact should be removed: {r2:?}");
+        assert_eq!(
+            r2.artifacts_deleted, 1,
+            "compressed artifact should be removed: {r2:?}"
+        );
         assert!(!logging::gz_path_of(&art).exists());
 
         assert!(r.data_root_bytes > 0);
@@ -253,22 +267,31 @@ mod tests {
     }
 
     /// Pure logic, independent of this machine's actual free space: a sandbox
-    /// or CI runner can legitimately sit under the 20% floor without that
+    /// or CI runner can legitimately sit under a configured floor without that
     /// being a defect in `lantern`. (A previous version of this test called
     /// the real `check_floor` and asserted it passed on whatever host ran the
     /// suite, which is exactly the kind of environment-dependent assertion
     /// this split exists to avoid.)
     #[test]
     fn floor_check_logic() {
-        let comfortable = FsStat { total_bytes: 100_000_000_000, free_bytes: 50_000_000_000 };
+        let comfortable = FsStat {
+            total_bytes: 100_000_000_000,
+            free_bytes: 50_000_000_000,
+        };
         assert!(check_floor_against(comfortable, 20).is_ok());
 
-        let under_floor = FsStat { total_bytes: 100_000_000_000, free_bytes: 10_000_000_000 };
+        let under_floor = FsStat {
+            total_bytes: 100_000_000_000,
+            free_bytes: 10_000_000_000,
+        };
         let err = check_floor_against(under_floor, 20).unwrap_err();
         assert!(err.to_string().contains("floor"), "{err}");
 
         // Exactly at the floor is not below it.
-        let exact = FsStat { total_bytes: 100_000_000_000, free_bytes: 20_000_000_000 };
+        let exact = FsStat {
+            total_bytes: 100_000_000_000,
+            free_bytes: 20_000_000_000,
+        };
         assert!(check_floor_against(exact, 20).is_ok());
     }
 

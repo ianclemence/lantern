@@ -9,7 +9,7 @@ use lantern_core::config::Config;
 use lantern_core::providers::{self, Wire};
 use lantern_llm::anthropic::Anthropic;
 use lantern_llm::mock::MockProvider;
-use lantern_llm::openai_compat::OpenAiCompat;
+use lantern_llm::openai_compat::{Dialect, OpenAiCompat};
 use lantern_llm::provider::ChatProvider;
 use std::sync::Arc;
 use std::time::Duration;
@@ -40,9 +40,7 @@ pub fn provider_for(config: &Config, dry_run: bool) -> anyhow::Result<Arc<dyn Ch
         let hint = preset
             .and_then(|p| p.key_env)
             .unwrap_or("LANTERN_LLM_API_KEY");
-        bail!(
-            "no generation key: set {hint} in the environment or add it with `lantern setup`"
-        );
+        bail!("no generation key: set {hint} in the environment or add it with `lantern setup`");
     }
 
     let client = match preset.map(|p| p.wire).unwrap_or(Wire::OpenAi) {
@@ -53,7 +51,8 @@ pub fn provider_for(config: &Config, dry_run: bool) -> anyhow::Result<Arc<dyn Ch
                 &config.llm.api_key,
                 Duration::from_secs(config.llm.timeout_secs),
             )
-            .context("building model client")?,
+            .context("building model client")?
+            .with_dialect(dialect(&config.llm.provider)),
         ) as Arc<dyn ChatProvider>,
         Wire::Anthropic => Arc::new(
             Anthropic::new(
@@ -66,6 +65,19 @@ pub fn provider_for(config: &Config, dry_run: bool) -> anyhow::Result<Arc<dyn Ch
         ) as Arc<dyn ChatProvider>,
     };
     Ok(client)
+}
+
+/// Which reasoning-control spelling this provider uses. Unknown and custom
+/// endpoints get the OpenAI spelling, which is the de-facto standard.
+fn dialect(provider: &str) -> Dialect {
+    match provider {
+        "deepseek" => Dialect::DeepSeek,
+        "openrouter" => Dialect::OpenRouter,
+        "qwen" => Dialect::Qwen,
+        "moonshot" | "zhipu" => Dialect::ThinkingToggle,
+        "mistral" => Dialect::NoReasoning,
+        _ => Dialect::OpenAi,
+    }
 }
 
 #[cfg(test)]
@@ -129,10 +141,25 @@ mod tests {
         c.llm.provider = "ollama".into();
         c.llm.model.clear();
         let err = provider_for(&c, false)
-                .err()
-                .expect("a keyless configuration must not build a client")
-                .to_string();
-        assert!(err.contains("ollama") && err.contains("lantern setup"), "{err}");
+            .err()
+            .expect("a keyless configuration must not build a client")
+            .to_string();
+        assert!(
+            err.contains("ollama") && err.contains("lantern setup"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn each_provider_gets_its_documented_reasoning_dialect() {
+        assert_eq!(dialect("deepseek"), Dialect::DeepSeek);
+        assert_eq!(dialect("openrouter"), Dialect::OpenRouter);
+        assert_eq!(dialect("qwen"), Dialect::Qwen);
+        assert_eq!(dialect("moonshot"), Dialect::ThinkingToggle);
+        assert_eq!(dialect("zhipu"), Dialect::ThinkingToggle);
+        assert_eq!(dialect("mistral"), Dialect::NoReasoning);
+        assert_eq!(dialect("openai"), Dialect::OpenAi);
+        assert_eq!(dialect("custom"), Dialect::OpenAi);
     }
 
     #[test]

@@ -81,10 +81,7 @@ impl Tool for SubdomainEnum {
             // index server-side; this is not a shell/SQL string built from
             // operator input beyond the one scope-checked domain, and no
             // interpolation happens anywhere else in the request.
-            let url = format!(
-                "https://crt.sh/?q=%25.{}&output=json",
-                urlencode(&domain)
-            );
+            let url = format!("https://crt.sh/?q=%25.{}&output=json", urlencode(&domain));
 
             let resp = match ctx.http.get(&url).send().await {
                 Ok(r) => r,

@@ -116,9 +116,48 @@ pub struct MemoryRow {
     pub text: String,
     pub hits: i64,
     pub created_at: i64,
-    /// cosine score when returned by vector search
+    /// 0-100: how durable/important the statement is. The extractor assigns
+    /// it; a hand-written note defaults to 50.
+    pub priority: i64,
+    /// L2 scene this memory belongs to, empty when unscoped.
+    #[serde(default)]
+    pub scene: String,
+    /// Last time the record was touched (dedup bump or edit).
+    pub updated_at: i64,
+    /// Fusion/vector score when returned by search
     #[serde(skip_serializing_if = "Option::is_none")]
     pub score: Option<f64>,
+}
+
+/// One raw L0 observation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct L0Row {
+    pub id: i64,
+    pub scope: String,
+    pub flow_id: Option<String>,
+    pub role: String,
+    pub text: String,
+    pub created_at: i64,
+}
+
+/// One L2 scene summary.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SceneRow {
+    pub name: String,
+    pub summary: String,
+    pub priority: i64,
+    pub updated_at: i64,
+}
+
+/// Memory inventory for the CLI and the status rollup.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MemoryStats {
+    pub l0: i64,
+    pub l1: i64,
+    pub scenes: i64,
+    pub personas: i64,
+    pub embedded: i64,
+    pub by_kind: Vec<(String, i64)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

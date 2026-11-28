@@ -120,7 +120,7 @@ lantern doctor
 ```
   device    : 4 cores, aarch64
   memory    : 8.5 GiB total, 5.9 GiB available, swap 2.1 GiB
-  disk      : 6.55 GB free of 30.79 GB (floor keeps 6.16 GB free)
+  disk      : 6.55 GB free of 30.79 GB (floor keeps 0.0 GB free)
   generation: deepseek / deepseek-flash @ https://api.deepseek.com [NO KEY - run `lantern setup`]
   embeddings: ollama nomic-embed-text @ http://127.0.0.1:11434 - 768-dim
   tools     : 21 native, allowlist: nmap sqlmap nikto hydra tcpdump nuclei msfconsole john bwrap testssl.sh gobuster amass GetUserSPNs.py GetNPUsers.py crackmapexec bloodhound-python kube-hunter

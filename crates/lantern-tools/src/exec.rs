@@ -33,8 +33,7 @@ pub struct ExecRequest<'a> {
 }
 
 /// Boxed, `Send` future used by the tool trait (no `async-trait` dependency).
-pub type BoxFutureTool<'a, T> =
-    std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+pub type BoxFutureTool<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
 
 #[derive(Debug, Clone)]
 pub struct ExecOutcome {
@@ -111,7 +110,11 @@ pub async fn run(req: ExecRequest<'_>, ctx: &ToolCtx) -> anyhow::Result<ExecOutc
         );
     }
 
-    let path = resolve_binary(req.binary, &ctx.config.restricted_path, &ctx.config.allowlist)?;
+    let path = resolve_binary(
+        req.binary,
+        &ctx.config.restricted_path,
+        &ctx.config.allowlist,
+    )?;
     run_path(req, &path, ctx).await
 }
 
@@ -156,7 +159,12 @@ pub async fn run_path(
                     failures.push(format!("{label}: {e}"));
                 }
             };
-            apply(rlimit::Resource::CPU, limits.cpu_secs, limits.cpu_secs, "RLIMIT_CPU");
+            apply(
+                rlimit::Resource::CPU,
+                limits.cpu_secs,
+                limits.cpu_secs,
+                "RLIMIT_CPU",
+            );
             apply(
                 rlimit::Resource::AS,
                 limits.as_bytes,
@@ -186,7 +194,10 @@ pub async fn run_path(
 
     let started = Instant::now();
     let mut child = cmd.spawn().with_context(|| {
-        format!("spawning {} (allowlisted but failed to start)", path.display())
+        format!(
+            "spawning {} (allowlisted but failed to start)",
+            path.display()
+        )
     })?;
 
     let stdout = child.stdout.take();
@@ -439,7 +450,9 @@ mod tests {
         // Every execution lands in the audit log.
         let rows = c.db.commands_for_flow("flw_exec").unwrap();
         assert!(rows.iter().any(|r| r.binary == "cat"));
-        assert!(rows.iter().all(|r| !r.args.iter().any(|a| a.contains("sh"))));
+        assert!(rows
+            .iter()
+            .all(|r| !r.args.iter().any(|a| a.contains("sh"))));
     }
 
     #[tokio::test]
@@ -462,7 +475,10 @@ mod tests {
         )
         .await
         .expect("env should run");
-        assert!(!out.stdout.contains("LANTERN_TEST_SECRET"), "secret leaked!");
+        assert!(
+            !out.stdout.contains("LANTERN_TEST_SECRET"),
+            "secret leaked!"
+        );
         assert!(out.stdout.contains("PATH=/usr/local/bin:/usr/bin:/bin"));
         assert!(out.stdout.contains("LC_ALL=C"));
         std::env::remove_var("LANTERN_TEST_SECRET");

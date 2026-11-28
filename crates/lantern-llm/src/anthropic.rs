@@ -6,7 +6,7 @@
 //! object rather than a string. Consecutive turns of the same role are merged
 //! because the endpoint requires strict alternation.
 
-use crate::provider::{BoxFuture, ChatProvider, ChatReply, Message, Role, ToolCall, Usage};
+use crate::provider::{BoxFuture, ChatProvider, ChatReply, Effort, Message, Role, ToolCall, Usage};
 use anyhow::{anyhow, bail, Context};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -14,7 +14,7 @@ use std::time::Duration;
 pub struct Anthropic {
     client: reqwest::Client,
     base_url: String,
-    model: String,
+    model: std::sync::Mutex<String>,
     api_key: String,
     name: String,
     retries: u32,
@@ -30,6 +30,13 @@ struct WireRequest<'a> {
     messages: Vec<WireTurn>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tools: Vec<serde_json::Value>,
+    /// Adaptive thinking (`{"type":"adaptive"}`) or manual
+    /// (`{"type":"enabled","budget_tokens":N}`), depending on the model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thinking: Option<serde_json::Value>,
+    /// Effort control for models that accept adaptive thinking.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output_config: Option<serde_json::Value>,
     stream: bool,
 }
 
@@ -92,6 +99,7 @@ fn build_body<'a>(
     max_tokens: u32,
     temperature: f32,
     json_mode: bool,
+    effort: Option<Effort>,
 ) -> WireRequest<'a> {
     let mut system: Vec<String> = Vec::new();
     let mut turns: Vec<WireTurn> = Vec::new();
@@ -172,6 +180,35 @@ fn build_body<'a>(
         );
     }
 
+    // Thinking configuration. Claude 4.5 and earlier take a manual token
+    // budget; 4.6 and later (and the 5.x line) take adaptive thinking plus
+    // `output_config.effort`. Sending the wrong shape is a 400, so the model
+    // name selects the shape.
+    let mut max_tokens = max_tokens;
+    let mut thinking = None;
+    let mut output_config = None;
+    if let Some(effort) = effort {
+        if effort != Effort::Off {
+            let manual = model.contains("4-5") || model.contains("4.5");
+            if manual {
+                // budget_tokens must be at least 1024 and strictly below
+                // max_tokens; grow the request rather than sending an
+                // invalid body.
+                let budget = effort.token_budget().max(1_024);
+                if max_tokens <= budget {
+                    max_tokens = budget + 1_024;
+                }
+                thinking = Some(serde_json::json!({
+                    "type": "enabled",
+                    "budget_tokens": budget,
+                }));
+            } else {
+                thinking = Some(serde_json::json!({ "type": "adaptive" }));
+                output_config = Some(serde_json::json!({ "effort": effort.openai() }));
+            }
+        }
+    }
+
     WireRequest {
         model,
         max_tokens,
@@ -179,6 +216,8 @@ fn build_body<'a>(
         system,
         messages: turns,
         tools: tools.iter().map(|t| t.wire()).collect(),
+        thinking,
+        output_config,
         stream: false,
     }
 }
@@ -202,16 +241,20 @@ impl Anthropic {
         Ok(Self {
             client,
             base_url: base,
-            model,
+            model: std::sync::Mutex::new(model),
             api_key: api_key.into(),
             name,
             retries: 2,
         })
     }
 
-    pub fn with_model(mut self, model: impl Into<String>) -> Self {
-        self.model = model.into();
+    pub fn with_model(self, model: impl Into<String>) -> Self {
+        *self.model.lock().unwrap_or_else(|e| e.into_inner()) = model.into();
         self
+    }
+
+    fn model_name(&self) -> String {
+        self.model.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// `{base}/v1/messages`, tolerating a base that already ends in `/v1`.
@@ -275,18 +318,24 @@ impl ChatProvider for Anthropic {
         &self.name
     }
 
+    fn set_model(&self, model: &str) {
+        *self.model.lock().unwrap_or_else(|e| e.into_inner()) = model.to_string();
+    }
+
     fn chat<'a>(
         &'a self,
         request: crate::provider::ChatRequest,
     ) -> BoxFuture<'a, anyhow::Result<ChatReply>> {
         Box::pin(async move {
+            let model = self.model_name();
             let body = build_body(
-                &self.model,
+                &model,
                 &request.messages,
                 &request.tools,
                 request.max_tokens,
                 request.temperature,
                 request.json_mode,
+                request.effort,
             );
 
             let resp: WireResponse = self.post(&body).await?;
@@ -300,10 +349,7 @@ impl ChatProvider for Anthropic {
                         calls.push(ToolCall {
                             id: block.id.unwrap_or_default(),
                             name: block.name.unwrap_or_default(),
-                            arguments: block
-                                .input
-                                .unwrap_or(serde_json::json!({}))
-                                .to_string(),
+                            arguments: block.input.unwrap_or(serde_json::json!({})).to_string(),
                         });
                     }
                     _ => {}
@@ -333,7 +379,7 @@ impl ChatProvider for Anthropic {
                     input_tokens: u.input_tokens.unwrap_or_default(),
                     output_tokens: u.output_tokens.unwrap_or_default(),
                 }),
-                model: resp.model.unwrap_or_else(|| self.model.clone()),
+                model: resp.model.unwrap_or(model),
             })
         })
     }
@@ -345,7 +391,53 @@ mod tests {
     use crate::provider::{ChatRequest, ToolDef};
 
     fn req(messages: Vec<Message>) -> WireRequest<'static> {
-        build_body("claude-test", &messages, &[], 1_000, 0.2, false)
+        build_body("claude-test", &messages, &[], 1_000, 0.2, false, None)
+    }
+
+    #[test]
+    fn effort_selects_the_right_thinking_shape() {
+        let msgs = vec![Message::user("hi")];
+        let manual = build_body(
+            "claude-haiku-4-5",
+            &msgs,
+            &[],
+            2_000,
+            0.2,
+            false,
+            Some(Effort::High),
+        );
+        assert_eq!(manual.thinking.as_ref().unwrap()["type"], "enabled");
+        assert_eq!(manual.thinking.as_ref().unwrap()["budget_tokens"], 16_000);
+        assert!(
+            manual.max_tokens > 16_000,
+            "budget must sit below max_tokens"
+        );
+
+        let adaptive = build_body(
+            "claude-sonnet-4-6",
+            &msgs,
+            &[],
+            2_000,
+            0.2,
+            false,
+            Some(Effort::Low),
+        );
+        assert_eq!(adaptive.thinking.as_ref().unwrap()["type"], "adaptive");
+        assert_eq!(adaptive.output_config.as_ref().unwrap()["effort"], "low");
+
+        let off = build_body(
+            "claude-sonnet-5",
+            &msgs,
+            &[],
+            2_000,
+            0.2,
+            false,
+            Some(Effort::Off),
+        );
+        assert!(off.thinking.is_none() && off.output_config.is_none());
+
+        let default = build_body("claude-sonnet-5", &msgs, &[], 2_000, 0.2, false, None);
+        assert!(default.thinking.is_none());
     }
 
     #[test]
@@ -449,7 +541,7 @@ mod tests {
     fn json_mode_adds_the_instruction_to_the_system_field() {
         let msgs = vec![Message::system("s"), Message::user("q")];
         let tools = vec![ToolDef::new("t", "d", serde_json::json!({}))];
-        let body = build_body("claude-test", &msgs, &tools, 500, 0.1, true);
+        let body = build_body("claude-test", &msgs, &tools, 500, 0.1, true, None);
         assert_eq!(body.system.len(), 2);
         assert!(body.system[1].contains("JSON object"));
         assert_eq!(body.tools.len(), 1);
@@ -458,10 +550,16 @@ mod tests {
 
     #[test]
     fn url_ends_in_v1_messages() {
-        let a = Anthropic::new("https://api.anthropic.com", "m", "k", Duration::from_secs(1))
-            .unwrap();
+        let a = Anthropic::new(
+            "https://api.anthropic.com",
+            "m",
+            "k",
+            Duration::from_secs(1),
+        )
+        .unwrap();
         assert_eq!(a.url(), "https://api.anthropic.com/v1/messages");
-        let b = Anthropic::new("https://proxy.local/v1/", "m", "k", Duration::from_secs(1)).unwrap();
+        let b =
+            Anthropic::new("https://proxy.local/v1/", "m", "k", Duration::from_secs(1)).unwrap();
         assert_eq!(b.url(), "https://proxy.local/v1/messages");
     }
 
@@ -478,8 +576,13 @@ mod tests {
         }"#;
         let parsed: WireResponse = serde_json::from_str(raw).unwrap();
         assert_eq!(parsed.content.len(), 2);
-        let replies = Anthropic::new("https://api.anthropic.com", "m", "k", Duration::from_secs(1))
-            .unwrap();
+        let replies = Anthropic::new(
+            "https://api.anthropic.com",
+            "m",
+            "k",
+            Duration::from_secs(1),
+        )
+        .unwrap();
         assert_eq!(replies.url(), "https://api.anthropic.com/v1/messages");
 
         // decode exactly what `chat` does

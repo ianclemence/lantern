@@ -11,7 +11,10 @@ pub fn flows(config: &Config, limit: i64) -> anyhow::Result<()> {
     let db = Db::open(&config.paths.db())?;
     let flows = db.list_flows(limit)?;
     if flows.is_empty() {
-        println!("no flows recorded yet (data root: {})", config.paths.root.display());
+        println!(
+            "no flows recorded yet (data root: {})",
+            config.paths.root.display()
+        );
         return Ok(());
     }
     println!(
@@ -88,7 +91,11 @@ pub fn delete_flow(config: &Config, flow_id: &str, yes: bool) -> anyhow::Result<
         summary.events,
         summary.artifacts.len(),
         files_removed,
-        if workdir.exists() { "left (in use?)" } else { "removed" },
+        if workdir.exists() {
+            "left (in use?)"
+        } else {
+            "removed"
+        },
         if report_removed { "removed" } else { "none" },
     ))
 }
@@ -119,7 +126,10 @@ pub fn tools(config: &Config) -> anyhow::Result<()> {
         println!("  {:<16} {}", t.name(), clip(t.description(), 96));
     }
     println!("\nhost binaries (allowlisted, sandboxed, audited):");
-    let any = registry.tools().iter().any(|t| t.name().starts_with("host_"));
+    let any = registry
+        .tools()
+        .iter()
+        .any(|t| t.name().starts_with("host_"));
     if !any {
         println!("  (none allowlisted - set LANTERN_ALLOWLIST)");
     }

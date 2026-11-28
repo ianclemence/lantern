@@ -43,7 +43,10 @@ pub fn queue_list(config: &Config, status: Option<String>) -> anyhow::Result<()>
     let db = Db::open(&config.paths.db())?;
     let jobs = db.list_queue(status.as_deref())?;
     if jobs.is_empty() {
-        println!("queue is empty{}", status.map(|s| format!(" (status={s})")).unwrap_or_default());
+        println!(
+            "queue is empty{}",
+            status.map(|s| format!(" (status={s})")).unwrap_or_default()
+        );
         return Ok(());
     }
     println!(
@@ -154,7 +157,10 @@ fn clip(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         s.to_string()
     } else {
-        format!("{}…", s.chars().take(max.saturating_sub(1)).collect::<String>())
+        format!(
+            "{}…",
+            s.chars().take(max.saturating_sub(1)).collect::<String>()
+        )
     }
 }
 
@@ -163,7 +169,8 @@ mod tests {
     use super::*;
 
     fn test_config(name: &str) -> Config {
-        let root = std::env::temp_dir().join(format!("lantern-daemon-{}-{name}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("lantern-daemon-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let mut config = Config::load().unwrap();
         config.paths = lantern_core::config::Paths::new(root);
@@ -186,14 +193,25 @@ mod tests {
         .unwrap_err();
         assert!(err.to_string().contains("unknown role"), "{err}");
         let db = Db::open(&config.paths.db()).unwrap();
-        assert!(db.list_queue(None).unwrap().is_empty(), "nothing queued on a rejected add");
+        assert!(
+            db.list_queue(None).unwrap().is_empty(),
+            "nothing queued on a rejected add"
+        );
     }
 
     #[test]
     fn queue_add_list_remove_round_trip() {
         let config = test_config("roundtrip");
-        queue_add(&config, "a.example.com".into(), "a.example.com".into(), None, false, true, None)
-            .unwrap();
+        queue_add(
+            &config,
+            "a.example.com".into(),
+            "a.example.com".into(),
+            None,
+            false,
+            true,
+            None,
+        )
+        .unwrap();
         let db = Db::open(&config.paths.db()).unwrap();
         let jobs = db.list_queue(None).unwrap();
         assert_eq!(jobs.len(), 1);
@@ -228,6 +246,9 @@ mod tests {
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].status, "done", "{:?}", jobs[0].error);
 
-        assert!(claim_one(&config).await.unwrap().is_none(), "nothing left to claim");
+        assert!(
+            claim_one(&config).await.unwrap().is_none(),
+            "nothing left to claim"
+        );
     }
 }

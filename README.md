@@ -143,7 +143,44 @@ lantern queue add --target T --scope S [--offensive] [--dry-run]  # schedule, do
 lantern queue list [--status pending|running|done|failed]
 lantern queue remove <id>                         # a running job must finish first
 lantern daemon [--interval SECS]                  # poll the queue, run jobs unattended
+lantern status                                     # readiness, budget, activity, memory
+lantern version                                    # build, provider and storage detail
+lantern model                                      # active model, presets, effort
+lantern model list [provider] [--refresh]          # what each provider actually serves
+lantern model use provider:model                   # switch and persist
+lantern model effort high                          # off|minimal|low|medium|high|xhigh|max|default
+lantern memory list|search|stats|consolidate       # layered memory
+lantern skills list|show <name> [--file F]         # built-in methodologies
+lantern hunt sqli --target T --scope S              # focused hunt (+ --offensive)
+lantern classify "https://T/api/v1/orders?id=42"     # classes worth testing
+lantern surface --file surface.json                  # rank an attack surface
+lantern diff --old a.json --new b.json               # recon regression
+lantern triage --file candidate.json                 # seven-question gate
+lantern audit validate-findings <file>             # report-schema contract
+lantern audit validate-ledger <file>               # coverage-ledger invariants
+lantern state export [--out FILE]                  # flows, findings, events, memory
+lantern state import FILE --yes                    # merge into this data root
+lantern verify                                     # running binary == signed release
+lantern update [--check|--dry-run|--force|--notes] # deploy a verified release
 ```
+
+### Install, update and release
+
+```sh
+make install          # /usr/local/bin/lantern (sudo only for the copy)
+make install-user     # ~/.local/bin/lantern, no root
+lantern update        # verified in-place update; keeps lantern.prev for rollback
+lantern verify        # prove the running binary matches its signed release
+lantern update --notes
+```
+
+A release is cut from a clean, pushed commit with `scripts/release.sh vX.Y.Z
+--publish`: it builds every architecture, signs the checksum list with the
+release key (`~/.config/lantern-release/release.key`), verifies the result
+exactly as `lantern update` will, tags, publishes through `gh`, prunes old
+`dist/` builds, and clears the Rust cache only when the card is genuinely
+tight. The signing key is the trust root: back it up; without it no update
+that existing installs accept can be published.
 
 ## Architecture
 
@@ -398,7 +435,7 @@ preset**.
 | `LANTERN_EMBED` | `1` | `0` = keyword-only memory search |
 | `LANTERN_DATA_ROOT` | `~/.local/share/lantern` | single data root |
 | `LANTERN_DATA_CAP_MB` / `LANTERN_LOG_CAP_MB` | `1280` / `200` | hard caps |
-| `LANTERN_DISK_FLOOR_PERCENT` | `20` | free space `lantern setup` won't cross |
+| `LANTERN_DISK_FLOOR_PERCENT` | `0` | free space `lantern setup` won't cross (`0` = floor disabled) |
 | `LANTERN_CONCURRENCY` | device-derived (`3` on the reference device) | parallel task budget |
 | `LANTERN_TASK_TIMEOUT_SECS` | `120` | per-task wall clock |
 | `LANTERN_MAX_OUTPUT_BYTES` | `2097152` | captured output cap per command |
@@ -418,8 +455,11 @@ preset**.
 
 ### Providers
 
-Nine presets and one escape hatch. The wizard shows the endpoint's own model
-list when it answers, else falls back to the shortlist below.
+The provider's own model list is the menu; the curated list below is only the
+offline fallback and the source of a sensible default. `lantern model list`
+asks every configured provider what it serves, caches the answer for six
+hours keyed to the credential that fetched it, and marks each list `live` or
+`catalog`. The wizard uses the same discovery.
 
 | id | endpoint | key variable | default model |
 |---|---|---|---|
@@ -431,13 +471,41 @@ list when it answers, else falls back to the shortlist below.
 | `groq` | `https://api.groq.com/openai/v1` | `GROQ_API_KEY` | `llama-3.3-70b-versatile` |
 | `mistral` | `https://api.mistral.ai/v1` | `MISTRAL_API_KEY` | `mistral-small-latest` |
 | `xai` | `https://api.x.ai/v1` | `XAI_API_KEY` | `grok-4` |
+| `qwen` | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `DASHSCOPE_API_KEY` | `qwen3.8-max` |
+| `moonshot` | `https://api.moonshot.cn/v1` | `MOONSHOT_API_KEY` | `kimi-k3` |
+| `zhipu` | `https://open.bigmodel.cn/api/paas/v4` | `ZHIPU_API_KEY` | `glm-5.3` |
+| `nvidia` | `https://integrate.api.nvidia.com/v1` | `NVIDIA_API_KEY` | `deepseek-ai/deepseek-v4-flash` |
+| `shengsuanyun` | `https://router.shengsuanyun.com/api/v1` | `SHENGSUANYUN_API_KEY` | first model it lists |
+| `vllm` | your own URL | none (self-hosted) | you name it |
 | `ollama` | `http://127.0.0.1:11434/v1` | none (local) | first model it lists |
 | `custom` | your own URL | `LANTERN_LLM_API_KEY` (optional) | you name it |
 
 One chat client drives all of them (the preset decides the wire shape -
 `anthropic` takes the Messages API, the rest chat completions). A key saved
-for one provider is never sent to another. Change provider or model by
-re-running `lantern setup`, or override per-run with `LANTERN_LLM_MODEL=...`.
+for one provider is never sent to another. Change provider or model with
+`lantern model use`, or override per-run with `LANTERN_LLM_MODEL=...`.
+
+### Reasoning effort
+
+One normalized level - `off`, `minimal`, `low`, `medium`, `high`, `xhigh`,
+`max` - is translated into each provider's documented control:
+
+- **DeepSeek**: `thinking: {type: enabled|disabled}` plus `reasoning_effort`
+  (`none|low|high|max`; `minimal` maps to low and `medium`/`xhigh` to high).
+- **OpenAI and OpenAI-compatible** (OpenAI, Gemini's compatible endpoint,
+  Groq, xAI, custom): `reasoning_effort`.
+- **OpenRouter**: `reasoning: {effort}`.
+- **Qwen/DashScope**: `enable_thinking` plus `thinking_budget`.
+- **Moonshot/Kimi, Zhipu/GLM**: `thinking: {type: enabled|disabled}`.
+- **Anthropic**: adaptive `thinking: {type: adaptive}` plus
+  `output_config.effort` on 4.6+/5.x, and a manual `budget_tokens` on 4.5
+  models (the request's `max_tokens` is raised so the budget is valid).
+- **Mistral**: no reasoning control is sent.
+
+Set it with `/effort <level>` in `lantern chat` (alias `/thinking`,
+`/variants`; no argument shows the current level and the list),
+`lantern model effort <level>`, or `LANTERN_EFFORT=high`. It is persisted in
+the preferences file; `default` restores the provider's own default.
 
 ## Data root, memory, and retention
 
@@ -453,19 +521,58 @@ re-running `lantern setup`, or override per-run with `LANTERN_LLM_MODEL=...`.
 
 The tools directory lives **outside** this root. Storage rules, in order:
 writes refuse before `LANTERN_DATA_CAP_MB`; `lantern setup` alone refuses to
-start below the 20% disk floor (it's the only step that downloads/builds
+start below the disk floor when one is configured (`LANTERN_DISK_FLOOR_PERCENT`,
+default `0` = disabled; it's the only step that downloads/builds
 gigabytes); artifacts gzip after 7 days and delete once compressed; traces
 prune after 14 days, logs after 30; SQLite runs WAL with incremental
 auto-vacuum plus a conditional full `VACUUM` under the free-space threshold;
 findings are kept forever.
 
-Each role's observations are stored with an embedding when Ollama is
-available (768-dim `nomic-embed-text`) and searched with a hybrid of FTS5
-keyword matching and cosine similarity - keyword-only, automatically, if
-Ollama is unreachable. `memory_search` recalls on demand, `memory_store`
-writes a note back; a note of kind `guide` lands in a shared namespace that
-outlives the engagement, so a lesson learned on one target is read by every
-flow after it.
+Memory is layered, so raw noise never reaches a prompt:
+
+- **L0** - every role and tool appends its raw observation while a flow runs.
+- **L1** - a consolidation pass distils new L0 rows into standalone atoms
+  (`target_fact`, `technique`, `procedure`, `finding`, `instruction`,
+  `artifact`) with a 0-100 priority, provenance and an embedding. Extraction
+  is incremental (a per-scope cursor) and semantic duplicates are suppressed.
+- **L2** - atoms are grouped into scenes (a target/objective thread) with a
+  summary.
+- **L3** - a persona/operating profile is synthesized from the scene layer and
+  refreshed weekly.
+
+Retrieval fuses FTS5 keyword and vector ranks with Reciprocal Rank Fusion, plus
+a small priority/recency lift; it falls back to keyword-only automatically
+when Ollama is unreachable. `memory_search` recalls on demand and
+`memory_store` writes a note back (kind `guide` goes to the shared namespace
+that outlives the engagement). `lantern memory stats|list|search|consolidate|
+forget` exposes the same store to the operator.
+
+## Built-in skills
+
+Three methodologies are embedded in the binary and loaded on demand through
+`skill_load` (the system prompt carries only an index, so a large body costs
+nothing until it is needed):
+
+- `security-audit` - a source-first audit workflow: reconnaissance, a coverage
+  ledger, coverage-led hunting, candidate validation, independent record
+  verification, structured findings and target-neutral reporting, with
+  companion material for memory safety, AI/LLM targets, web protocols,
+  client-side code, supply chain, cloud/deployment, RPC/messaging, resource
+  exhaustion, data isolation, desktop/mobile/local IPC and validation.
+- `reverse-engineering` - how to use the local REA engine
+  (https://github.com/morluto/rea) on shipped binaries, firmware, archives,
+  JavaScript/Electron apps, Android packages and managed assemblies, and how to
+  convert its Evidence into lantern findings.
+- `offensive-testing` - authorised adversary simulation: scope discipline, the
+  seven-question triage gate, and per-class playbooks for web, API and modern
+  stacks, cloud/identity/infrastructure, mobile, AI/agentic systems
+  (prompt injection, tool abuse, RAG and memory poisoning) and reporting.
+- `socratic-tutor` - operator training with a skill map, spaced review and a
+  final assessment.
+
+`lantern skills list` and `lantern skills show <name>` read the same content.
+`lantern audit validate-findings|validate-ledger` checks the artifacts the
+audit workflow produces against the embedded schema and invariants.
 
 ## Status
 
@@ -483,4 +590,6 @@ of narrating a check it never ran.
 
 ## License
 
-Apache-2.0
+Apache-2.0. Ported skill content and the third-party notices it requires are
+recorded in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md); the notices are
+kept for license compliance and are not part of lantern's own authorship.
