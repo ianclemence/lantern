@@ -4,6 +4,14 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.2.2] - 2026-11-29
+
+### Changed
+
+- The chat header shows the autonomous engine, worker count, and planner round
+  count instead of the fixed pipeline's role and step settings while
+  `/auto` is on.
+
 ## [0.2.1] - 2026-11-29
 
 ### Fixed

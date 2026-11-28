@@ -1510,16 +1510,23 @@ fn draw_header(ui: &Ui, frame: &mut Frame, area: Rect, compact: bool) {
         .clone()
         .unwrap_or_else(|| "not set".into());
     let scope = ui.session.scope.clone().unwrap_or_else(|| "not set".into());
-    let roles = ui
-        .session
-        .roles
-        .clone()
-        .unwrap_or_else(|| "full pipeline".into());
-    let steps = ui
-        .session
-        .steps
-        .map(|s| format!("≤{s}/role"))
-        .unwrap_or_else(|| "role defaults".into());
+    let (roles, steps) = if ui.autonomous {
+        (
+            "goal/intent engine".to_string(),
+            "2 workers · 6 rounds".to_string(),
+        )
+    } else {
+        (
+            ui.session
+                .roles
+                .clone()
+                .unwrap_or_else(|| "full pipeline".into()),
+            ui.session
+                .steps
+                .map(|s| format!("≤{s}/role"))
+                .unwrap_or_else(|| "role defaults".into()),
+        )
+    };
     let label = Style::default().fg(DIM);
     let value = Style::default().fg(Color::Rgb(214, 222, 232));
     let line2 = Line::from(vec![
