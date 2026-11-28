@@ -1,254 +1,255 @@
 # Lantern
 
-A native security assessment agent for small Linux hosts. Lantern runs a
-scoped, fully audited assessment from the command line: a six-role agent
-(orchestrator, planner, researcher, coder, pentester, reflector) drives
-in-process tools and an allowlist of host binaries, keeps everything it
-learns in SQLite, and writes a deterministic markdown report.
+Lantern is a security assessment agent for small Linux hosts. It runs a scoped,
+fully audited assessment from the command line. A six-role agent (orchestrator,
+planner, researcher, coder, pentester, and reflector) drives in-process tools
+and an allowlist of host binaries, records its observations in SQLite, and
+writes a deterministic Markdown report.
 
-> **New here?** [GETTING_STARTED.md](GETTING_STARTED.md) walks from a fresh
-> clone to a written report - build, setup, the first run, and what the
-> numbers at the end of a run mean.
+> **New to Lantern?** [GETTING_STARTED.md](GETTING_STARTED.md) covers
+> installation, the first run, and how to read the results.
 
-> ### ⚠️ Safety
->
-> **Only assess systems you are authorised to test.** Everything Lantern does
-> is bounded by the `--scope` you declare; targets outside it are refused
-> before any socket opens (see [Scope](#scope-hostnames-cidr-and-dns-drift)).
->
-> **There is no shell.** Tools take structured arguments and run via `execve`
-> argument arrays only - never `sh -c`, never string-built commands.
->
-> **Active testing is opt-in twice.** `sqlmap`, `hydra`, `nuclei`, `amass`,
-> `msfconsole`, `john` and the AD/`kube-hunter` tools refuse to run unless the
-> flow was started with `--offensive` *and* the target is in scope. A
-> natural-language instruction (`lantern "..."`/`chat`) can narrow that gate,
-> never grant it.
->
-> **Everything is audited.** Binary, full argv, cwd, exit code, duration,
-> output size, resolved IP - every invocation lands in SQLite and a JSONL
-> trace file before the next one runs.
+## Safety
+
+**Assess only systems you are authorized to test.** Every action is limited by
+the scope you declare, and targets outside that scope are refused before a
+tool runs. See [Scope](#scope-hostnames-cidr-and-dns-drift).
+
+**Lantern does not use a shell.** Tools receive structured arguments and run
+through `execve` argument arrays. Lantern never invokes `sh -c` and never
+constructs a command from a string.
+
+**Active testing requires two conditions.** `sqlmap`, `hydra`, `nuclei`,
+`amass`, `msfconsole`, `john`, and the Active Directory and Kubernetes tools
+refuse to run unless the flow was started with `--offensive` *and* the target
+is in scope. A natural-language instruction (`lantern "..."` or `lantern chat`)
+can narrow that permission, but it cannot grant it.
+
+**All actions are audited.** For every invocation, Lantern records the binary,
+full argv, working directory, exit code, duration, output size, and resolved IP
+in SQLite and in a JSONL trace before the next command runs.
 
 ---
 
-## What this is, and isn't
+## What Lantern is and is not
 
-A CLI, not a service: one process per invocation, one SQLite database as the
-single source of truth, no listener, no web UI. The one optional background
-process, `lantern daemon`, is a polling loop against that same SQLite file -
-it opens no socket of its own (see [Concurrency, sessions, and the
-daemon](#concurrency-sessions-and-the-daemon)).
+Lantern is a command-line application, not a service. One process runs per
+invocation, a single SQLite database is the source of truth, and there is no
+listener or web interface. The optional background process, `lantern daemon`,
+polls that same database; it does not open a network socket of its own. See
+[Concurrency, sessions, and the daemon](#concurrency-sessions-and-the-daemon).
 
-Isolation on the host side comes from an executable allowlist, a cleared
-environment, a restricted `PATH`, `setrlimit` (CPU/AS/FSIZE/NOFILE/NPROC/CORE),
-wall-clock timeouts, output caps and a per-flow working directory - not a VM
-or container runtime. Lantern carries no exploit code or payload generator of
-its own: anything intrusive is a host tool, allowlisted, gated behind
-`--offensive`, matched against `--scope`, and recorded argv-for-argv.
+Host-side isolation comes from an executable allowlist, a cleared environment,
+a restricted `PATH`, `setrlimit` limits (CPU, address space, file size, open
+files, processes, and core dumps), wall-clock timeouts, output caps, and a
+per-flow working directory. Lantern does not use a VM or container runtime.
+It also carries no exploit code or payload generator: anything intrusive is a
+host tool that must be allowlisted, is gated behind `--offensive`, is checked
+against `--scope`, and is recorded argument by argument.
 
-It was built for, and is sized against, one reference machine class - 4-core
-aarch64, ~8 GiB RAM, 30 GB disk - but `lantern doctor` re-measures whatever
-device it's actually on and scales concurrency/child-memory rlimits to match
-(`DeviceProfile::detect`), down toward 1 task/256 MB on something smaller, up
-on a bigger box, no rebuild required. An explicit `LANTERN_CONCURRENCY` or
-`LANTERN_CHILD_MEM_MB` still wins over the derived value.
+Lantern is designed for a reference machine with four cores, about 8 GiB of
+RAM, and 30 GB of disk. `lantern doctor` measures the current machine and
+adjusts concurrency and child memory limits through `DeviceProfile::detect`,
+down to one task and 256 MB on smaller systems and up on larger ones, without
+a rebuild. Setting `LANTERN_CONCURRENCY` or `LANTERN_CHILD_MEM_MB` overrides
+the derived value.
 
 ## Quick start
 
 ```sh
-make && make test                 # release build; 360+ tests, no API spend
-./target/release/lantern setup    # provider, model, key, then every host tool
-lantern doctor                    # confirm what's configured
+make && make test                 # release build and full test suite; no API spend
+./target/release/lantern setup    # provider, model, key, and host tools
+lantern doctor                    # confirm the configuration
 
-lantern "Check TLS and headers on example.com"   # prompt-first; target inferred
-lantern run --dry-run --target example.com --scope example.com   # free, scripted
-lantern run --target example.com --scope "example.com, 104.20.23.154/32"
-lantern "Check TLS and headers on example.com, defensive only"    # prompt-first
-lantern chat                      # the same flow, conversational
+lantern "Check TLS and headers on example.com"      # prompt-first; target inferred
+lantern run --dry-run --target example.com --scope example.com   # scripted, no model calls
+lantern run --target example.com --scope example.com
+lantern chat                                        # the same flow, conversational
 ```
 
 Requires Rust 1.85+ and OpenSSL development headers (`libssl-dev` on
-Debian/Ubuntu); TLS uses the system OpenSSL (`native-tls`) to keep the build
-free of `cmake`/`ring`/a bundled `libclang`.
+Debian/Ubuntu). TLS uses the system OpenSSL through `native-tls`, so the build
+does not require `cmake`, `ring`, or a bundled `libclang`.
 
 ## Setup
 
-`lantern setup` is the whole installation story: on a fresh machine it asks
-the three questions only you can answer and provisions what's missing; on an
-already-configured machine it reports everything present and changes
-nothing. Re-running it is free. **Installing packages is something `setup`
-does - never `run`, `ask`, or `chat`**, which only check what's already
-resolvable on the restricted `PATH`.
+`lantern setup` installs and configures everything Lantern needs. On a fresh
+machine it asks for the three choices that require operator input and
+provisions what is missing. On a configured machine it reports the current
+state and changes nothing, so it is safe to run again. Only `setup` installs
+packages; `run`, `chat`, and prompt-first runs use tools that are already
+available on the restricted `PATH`.
 
-**The model half** comes first (it's one API call; the tools can take
-minutes). It lists providers (see [Providers](#providers)), fetches the
-endpoint's own live model list, reads the key with input hidden, and spends
-one real completion verifying it works before storing it. With no terminal
-attached (a script, CI), it takes whatever the environment already provides,
-checks it once, and stores it - or, if the environment can't finish the job,
-writes nothing and names the one variable that would.
+**Model configuration comes first** because it requires one API call, while
+tool provisioning can take minutes. Setup lists the providers (see
+[Providers](#providers)), fetches the endpoint's live model list, reads the key
+with terminal echo disabled, and makes one small completion request to verify
+it before storing it. With no terminal attached (for example, in a script or
+CI job), setup uses whatever the environment provides, checks it once, and
+stores it. If the environment is incomplete, setup writes nothing and reports
+which environment variable is missing.
 
 | file | contents |
 |---|---|
 | `~/.config/lantern/credentials` | the key, mode `0600` - never in the database, logs, traces or reports |
 | `~/.config/lantern/config.json` | provider, model, endpoint - no secret |
 
-**The tools**, in order, each through the same audited executor (argv
-arrays, no shell, rlimits, timeouts, one row per command) - and each step
-degrades to a printed warning rather than blocking when it can't proceed
-(no `sudo`, no `apt`, offline mode, wrong architecture):
+**Host tools are provisioned in order.** Every provisioning command runs
+through the same audited executor (argument arrays, no shell, resource limits,
+timeouts, and one audit row per command). If a step cannot continue because
+`sudo` or `apt` is unavailable, the machine is offline, or the architecture is
+unsupported, setup prints a warning and moves on:
 
-1. **distribution packages** - `nmap`, `sqlmap`, `nikto`, `hydra`, `tcpdump`,
-   `bubblewrap`, `gobuster`, `amass` via `apt-get`, only what's missing, only
-   with passwordless `sudo`.
-2. **john (jumbo)**, built from source - 328 formats instead of a
-   distribution package's handful.
-3. **nuclei** - the release binary for the host's architecture, plus a
+1. **Distribution packages**: `nmap`, `sqlmap`, `nikto`, `hydra`, `tcpdump`,
+   `bubblewrap`, `gobuster`, and `amass` through `apt-get`. Only missing
+   packages are installed, and only when passwordless `sudo` is available.
+2. **John the Ripper (jumbo)**, built from source, which provides 328 formats
+   instead of the smaller set in the distribution package.
+3. **Nuclei**, using the release binary for the host architecture and a
    sparse clone of the CVE template set (4,348 files, 33 MB).
-4. **testssl.sh** - a shallow clone (it ships no compiled binary).
-5. **the exploit framework** - signing key, signed repository, ~754 MB
+4. **testssl.sh**, installed from a shallow clone because it has no compiled
+   release.
+5. **Metasploit Framework**, from its signed repository package (about
+   754 MB).
+6. **Impacket tools and kube-hunter** (`GetUserSPNs.py`, `GetNPUsers.py`,
+   `crackmapexec`, `bloodhound-python`, and `kube-hunter`) through
+   `pip3 install --user`. None of these has an exact-named distribution
    package.
-6. **AD/Impacket tooling and kube-hunter** (`GetUserSPNs.py`, `GetNPUsers.py`,
-   `crackmapexec`, `bloodhound-python`, `kube-hunter`) - via
-   `pip3 install --user`, since none of these ship an exact-named
-   distribution package.
 
-Everything lands in your package manager's own directories, in
-`~/.local/share/lantern-tools/` (deliberately **outside** the capped data
-root), or in `~/.local/bin` (pip's `--user` scripts; the restricted `PATH`
-reaches it). The last step also links the `lantern` binary itself into
-`~/.local/bin` - a symlink, so a rebuild never leaves a stale copy behind,
-and when that directory isn't on `PATH` yet the export line is printed
-rather than written into your shell startup files behind your back.
+Distribution packages remain in the package manager's directories. Source
+builds and downloaded tools go to `~/.local/share/lantern-tools/`, which is
+outside the capped data root, and pip's `--user` scripts go to
+`~/.local/bin`, which is on the restricted `PATH`. The final step links the
+`lantern` binary into `~/.local/bin`. The link is a symlink, so a rebuild does
+not leave a stale copy behind. If `~/.local/bin` is not on `PATH`, setup
+prints the export line instead of modifying your shell startup files.
 
 ### Every command
 
 ```sh
-lantern setup                                   # provider, model, key, then every host tool
-lantern doctor                                   # device, budget, integrations, tools
+lantern setup                                    # provider, model, key, and host tools
+lantern doctor                                   # device, budget, integrations, and tools
 lantern run --target T --scope S                 # full pipeline, read-only
-lantern run --target T --scope S --offensive     # ...gated tools may now run
-lantern run --target T --scope S --dry-run       # same pipeline, zero model calls
-lantern run --target T --scope S --roles researcher,pentester   # pick the roles
-lantern run --target T --scope S --interactive   # a role may stop and ask you
-lantern "assess T and check TLS/headers"          # prompt-first; target inferred
-lantern "review the framework in framework.md"     # long instructions work too
-lantern chat                                     # full-screen ratatui UI; sessions persist
+lantern run --target T --scope S --offensive     # active testing enabled
+lantern run --target T --scope S --dry-run       # same pipeline, no model calls
+lantern run --target T --scope S --roles researcher,pentester
+lantern run --target T --scope S --interactive   # a role may ask a question
+lantern "assess T and check TLS and headers"      # prompt-first; target inferred
+lantern "assess T against the OWASP Top 10"       # long instructions are supported
+lantern chat                                     # full-screen terminal UI; sessions persist
 lantern chat -c                                  # resume the most recent session
 lantern chat --session ses_...                   # resume a specific session
 lantern session list|new|show|rename|delete|export
-lantern flows                                    # id, status, target, created, scope
-lantern reports [--open]                           # published reports, newest first
-lantern report <flow-id> [--out report.md]        # markdown, from the database, no model call
-lantern delete <flow-id> --yes                     # permanently remove one flow, every row and file
-lantern tools                                     # every tool and its gate
-lantern gc                                        # retention: compress, prune, vacuum
-lantern queue add --target T --scope S [--offensive] [--dry-run]  # schedule, don't run yet
+lantern flows                                    # id, status, target, created, and scope
+lantern reports [--open]                         # published reports, newest first
+lantern report <flow-id> [--out report.md]       # Markdown from the database
+lantern delete <flow-id> --yes                   # remove one flow and all its files
+lantern tools                                    # list every tool and its gate
+lantern gc                                       # retention: compress, prune, vacuum
+lantern queue add --target T --scope S [--offensive] [--dry-run]
 lantern queue list [--status pending|running|done|failed]
-lantern queue remove <id>                         # a running job must finish first
-lantern daemon [--interval SECS]                  # poll the queue, run jobs unattended
-lantern status                                     # readiness, budget, activity, memory
-lantern version                                    # build, provider and storage detail
-lantern model                                      # active model, presets, effort
-lantern model list [provider] [--refresh]          # what each provider actually serves
-lantern model use provider:model                   # switch and persist
-lantern model effort high                          # off|minimal|low|medium|high|xhigh|max|default
-lantern memory list|search|stats|consolidate       # layered memory
-lantern skills list|show <name> [--file F]         # built-in methodologies
-lantern hunt sqli --target T --scope S              # focused hunt (+ --offensive)
-lantern classify "https://T/api/v1/orders?id=42"     # classes worth testing
-lantern surface --file surface.json                  # rank an attack surface
-lantern diff --old a.json --new b.json               # recon regression
-lantern triage --file candidate.json                 # seven-question gate
-lantern scope import --file scope.json --name eng    # normalize + persist scope
-lantern engagement init eng --scope "example.com"     # state + evidence folder
-lantern recon eng --manifest surface.json [--live]    # ranked inventory + arsenal
+lantern queue remove <id>                        # a running job must finish first
+lantern daemon [--interval SECS]                 # run queued jobs unattended
+lantern status                                   # readiness, budget, activity, and memory
+lantern version                                  # build, provider, and storage detail
+lantern model                                    # active model, presets, and effort
+lantern model list [provider] [--refresh]        # models each provider serves
+lantern model use provider:model                 # switch and persist
+lantern model effort high                        # off through max, or default
+lantern memory list|search|stats|consolidate|forget
+lantern skills list|show <name> [--file F]       # built-in methodologies
+lantern hunt sqli --target T --scope S           # focused hunt (add --offensive)
+lantern classify "https://T/api/v1/orders?id=42" # applicable test classes
+lantern surface --file surface.json              # rank an attack surface
+lantern diff --old a.json --new b.json           # recon regression
+lantern triage --file candidate.json             # seven-question gate
+lantern scope import --file scope.json --name eng
+lantern engagement init eng --scope "example.com"
+lantern recon eng --manifest surface.json [--live]
 lantern verify-findings --file findings.json --engagement eng
-lantern draft eng                                    # report.md from the engagement
-lantern metrics eng                                  # coverage and finding metrics
-lantern token-scan FILE                              # redacted credential scan
-lantern chain --file findings.json                   # severity/dependency order
-lantern intel program HANDLE                         # HackerOne structured scope
-lantern intel duplicates "graphql introspection"     # embedded duplicate corpus
-lantern eval                                         # offline evaluation fixtures
-lantern autopilot --target T --scope S               # auto-classified hunt
-lantern audit validate-findings <file>             # report-schema contract
-lantern audit validate-ledger <file>               # coverage-ledger invariants
-lantern state export [--out FILE]                  # flows, findings, events, memory
-lantern state import FILE --yes                    # merge into this data root
-lantern verify                                     # running binary == signed release
-lantern update [--check|--dry-run|--force|--notes] # deploy a verified release
+lantern draft eng                                # report.md from the engagement
+lantern metrics eng                              # coverage and finding metrics
+lantern token-scan FILE                          # redacted credential scan
+lantern chain --file findings.json               # severity and dependency order
+lantern intel program HANDLE                     # HackerOne structured scope
+lantern intel duplicates "graphql introspection" # embedded duplicate corpus
+lantern eval                                     # offline evaluation fixtures
+lantern autopilot --target T --scope S           # auto-classified hunt
+lantern audit validate-findings <file>           # report-schema contract
+lantern audit validate-ledger <file>             # coverage-ledger invariants
+lantern state export [--out FILE]                # flows, findings, events, and memory
+lantern state import FILE --yes                  # merge into this data root
+lantern verify                                   # compare binary with signed release
+lantern update [--check|--dry-run|--force|--notes]
 ```
 
 ### Install, update and release
 
 ```sh
 make install          # /usr/local/bin/lantern: installs the signed dist asset when present
-                      # (a local build is a fallback and says verify will not match)
+                      # (a local build is a fallback and will not match the signed release)
 make install-user     # ~/.local/bin/lantern, no root
 lantern update        # verified in-place update; keeps lantern.prev for rollback
-lantern verify        # prove the running binary matches its signed release
+lantern verify        # verify that the running binary matches its signed release
 lantern update --notes
 ```
 
-A release is cut from a clean, pushed commit with `scripts/release.sh vX.Y.Z
---publish`: it builds every architecture, signs the checksum list with the
-release key (`~/.config/lantern-release/release.key`), verifies the result
-exactly as `lantern update` will, tags, publishes through `gh`, prunes old
-`dist/` builds, and clears the Rust cache only when the card is genuinely
-tight. The signing key is the trust root: back it up; without it no update
-that existing installs accept can be published.
+A release is created from a clean, pushed commit with `scripts/release.sh X.Y.Z
+--publish`. The script builds each architecture, signs the checksum list with
+the release key (`~/.config/lantern-release/release.key`), verifies the result
+using the same logic as `lantern update`, creates the tag, publishes through
+`gh`, prunes old `dist/` builds, and clears the Rust cache only when disk space
+is low. The signing key is the trust root for updates; back it up. Without it,
+no update that existing installations accept can be published.
 
 ## Architecture
 
 ```
-lantern-cli     CLI: setup / doctor / run / chat / session / flows / report / tools / gc / queue / daemon
+lantern-cli     CLI: setup, doctor, run, chat, sessions, reports, tools, queue, and daemon
 lantern-agent   roles, prompts, the tool-calling loop, intent parsing, reports
 lantern-tools   native tools, sandboxed host exec, bounded network fetches, the tool registry
 lantern-llm     chat clients (OpenAI-compatible, Anthropic), embeddings, context window
 lantern-core    config, device profiling, SQLite storage, budget, scope, retention
 ```
 
-Every crate is deterministic where it can be: findings are extracted and
-validated rather than trusted verbatim, reports render straight from SQLite
-with no model call, and `--dry-run` runs the whole pipeline against a
-scripted provider so the loop is testable without spending anything.
+The pipeline uses deterministic steps wherever possible. Findings are
+extracted and validated rather than accepted verbatim, reports are rendered
+directly from SQLite without a model call, and `--dry-run` runs the full
+pipeline against a scripted provider, which makes the loop testable without
+incurring API costs.
 
-## Roles and delegation: a fixed pipeline with one bounded escape hatch
+## Roles and delegation
 
-Six roles run in a set order on every flow - `orchestrator → planner →
-researcher → coder → pentester → reflector` - each a bounded tool-calling
-loop against the configured model. The pipeline itself is fixed: no role
-adds, removes, or reorders another role, which is what makes a run's cost
-and shape predictable before you start it (`--dry-run` prints the exact
-token/tool-call estimate).
+Six roles run in a fixed order on every flow: `orchestrator → planner →
+researcher → coder → pentester → reflector`. Each role is a bounded
+tool-calling loop against the configured model. No role can add, remove, or
+reorder another role, which makes the cost and shape of a run predictable
+before it starts. `--dry-run` prints the token and tool-call estimate.
 
-Within that fixed pipeline, researcher/coder/pentester can call
-`delegate_task` to spin off one bounded sub-investigation and get back a
-condensed answer - narrower, deliberately, than Claude Code's `Task` tool or
-opencode's agent types:
+Within that pipeline, the researcher, coder, and pentester roles can call
+`delegate_task` to start one bounded sub-task and receive a condensed result.
+This is intentionally narrower than a general-purpose sub-agent system:
 
-- A delegated sub-task's tools can only be a subset of the **calling role's
-  own** tool list - it can never reach a tool the parent didn't already have.
-- It shares the parent's scope and `--offensive` grant exactly, through the
-  same `Registry::execute` choke point every tool call goes through.
-- **It cannot delegate again** - enforced twice over: the sub-task's model
-  has no schema for `delegate_task`, and the one place a call named that
-  could still be handled refuses it by name.
-- Capped at 5 steps per call, 10 total across every `delegate_task` call one
-  role makes in its own turn.
-- Fully audited: its own start/finish event is logged the same way every
-  other tool call's is, and its nested tool calls go through
-  `Registry::execute` normally.
-- Visible in `chat` as its own nested block: `↳ researcher delegates: "..."`,
-  its tool calls indented one level further, `↳ ✓ sub-task done - N step(s)`
-  closing the block.
+- A sub-task can use only tools that are already available to the calling
+  role. It cannot reach a tool the parent could not use.
+- It inherits the parent's scope and `--offensive` permission through
+  `Registry::execute`, the same enforcement point used by every tool call.
+- It cannot delegate further. This is enforced in two ways: the sub-task's
+  model is not given a `delegate_task` schema, and the handler rejects a call
+  by that name.
+- Each call is limited to 5 steps, with a total of 10 steps across all
+  `delegate_task` calls a role makes during its turn.
+- It is fully audited. Its start and finish events are recorded like any other
+  tool call, and its nested tool calls pass through `Registry::execute`.
+- In `chat`, it appears as a nested block: `↳ researcher delegates: "..."`,
+  with its tool calls indented by one level, and the block closes with
+  `↳ ✓ sub-task done · N step(s)`.
 
-What this is not: open-ended or recursive task decomposition. A role decides
-to delegate one sub-question; it does not restructure the pipeline or hand a
-sub-task anything it couldn't already reach itself. `Registry::defs_for`
-scopes every role (and every delegated sub-task) to a fixed, auditable tool
-list - the one below - rather than "whatever the model decides to reach for."
+Delegation is intentionally limited. A role may delegate one sub-question; it
+cannot restructure the pipeline or give a sub-task access it did not already
+have. `Registry::defs_for` restricts every role and sub-task to a fixed,
+auditable tool list (shown below), rather than allowing the model to choose
+from the full registry.
 
 | Role | Does | Tools |
 |---|---|---|
@@ -261,46 +262,49 @@ list - the one below - rather than "whatever the model decides to reach for."
 
 \* requires `--offensive`.
 
-Every tool call passes through one choke point (`Registry::execute`), which
-applies the scope check and the `--offensive` gate *before* the tool body
-runs - and a role's own request to the model only ever carries the schemas
-for the tools in its own column above, not the full registry, so `YOUR
-TOOLS:` in the system prompt is an enforced fact, not just a hint.
+Every tool call passes through `Registry::execute`, which applies the scope
+check and the `--offensive` gate before the tool body runs. A role's model
+request carries only the schemas for the tools in its column above, not the
+full registry, so the `YOUR TOOLS:` list in the system prompt reflects an
+enforced boundary.
 
-`lantern "..."`/`chat` layer natural language on top without touching that
-structure: a detailed prompt can earn a role extra steps within its own
-budget (capped), and shape *how* a role is told to think (an
-`EngagementProfile` - web app, API, internal/AD, cloud, network -
-contributes a short addendum naming the right taxonomy and what this
-toolset honestly cannot check yet), but it never grants a tool a role doesn't already have.
+Prompt-first runs and `chat` add a natural-language layer without changing
+that structure. The prompt can select the roles named by its vocabulary unless
+`--roles` is set, and it can earn a role up to four extra steps within its own
+budget. It can also shape how a role is instructed to think: an
+`EngagementProfile` (web application, API, internal/Active Directory, cloud,
+or network) adds a short addendum that names the appropriate taxonomy and the
+checks this toolset cannot perform. A prompt never grants a role access to a
+tool it did not already have.
 
 ## Tools
 
-**In-process** (no child process, so no host-tool sandboxing applies - these
-are plain Rust): `port_scan`, `dns_lookup`, `subdomain_enum` (passive
-certificate-transparency lookup via crt.sh), `http_probe`, `tls_inspect`,
-`waf_fingerprint` (CDN/WAF signature match from one ordinary response - run
-this before trusting a zero-finding `sqlmap`/`nuclei` scan, since a silent
-WAF block looks identical to a clean application), `secret_scan` (regex
-match for credential-shaped strings in text another tool already captured),
-`api_schema_scan` (parses an OpenAPI/Swagger JSON document, flags endpoints
-with no declared authentication), `graphql_introspect` (reports whether
-GraphQL introspection is enabled and, if so, the real type/query/mutation
-surface), `cloud_bucket_check` (credential-free check of whether an S3/Azure
-Blob/GCS bucket allows anonymous listing), `container_expose_check`
-(unauthenticated Docker daemon API or Kubelet anonymous auth), `whois`,
-`dir_bruteforce` (built-in 2,419-entry wordlist), `web_search` (DuckDuckGo by
-default; `mode: vulnerability` surfaces matching NVD CVEs first),
+**In-process tools.** These run as native Rust code without a child process,
+so host-tool sandboxing does not apply: `port_scan`, `dns_lookup`,
+`subdomain_enum` (passive certificate-transparency lookup through crt.sh),
+`http_probe`, `tls_inspect`, `waf_fingerprint` (matches CDN and WAF
+signatures in one ordinary response; use it before treating a zero-finding
+`sqlmap` or `nuclei` result as a clean application, because a silent WAF
+block can look the same), `secret_scan` (finds credential-shaped strings in
+text another tool has already captured), `api_schema_scan` (parses an
+OpenAPI or Swagger document and flags endpoints with no declared
+authentication), `graphql_introspect` (reports whether introspection is
+enabled and, if so, the actual type, query, and mutation surface),
+`cloud_bucket_check` (checks without credentials whether an S3, Azure Blob,
+or GCS bucket allows anonymous listing), `container_expose_check` (detects an
+unauthenticated Docker daemon API or Kubelet anonymous authentication),
+`whois`, `dir_bruteforce` (built-in 2,419-entry wordlist), `web_search`
+(DuckDuckGo by default; `mode: vulnerability` ranks matching NVD CVEs first),
 `memory_search`, `memory_store`, `ask_operator` (`--interactive` only),
-`plan_patch`, `delegate_task`, `skill_list`, `skill_load`, `triage_finding` (see [Roles and
-delegation](#roles-and-delegation-a-fixed-pipeline-with-one-bounded-escape-hatch)).
+`plan_patch`, `delegate_task`, `skill_list`, `skill_load`, and
+`triage_finding`. See [Roles and delegation](#roles-and-delegation).
 
-**One sandboxed child, not a host binary**: `code_run` - a single Python
-script (standard library only) behind `bwrap`, empty network namespace,
-read-only filesystem except the flow's own directory. It computes; it can
-never reach a target.
+**One sandboxed child process.** `code_run` executes a single Python script
+(standard library only) behind `bwrap`, with an empty network namespace and a
+read-only filesystem except for the flow's own directory. It can compute, but
+it cannot reach a target.
 
-**Allowlisted host binaries**, provisioned by `lantern setup`:
+**Allowlisted host binaries.** These are provisioned by `lantern setup`:
 
 | Binary | What it does | Gate |
 |---|---|---|
@@ -321,23 +325,28 @@ never reach a target.
 | `bloodhound-python` | AD relationship collection for BloodHound | `--offensive` + scope |
 | `kube-hunter` | active Kubernetes attack-vector probing | `--offensive` + scope |
 
-Each adapter builds its own argument array - the model never supplies raw
-flags, so it cannot smuggle `-oN /etc/passwd` through. A few specifics worth
-knowing: `msfconsole`'s session string is assembled from a validated module
-path and character-filtered option values, so no option can chain a second
-console command; `nuclei` runs with `-no-interactsh` so no callback leaves
-for a third party; `crackmapexec`'s `enum_flag` is a closed allowlist of
-read-only modules - no execution method (`-x`/`-X`/`--exec-method`) is ever
-accepted; `tcpdump` alone holds `cap_net_raw,cap_net_admin` and the `lantern`
-binary itself stays unprivileged; `testssl.sh` ships no compiled binary - the
-kernel's shebang handling runs it via `execve`, the same shape as
-`python3 script.py` in `code_run`, with no shell interpolation anywhere in
-that path.
+Each adapter constructs its own argument array. The model never supplies raw
+flags, so it cannot inject options such as `-oN /etc/passwd`. Other
+safeguards are specific to individual tools:
+
+- `msfconsole` assembles its session string from a validated module path and
+  character-filtered option values, so an option cannot chain a second
+  console command.
+- `nuclei` runs with `-no-interactsh`, so no callback is sent to a third
+  party.
+- `crackmapexec` uses a closed allowlist of read-only modules for
+  `enum_flag`; execution methods (`-x`, `-X`, and `--exec-method`) are never
+  accepted.
+- `tcpdump` is the only binary with `cap_net_raw,cap_net_admin`; the
+  `lantern` binary itself remains unprivileged.
+- `testssl.sh` has no compiled binary. The kernel runs it through `execve`
+  using its shebang, the same mechanism used for `python3 script.py` in
+  `code_run`, with no shell interpolation.
 
 ## Scope: hostnames, CIDR, and DNS drift
 
-A target can be a host name, an IP, or a CIDR range, and the scope check
-treats each correctly rather than as interchangeable strings:
+A target can be a hostname, an IP address, or a CIDR range. The scope check
+handles each form according to its meaning:
 
 - **A CIDR target is checked as the whole range it names**, not just its
   base address. A scope of `10.0.0.0/24` rejects a target of `10.0.0.0/8`
@@ -350,83 +359,64 @@ treats each correctly rather than as interchangeable strings:
   of silently scanned, catching DNS drift or rebinding between scope
   declaration and execution. A scope defined purely by hostname skips this
   extra check; there is nothing to compare the resolved address against.
-- This narrows, but cannot fully close, the gap between Lantern's check and
-  a host tool's own connection: `nmap`/`nikto`/`sqlmap` resolve DNS
-  internally, and pinning a third-party binary to one address would break
-  vhost-based tools that need the hostname intact for `Host`/SNI. Put the
-  resolved IP in `--scope` alongside the hostname for the tightest guarantee.
+- This narrows the gap between Lantern's check and a host tool's own
+  connection, but it cannot close it completely: `nmap`, `nikto`, and
+  `sqlmap` resolve DNS internally, and pinning a third-party binary to one
+  address would break virtual-host tools that need the hostname intact for
+  `Host` and SNI. For the strictest check, include the resolved IP addresses
+  in `--scope` alongside the hostname.
 
 ## Concurrency, sessions, and the daemon
 
-More than one `lantern run`/`ask`/`chat` can point at the same data root at
-once (SQLite runs in WAL, built for exactly this) - a scheduled job and an
-operator both touching the same box, or two operators on a shared machine,
-is an ordinary thing to happen, not an edge case:
+Multiple `lantern run`, `lantern "..."`, or `lantern chat` processes can use
+the same data root at once. SQLite runs in WAL mode, which supports this
+pattern, and a scheduled job and an operator process, or two operators on a
+shared machine, are expected cases rather than exceptions.
 
-- **Flow and task IDs are collision-safe across processes.** Each id mixes a
-  millisecond timestamp, the OS pid, and a per-process counter, so two
-  processes starting in the same millisecond can never produce the same
-  flow id.
-- **The disk budget is best-effort across processes, not exact.** Each
-  process tracks its own view of how much of `LANTERN_DATA_CAP_MB` is used,
-  seeded at its own startup. This is a soft cap on space, not a security
-  boundary - the actual hard limits (`RLIMIT_AS` per child, bounded HTTP
-  reads, the disk floor `lantern setup` enforces) are per-process already.
-  `lantern gc` resyncs against the real filesystem.
-- **No single-instance lock exists or is needed.** Each flow is independent,
-  scope-checked and budgeted on its own; the database is the only shared
-  state.
+- **Flow and task IDs are collision-safe across processes.** Each ID combines
+  a millisecond timestamp, the operating system process ID, and a
+  per-process counter. Two processes that start in the same millisecond
+  cannot produce the same flow ID.
+- **The disk budget is approximate across processes.** Each process tracks
+  its own view of how much of `LANTERN_DATA_CAP_MB` is in use, seeded at
+  startup. This is a soft space limit, not a security boundary. The hard
+  limits (`RLIMIT_AS` per child, bounded HTTP reads, and the disk floor
+  enforced by `lantern setup`) already apply per process. `lantern gc`
+  reconciles the count with the filesystem.
+- **No single-instance lock is required.** Each flow is independent and is
+  checked and budgeted on its own; the database is the only shared state.
 
-**Unattended/scheduled assessment** is the same story at the level of whole
-flows: `lantern queue add` (from any invocation) and a long-running
-`lantern daemon` (elsewhere) coordinate through nothing but that shared
-SQLite file. `Db::claim_next_queued` is a locked `SELECT` immediately
-followed by an `UPDATE`, so two daemons against the same data root can never
-claim the same job twice; jobs run one at a time, through the exact same
-`run::run` path `lantern run` itself uses. The daemon is a polling loop, not
-a server - it opens no listening socket - and SIGINT/SIGTERM both let the
-job in progress finish before it exits.
+**Scheduled assessment** follows the same model. `lantern queue add` and a
+long-running `lantern daemon` coordinate only through the shared SQLite
+database. `Db::claim_next_queued` performs a locked `SELECT` followed by an
+`UPDATE`, so two daemons using the same data root cannot claim the same job.
+Jobs run one at a time through the same `run::run` path used by
+`lantern run`. The daemon is a polling loop, not a server: it opens no
+listening socket, and SIGINT or SIGTERM allows the current job to finish
+before it exits.
 
 ### Sessions: create, switch, read, update, delete
 
-A chat session is now a persisted conversation, not just the live settings.
+A chat session is a persisted conversation, not only a set of live settings.
 Its title, working configuration (`target`, `scope`, `roles`, `offensive`,
-`dry-run`, `steps`) and visible transcript are stored in SQLite, so it can be
-switched away from and resumed later. Flows remain separate rows; each flow
-started from chat records the session id in its options, and deleting a flow
-never deletes the conversation that produced it.
+`dry-run`, and `steps`), and visible transcript are stored in SQLite, so the
+session can be left and resumed later. Flows remain separate records. Each
+flow started from chat records the session ID in its options, and deleting a
+flow does not delete the conversation that produced it.
 
-| | command | does |
+| Operation | Command | Effect |
 |---|---|---|
-| **Create** | `/new [title]` | starts a new session immediately; the previous one stays in history with its full transcript. |
-| **Read / switch** | `/sessions` (aliases `/resume`, `/continue`) | opens a picker of sessions, newest first. ↑↓ choose, Enter switch, `n` new, `d` twice to delete, Esc close. |
-| **Update** | `/target`, `/scope`, `/roles`, `/offensive`, `/dry-run`, `/steps`, `/rename <title>` | changes the current session; settings and transcript are saved. |
-| **Delete** | `/delete-session [id]` or `d` in the picker | permanently removes the conversation transcript. Deleting the current session creates a fresh one. |
-| **Flow history** | `/flows` | lists runs (id, status, target); `/delete <flow-id> yes` removes only that flow and its artifacts. |
-
-### Live transcript
-
-While a flow runs, the transcript is the source of truth, not a role banner:
-
-- every model step's text streams into the open block, with a caret while it is
-  still being written;
-- every tool call appears with its primary argument (`http_probe
-  http://127.0.0.1:8765/`), then the running line is replaced in place by its
-  result, duration and a short summary (`✓ tool · 65ms · 200 OK`);
-- delegated sub-tasks are nested under their parent;
-- the activity bar shows a moving pulse, the active role, the current action,
-  live step/tool/token counts and elapsed time.
-
-The same information is in the sidebar (`RUNNING` and `ACTIVITY`), which is
-useful when the transcript is scrolled back. Reports are written separately:
-`~/lantern-reports/<target>/<timestamp>_<flow>.md`; `lantern reports` lists
-them and `lantern reports --open` opens the folder.
+| **Create** | `/new [title]` | Starts a new session immediately. The previous session remains in history with its transcript. |
+| **Read or switch** | `/sessions` (aliases `/resume` and `/continue`) | Opens a picker of sessions, newest first. Use ↑ and ↓ to choose, Enter to switch, `n` for a new session, `d` twice to delete, and Esc to close. |
+| **Update** | `/target`, `/scope`, `/roles`, `/offensive`, `/dry-run`, `/steps`, `/rename <title>` | Changes the current session. Settings and transcript are saved. |
+| **Delete** | `/delete-session [id]` or `d` in the picker | Permanently removes the conversation transcript. Deleting the current session creates a new one. |
+| **Flow history** | `/flows` | Lists runs with ID, status, and target. `/delete <flow-id> yes` removes one flow and its artifacts. |
 
 Outside chat:
 
 ```sh
 lantern session list [--limit N]
-lantern session new --title "Q3 nida assessment"
+lantern session new --title "Q3 example assessment"
 lantern session show ses_...
 lantern session rename ses_... "new title"
 lantern session delete ses_... --yes
@@ -435,76 +425,97 @@ lantern chat --session ses_...      # resume one
 lantern chat -c                     # resume the most recent
 ```
 
+### Live transcript
+
+While a flow is running, the transcript shows what the agent is doing as it
+happens:
+
+- Model text from each step is appended to the current block, with a caret
+  while the block is still being written.
+- Each tool call appears with its primary argument, such as `http_probe
+  http://127.0.0.1:8765/`. When the call returns, the running line is replaced
+  by its result, duration, and a short summary (`✓ tool · 65ms · 200 OK`).
+- Delegated sub-tasks are nested under the parent task.
+- The activity bar shows the active role, current action, live step, tool, and
+  token counts, elapsed time, and a moving progress indicator.
+
+The sidebar repeats this information under `RUNNING` and `ACTIVITY`, which is
+useful when the transcript is scrolled back. Reports are written separately to
+`~/lantern-reports/<target>/<timestamp>_<flow>.md`. `lantern reports` lists
+them, and `lantern reports --open` opens the folder.
+
 ## Detectability and the agent's own attack surface
 
-**Target-side detection** is partial, by design, on the recon side:
-`http_probe`, `waf_fingerprint`, `dir_bruteforce` and `web_search` send
-`User-Agent: lantern/<version>` by default - honest, self-identifying
-traffic, useful when an engagement wants a defender's SOC to attribute it.
-Override with `LANTERN_USER_AGENT` when blending in is itself part of the
-test - though that buys nothing against `nikto`'s own loud signature, `nmap`'s
-own scan timing, or `sqlmap`'s own `--random-agent`.
+**Target-side detection** is partial by design for reconnaissance traffic.
+`http_probe`, `waf_fingerprint`, `dir_bruteforce`, and `web_search` send
+`User-Agent: lantern/<version>` by default, which identifies the tool and can
+help a defender's security operations center attribute the traffic. Set
+`LANTERN_USER_AGENT` when concealment is part of the test. This change does
+not alter the signatures of `nikto`, the scan timing of `nmap`, or
+`sqlmap`'s `--random-agent` behavior.
 
-**Traces on the Lantern host** are extensive - the entire audit value
-proposition, not a flaw. Every command (binary, full argv, exit code,
-resolved IP) lands in `lantern.db` and a JSONL trace file; anyone with read
-access to that box can reconstruct the whole engagement. Traces *on the
-target* are a property of the allowlisted tools themselves, identical to
-running `nmap`/`nikto`/`sqlmap` by hand.
+**Traces on the Lantern host are extensive by design**, because they are the
+basis of the audit record. Every command records the binary, full argv, exit
+code, and resolved IP in `lantern.db`, and a JSONL trace file holds the same
+events. Anyone with read access to the host can reconstruct the engagement.
+Traces on the target come from the allowlisted tools themselves and are the
+same as running `nmap`, `nikto`, or `sqlmap` manually.
 
-**Against a hostile or compromised target attacking the agent back**: every
-in-process network fetch (`http_probe`, `waf_fingerprint`, `dir_bruteforce`,
-`subdomain_enum`, `web_search`, `api_schema_scan`, `graphql_introspect`,
-`cloud_bucket_check`, `container_expose_check`) is bounded at the read
-itself (`lantern_tools::fetch`) rather than truncated after the whole
-response was already buffered - none of that code runs under the
-`RLIMIT_AS` that protects a sandboxed host-tool child, so a target serving a
-multi-gigabyte or endlessly chunked response cannot force unbounded memory
-growth in the process itself. The same bound applies, at a more generous
-cap, to model-provider responses (`lantern_llm::fetch`).
+**If a target is hostile or compromised and tries to exhaust the agent**,
+every in-process network fetch (`http_probe`, `waf_fingerprint`,
+`dir_bruteforce`, `subdomain_enum`, `web_search`, `api_schema_scan`,
+`graphql_introspect`, `cloud_bucket_check`, and `container_expose_check`) is
+bounded at the read in `lantern_tools::fetch`, rather than truncated after the
+response has been buffered. This code does not run under the `RLIMIT_AS` that
+protects a sandboxed host-tool child, so the read limit prevents a target from
+forcing unbounded memory growth with a very large or indefinitely streamed
+response. Model-provider responses use the same bound, with a larger cap, in
+`lantern_llm::fetch`.
 
 ## Environment variables
 
-Every value has a default; nothing here is required. Precedence is
-**environment > `~/.config/lantern` files (written by the wizard) >
-preset**.
+Most values have defaults. Provider credentials are required for live runs.
+The precedence order is **environment > configuration files in
+`~/.config/lantern` > preset defaults**.
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `LANTERN_LLM_PROVIDER` | `deepseek` | preset id, see [Providers](#providers) |
-| `LANTERN_LLM_API_KEY` | - | generation key (each preset also names its own var) |
-| `LANTERN_LLM_BASE_URL` / `LANTERN_LLM_MODEL` | preset's | endpoint / model override |
-| `LANTERN_CONFIG_DIR` | `~/.config/lantern` | where `config.json`/`credentials` live |
-| `LANTERN_LLM_TIMEOUT_SECS` / `LANTERN_LLM_MAX_TOKENS` | `90` / `2000` | per-request timeout / reply cap |
+| `LANTERN_LLM_PROVIDER` | `deepseek` | provider preset; see [Providers](#providers) |
+| `LANTERN_LLM_API_KEY` | none | generation key; each preset also names its own variable |
+| `LANTERN_LLM_BASE_URL` / `LANTERN_LLM_MODEL` | preset value | endpoint and model overrides |
+| `LANTERN_CONFIG_DIR` | `~/.config/lantern` | location of `config.json` and `credentials` |
+| `LANTERN_EFFORT` | preset value | reasoning effort (`off` through `max`, or `default`) |
+| `LANTERN_LLM_TIMEOUT_SECS` / `LANTERN_LLM_MAX_TOKENS` | `90` / `2000` | per-request timeout and reply limit |
 | `OLLAMA_URL` / `OLLAMA_EMBED_MODEL` | `http://127.0.0.1:11434` / `nomic-embed-text` | local embeddings |
-| `LANTERN_EMBED` | `1` | `0` = keyword-only memory search |
-| `LANTERN_DATA_ROOT` | `~/.local/share/lantern` | single data root |
-| `LANTERN_DATA_CAP_MB` / `LANTERN_LOG_CAP_MB` | `1280` / `200` | hard caps |
-| `LANTERN_DISK_FLOOR_PERCENT` | `0` | free space `lantern setup` won't cross (`0` = floor disabled) |
-| `LANTERN_CONCURRENCY` | device-derived (`3` on the reference device) | parallel task budget |
-| `LANTERN_TASK_TIMEOUT_SECS` | `120` | per-task wall clock |
-| `LANTERN_MAX_OUTPUT_BYTES` | `2097152` | captured output cap per command |
-| `LANTERN_CHILD_MEM_MB` / `LANTERN_CHILD_CPU_SECS` | device-derived (`512`) / `60` | child rlimits |
-| `LANTERN_PATH` | `/usr/local/bin:/usr/bin:/bin` + tools dirs | restricted `PATH` for children |
-| `LANTERN_ALLOWLIST` | `nmap,sqlmap,nikto,hydra,tcpdump,nuclei,msfconsole,john,bwrap,testssl.sh,gobuster,amass,GetUserSPNs.py,GetNPUsers.py,crackmapexec,bloodhound-python,kube-hunter` | host binaries that may run |
+| `LANTERN_EMBED` | `1` | set to `0` for keyword-only memory search |
+| `LANTERN_DATA_ROOT` | `~/.local/share/lantern` | state root for the database, logs, traces, and artifacts |
+| `LANTERN_REPORTS_DIR` | `~/lantern-reports` | published report folder |
+| `LANTERN_DATA_CAP_MB` / `LANTERN_LOG_CAP_MB` | `1280` / `200` | maximum size of the data root and log directory |
+| `LANTERN_DISK_FLOOR_PERCENT` | `0` | minimum free space `lantern setup` requires (`0` disables the floor) |
+| `LANTERN_CONCURRENCY` | device-derived (`3` on the reference device) | number of parallel tasks |
+| `LANTERN_TASK_TIMEOUT_SECS` | `120` | wall-clock limit per task |
+| `LANTERN_MAX_OUTPUT_BYTES` | `2097152` | captured output limit per command |
+| `LANTERN_CHILD_MEM_MB` / `LANTERN_CHILD_CPU_SECS` | device-derived (`512`) / `60` | resource limits for child processes |
+| `LANTERN_PATH` | `/usr/local/bin:/usr/bin:/bin` plus tool directories | restricted `PATH` for child processes |
+| `LANTERN_ALLOWLIST` | `nmap,sqlmap,nikto,hydra,tcpdump,nuclei,msfconsole,john,bwrap,testssl.sh,gobuster,amass,GetUserSPNs.py,GetNPUsers.py,crackmapexec,bloodhound-python,kube-hunter` | host binaries that Lantern may execute |
 | `LANTERN_TOOLS_DIR` | `~/.local/share/lantern-tools` | where `setup` provisions tools |
 | `LANTERN_NUCLEI_TEMPLATES` | `<tools-dir>/share/nuclei-templates` | template set for `host_nuclei` |
-| `LANTERN_OPERATOR_ANSWER` | - | reply for `ask_operator` with no terminal |
-| `LANTERN_OFFENSIVE` | `0` | same as `--offensive` |
-| `LANTERN_OFFLINE` | `0` | no external calls at all |
-| `LANTERN_USER_AGENT` | `lantern/<version>` | target-facing `User-Agent`, see [Detectability](#detectability-and-the-agents-own-attack-surface) |
+| `LANTERN_OPERATOR_ANSWER` | none | reply from `ask_operator` when no terminal is available |
+| `LANTERN_OFFENSIVE` | `0` | equivalent to `--offensive` |
+| `LANTERN_OFFLINE` | `0` | disables all external calls |
+| `LANTERN_USER_AGENT` | `lantern/<version>` | target-facing `User-Agent`; see [Detectability](#detectability-and-the-agents-own-attack-surface) |
 | `LANTERN_TOKEN_BUDGET` | `6000` | context budget per role |
-| `LANTERN_PRICE_INPUT_PER_MTOK` / `_OUTPUT_PER_MTOK` | - | USD/M tokens, so a run can print cost |
+| `LANTERN_PRICE_INPUT_PER_MTOK` / `_OUTPUT_PER_MTOK` | none | input and output token prices in USD per million tokens; enables cost reporting |
 | `LANTERN_ARTIFACT_DAYS` / `_TRACE_DAYS` / `_LOG_DAYS` | `7` / `14` / `30` | retention |
-| `LANTERN_VACUUM_FREE_PERCENT` | `25` | full `VACUUM` threshold |
+| `LANTERN_VACUUM_FREE_PERCENT` | `25` | free-space threshold for a full `VACUUM` |
 
 ### Providers
 
-The provider's own model list is the menu; the curated list below is only the
-offline fallback and the source of a sensible default. `lantern model list`
-asks every configured provider what it serves, caches the answer for six
-hours keyed to the credential that fetched it, and marks each list `live` or
-`catalog`. The wizard uses the same discovery.
+Lantern uses each provider's own model list by default. The curated table
+below is an offline fallback and the source of a sensible default.
+`lantern model list` asks every configured provider what it serves, caches
+the answer for six hours under the credential that fetched it, and marks each
+list as `live` or `catalog`. The setup wizard uses the same discovery.
 
 | id | endpoint | key variable | default model |
 |---|---|---|---|
@@ -520,20 +531,21 @@ hours keyed to the credential that fetched it, and marks each list `live` or
 | `moonshot` | `https://api.moonshot.cn/v1` | `MOONSHOT_API_KEY` | `kimi-k3` |
 | `zhipu` | `https://open.bigmodel.cn/api/paas/v4` | `ZHIPU_API_KEY` | `glm-5.3` |
 | `nvidia` | `https://integrate.api.nvidia.com/v1` | `NVIDIA_API_KEY` | `deepseek-ai/deepseek-v4-flash` |
-| `shengsuanyun` | `https://router.shengsuanyun.com/api/v1` | `SHENGSUANYUN_API_KEY` | first model it lists |
-| `vllm` | your own URL | none (self-hosted) | you name it |
-| `ollama` | `http://127.0.0.1:11434/v1` | none (local) | first model it lists |
-| `custom` | your own URL | `LANTERN_LLM_API_KEY` (optional) | you name it |
+| `shengsuanyun` | `https://router.shengsuanyun.com/api/v1` | `SHENGSUANYUN_API_KEY` | first available model |
+| `vllm` | operator-provided URL | none (self-hosted) | operator-selected |
+| `ollama` | `http://127.0.0.1:11434/v1` | none (local) | first available model |
+| `custom` | operator-provided URL | `LANTERN_LLM_API_KEY` (optional) | operator-selected |
 
-One chat client drives all of them (the preset decides the wire shape -
-`anthropic` takes the Messages API, the rest chat completions). A key saved
-for one provider is never sent to another. Change provider or model with
-`lantern model use`, or override per-run with `LANTERN_LLM_MODEL=...`.
+A single chat client supports all providers. The preset determines the wire
+format: `anthropic` uses the Messages API, and the other presets use chat
+completions. A key saved for one provider is never sent to another. Change
+the provider or model with `lantern model use`, or override it for one run
+with `LANTERN_LLM_MODEL`.
 
 ### Reasoning effort
 
-One normalized level - `off`, `minimal`, `low`, `medium`, `high`, `xhigh`,
-`max` - is translated into each provider's documented control:
+A single normalized level (`off`, `minimal`, `low`, `medium`, `high`,
+`xhigh`, or `max`) maps to each provider's documented control:
 
 - **DeepSeek**: `thinking: {type: enabled|disabled}` plus `reasoning_effort`
   (`none|low|high|max`; `minimal` maps to low and `medium`/`xhigh` to high).
@@ -547,10 +559,11 @@ One normalized level - `off`, `minimal`, `low`, `medium`, `high`, `xhigh`,
   models (the request's `max_tokens` is raised so the budget is valid).
 - **Mistral**: no reasoning control is sent.
 
-Set it with `/effort <level>` in `lantern chat` (alias `/thinking`,
-`/variants`; no argument shows the current level and the list),
-`lantern model effort <level>`, or `LANTERN_EFFORT=high`. It is persisted in
-the preferences file; `default` restores the provider's own default.
+Set it with `/effort <level>` in `lantern chat` (aliases `/thinking` and
+`/variants`; no argument shows the current level and available values),
+`lantern model effort <level>`, or `LANTERN_EFFORT=high`. The setting is
+persisted in the preferences file. `default` restores the provider's own
+default.
 
 ## Data root, memory, and retention
 
@@ -564,27 +577,32 @@ the preferences file; `default` restores the provider's own default.
 └── reports/             # legacy location; new reports go to the published folder
 ```
 
-Reports are deliverables, so they are published **outside** the hidden data
-root at `~/lantern-reports/<target>/<timestamp>_<flow>.md` - the folder opens
-directly in a file manager and each file is named for its target and time.
-`lantern reports [--open]` lists them; `LANTERN_REPORTS_DIR` moves the folder.
-The rest of the run's state sits under `~/.local/share/lantern`:
-the SQLite database, audit traces, logs, artifacts and per-flow working
-directories.
+Reports are deliverables, so they are published outside the hidden data root
+at `~/lantern-reports/<target>/<timestamp>_<flow>.md`. Each file is named for
+its target and creation time. `lantern reports` lists the files, and
+`lantern reports --open` opens the folder in the desktop file manager.
+`LANTERN_REPORTS_DIR` changes the location.
 
-The tools directory lives **outside** this root. Storage rules, in order:
-writes refuse before `LANTERN_DATA_CAP_MB`; `lantern setup` alone refuses to
-start below the disk floor when one is configured (`LANTERN_DISK_FLOOR_PERCENT`,
-default `0` = disabled; it's the only step that downloads/builds
-gigabytes); artifacts gzip after 7 days and delete once compressed; traces
-prune after 14 days, logs after 30; SQLite runs WAL with incremental
-auto-vacuum plus a conditional full `VACUUM` under the free-space threshold;
-findings are kept forever.
+Run state is stored under `~/.local/share/lantern`: the SQLite database,
+audit traces, logs, artifacts, and per-flow working directories. The tools
+directory is also outside this root.
 
-Memory is layered, so raw noise never reaches a prompt:
+Storage rules, in order:
+
+- Writes stop before they would exceed `LANTERN_DATA_CAP_MB`.
+- `lantern setup` will not start below the configured disk floor
+  (`LANTERN_DISK_FLOOR_PERCENT`; the default `0` disables the floor). It is
+  the only step that downloads or builds gigabytes of data.
+- Artifacts are compressed after 7 days and deleted once compressed.
+- Traces are pruned after 14 days; logs after 30 days.
+- SQLite runs in WAL mode with incremental auto-vacuum and performs a full
+  `VACUUM` when free space falls below `LANTERN_VACUUM_FREE_PERCENT`.
+- Findings are retained indefinitely.
+
+Memory is layered so that raw observations are consolidated before retrieval:
 
 - **L0** - every role and tool appends its raw observation while a flow runs.
-- **L1** - a consolidation pass distils new L0 rows into standalone atoms
+- **L1** - a consolidation pass distills new L0 rows into standalone atoms
   (`target_fact`, `technique`, `procedure`, `finding`, `instruction`,
   `artifact`) with a 0-100 priority, provenance and an embedding. Extraction
   is incremental (a per-scope cursor) and semantic duplicates are suppressed.
@@ -593,57 +611,61 @@ Memory is layered, so raw noise never reaches a prompt:
 - **L3** - a persona/operating profile is synthesized from the scene layer and
   refreshed weekly.
 
-Retrieval fuses FTS5 keyword and vector ranks with Reciprocal Rank Fusion, plus
-a small priority/recency lift; it falls back to keyword-only automatically
-when Ollama is unreachable. `memory_search` recalls on demand and
-`memory_store` writes a note back (kind `guide` goes to the shared namespace
-that outlives the engagement). `lantern memory stats|list|search|consolidate|
-forget` exposes the same store to the operator.
+Retrieval combines FTS5 keyword ranks and vector ranks with Reciprocal Rank
+Fusion, plus a small priority and recency adjustment. It falls back to
+keyword-only search when Ollama is unreachable. `memory_search` recalls
+information on demand, and `memory_store` writes a note back; entries of kind
+`guide` go to a shared namespace that persists across engagements. The
+`lantern memory` subcommands (`list`, `search`, `stats`, `consolidate`, and
+`forget`) expose the same store to the operator.
 
 ## Built-in skills
 
-Three methodologies are embedded in the binary and loaded on demand through
-`skill_load` (the system prompt carries only an index, so a large body costs
-nothing until it is needed):
+Lantern embeds a skill library in the binary. The system prompt contains only
+an index, so a large skill body has no context cost until it is loaded through
+`skill_load`:
 
-- `security-audit` - a source-first audit workflow: reconnaissance, a coverage
-  ledger, coverage-led hunting, candidate validation, independent record
-  verification, structured findings and target-neutral reporting, with
-  companion material for memory safety, AI/LLM targets, web protocols,
-  client-side code, supply chain, cloud/deployment, RPC/messaging, resource
-  exhaustion, data isolation, desktop/mobile/local IPC and validation.
-- `reverse-engineering` - how to use a local reverse-engineering engine on shipped binaries,
-  firmware, archives, JavaScript/Electron apps, Android packages and managed
-  assemblies, and how to convert its Evidence into lantern findings.
-- `offensive-testing` - lantern's own methodology and seven-question gate.
-- **85 ported offensive-security playbooks** (`hunt-*`, `bb-methodology`,
-  `bug-bounty`, `security-arsenal`, `web2-recon`, `offensive-osint`,
-  `triage-validation`, `evidence-hygiene`, `report-writing`, `m365-entra-attack`,
-  `okta-attack`, `vmware-vcenter-attack`, `enterprise-vpn-attack`,
-  `apk-redteam-pipeline`, `ios-redteam-pipeline`, `cloud-iam-deep`,
-  `supply-chain-attack-recon`, and the rest), plus their reference files and
-  16 command playbooks. `lantern skills list` shows them all; `lantern skills
-  show hunt-sqli` reads one.
-- `socratic-tutor` - operator training with a skill map, spaced review and a
-  final assessment.
+- `security-audit` defines a source-first audit workflow: reconnaissance, a
+  coverage ledger, coverage-led hunting, candidate validation, independent
+  record verification, structured findings, and reporting that avoids
+  target-specific assumptions. It
+  includes companion material for memory safety, AI and LLM targets, web
+  protocols, client-side code, supply chain, cloud and deployment,
+  RPC and messaging, resource exhaustion, data isolation,
+  desktop, mobile, and local IPC, and validation.
+- `reverse-engineering` explains how to use a local reverse-engineering engine
+  on shipped binaries, firmware, archives, JavaScript and Electron
+  applications, Android packages, and managed assemblies, and how to convert
+  its evidence into Lantern findings.
+- `offensive-testing` contains Lantern's own methodology and seven-question
+  gate.
+- **Ported offensive-security library:** 85 playbooks (`hunt-*`,
+  `bb-methodology`, `bug-bounty`, `security-arsenal`, `web2-recon`,
+  `offensive-osint`, `triage-validation`, `evidence-hygiene`,
+  `report-writing`, `m365-entra-attack`, `okta-attack`,
+  `vmware-vcenter-attack`, `enterprise-vpn-attack`, `apk-redteam-pipeline`,
+  `ios-redteam-pipeline`, `cloud-iam-deep`, `supply-chain-attack-recon`, and
+  others), plus their reference files and 16 command playbooks.
+- `socratic-tutor` provides operator training with a skill map, spaced review,
+  and a final assessment.
 
-`lantern skills list` and `lantern skills show <name>` read the same content.
-`lantern audit validate-findings|validate-ledger` checks the artifacts the
-audit workflow produces against the embedded schema and invariants.
+`lantern skills list` shows the full library, and `lantern skills show <name>`
+reads one entry. `lantern audit validate-findings` and
+`lantern audit validate-ledger` check artifacts produced by the audit workflow
+against the embedded schema and invariants.
 
-## Status
+## Status and limitations
 
-Every gap this section used to list - internal/AD tooling, API-schema-aware
-testing, cloud posture, container/K8s exposure, a real daemon mode - is now
-built; see [Tools](#tools) and [Roles and
-delegation](#roles-and-delegation-a-fixed-pipeline-with-one-bounded-escape-hatch)
-for what each one does.
+Lantern includes internal and Active Directory tooling, API-schema-aware
+testing, cloud posture checks, container and Kubernetes exposure checks, and a
+daemon mode. See [Tools](#tools) and [Roles and delegation](#roles-and-delegation)
+for details.
 
-What's still honestly missing: JWT-specific analysis, a structured
-OAuth/SAML flow tester, an IAM policy evaluator, and container-escape
-testing. `prompts::engagement_addendum` tells the model what it cannot check
-for a detected profile, specifically so it says "no tool for that" instead
-of narrating a check it never ran.
+Current gaps are JWT-specific analysis, a structured OAuth or SAML flow
+tester, an IAM policy evaluator, and container-escape testing.
+`prompts::engagement_addendum` describes these gaps to the model for each
+detected engagement profile, so the model reports a missing capability instead
+of describing a check it did not perform.
 
 ## License
 

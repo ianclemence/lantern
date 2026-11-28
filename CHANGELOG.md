@@ -1,8 +1,19 @@
 # Changelog
 
-All notable changes to lantern are recorded here. The release script reads the
+All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
+
+## [0.1.18] - 2026-11-28
+
+### Changed
+
+- Revised the README, getting-started guide, changelog, and third-party
+  notices for clarity and consistency. The documentation now uses consistent
+  terminology and American English, removes stale references to the retired
+  `lantern ask` command, corrects internal links, and replaces informal or
+  promotional phrasing with direct descriptions.
+- Updated `--help` output and command descriptions to match the documentation.
 
 ## [0.1.17] - 2026-11-28
 
@@ -18,19 +29,19 @@ entry for the version being released, so the heading format matters:
   elapsed time.
 - `lantern reports [--open]` and `/reports` in chat list published reports.
   Reports now live in `~/lantern-reports/<target>/<timestamp>_<flow>.md`
-  instead of being buried under the hidden data root. `LANTERN_REPORTS_DIR`
-  overrides the location.
+  rather than under the hidden data root. `LANTERN_REPORTS_DIR` overrides the
+  location.
 
 ### Changed
 
-- Restyled the TUI after the ratatui showcase conventions: rounded panels,
-  aligned role gutters, quiet user-message bands, key-hint badges, status
-  pills, a subtle selection highlight in the palette and session picker, and
-  a structured sidebar (`TARGET`, `SCOPE`, `RUNNING`, `ACTIVITY`, `LAST RUN`,
-  `BUDGET`, `KEYS`).
-- Role progress is quieter: `planner started` / `planner finished` rather than
-  duplicated glyphs, and default intent/offensive notices are only shown when
-  the instruction actually changes them.
+- Restyled the terminal interface using conventions from the ratatui
+  showcase applications: rounded panels, aligned role gutters, muted
+  user-message bands, key-hint badges, status pills, a subtle selection
+  highlight in the palette and session picker, and a structured sidebar
+  (`TARGET`, `SCOPE`, `RUNNING`, `ACTIVITY`, `LAST RUN`, `BUDGET`, `KEYS`).
+- Role progress messages are simpler: `planner started` and
+  `planner finished` replace duplicated glyphs, and default intent and
+  offensive notices appear only when the instruction changes them.
 
 ### Fixed
 
@@ -49,25 +60,25 @@ entry for the version being released, so the heading format matters:
   after the instruction) or `lantern chat`. Target, a narrow scope and the
   roles implied by the instruction are inferred automatically; explicit flags
   still win.
-- In chat, a bare instruction also infers the target/scope (`assess
-  example.com` just runs). `/target` and `/scope` remain overrides.
+- In chat, a bare instruction also infers the target and scope (`assess
+  example.com` runs directly). `/target` and `/scope` remain overrides.
 - Palette Enter now **completes** a partially typed command (`/sta` →
   `/status`) instead of executing it; only an exact command name, or one with
   its argument, runs.
 
 ### Fixed
 
-- **TUI corruption and ghost text.** Stderr tracing logs were writing over the
-  alternate screen mid-frame, and panes were not cleared between frames. Chat
-  and prompt-first runs now keep file logging but disable the console layer,
-  and the whole surface is cleared before each draw.
+- **Terminal corruption and stale text.** Stderr tracing logs were writing
+  over the alternate screen during a frame, and panes were not cleared between
+  frames. Chat and prompt-first runs now keep file logging but disable the
+  console layer, and the full surface is cleared before each draw.
 - The chat welcome and help explain that the target is inferred.
 
 ## [0.1.15] - 2026-11-28
 
 ### Fixed
 
-- **Typing and Enter are reliable again.** The event loop drained input with
+- **Typing and Enter input.** The event loop drained input with
   `event::poll(Duration::ZERO)`, which dropped the first event of each burst.
   It now reads one event per timed poll (50 ms), so every key and Enter reaches
   the composer. Verified in a real tmux terminal with fast multi-character
@@ -76,15 +87,16 @@ entry for the version being released, so the heading format matters:
   `/resume`, `/continue`, `/rename` and `/delete-session` were implemented but
   missing from the command table, so Enter rejected them as “no matching
   command”. All five are now listed and resolve.
-- The session picker accepts typed filters (title, target or id); a refused
-  switch/new no longer leaves the picker holding the keyboard; help dismisses
-  on any key; wide picker rows no longer run the id into the timestamp.
+- The session picker accepts typed filters for title, target, or ID. A failed
+  switch or new-session action no longer leaves the picker holding the
+  keyboard. Help dismisses on any key, and wide picker rows no longer overlap
+  the ID column with the timestamp.
 
 ## [0.1.14] - 2026-11-28
 
 ### Added
 
-- **Persistent chat sessions**, modelled on OpenCode's session lifecycle:
+- **Persistent chat sessions:**
   - `lantern chat` creates a new session per launch; `/new [title]` starts one
     while keeping the previous conversation in history.
   - `/sessions` (aliases `/resume`, `/continue`) opens a picker; ↑↓ choose,
@@ -111,12 +123,11 @@ entry for the version being released, so the heading format matters:
 
 ### Fixed
 
-- **Paste now works.** The alternate screen enables crossterm bracketed paste,
-  handles `Event::Paste` (previously dropped by the event match), drains all
-  queued events before redrawing instead of one event per frame, and inserts
-  the payload at the cursor without submitting. Multi-line paste is flattened
-  to one line, tabs become spaces, control characters are stripped, and the
-  payload is truncated at a UTF-8 boundary at the instruction cap.
+- **Paste support.** The alternate screen enables crossterm bracketed paste
+  and handles `Event::Paste`, which the event match previously dropped. The
+  payload is inserted at the cursor without submitting. Multi-line paste is
+  flattened to one line, tabs become spaces, control characters are stripped,
+  and the payload is truncated at a UTF-8 boundary at the instruction limit.
 - **Responsive layout for phone-sized terminals** (Termius/mobile SSH):
   breakpoints at 72 and 92 columns, a compact one-line header, no sidebar
   below 92 columns, a shorter composer that never sacrifices the input line,
@@ -151,28 +162,29 @@ entry for the version being released, so the heading format matters:
 ### Changed
 
 - **`lantern chat` rebuilt as a full-screen ratatui interface.** A status header
-  (brand, model#effort, target, scope, mode, live role/steps/tools/timer), a
-  scrollable transcript, an operation sidebar (target/scope, activity trail,
+  (brand, model and effort, target, scope, mode, and live role, step, tool, and
+  timer status), a
+  scrollable transcript, an operation sidebar (target and scope, activity trail,
   last-run usage and report, budget, key map), and a rounded composer with a
-  placeholder. Adds a command palette overlay, a centred approval modal, a help
+  placeholder. Adds a command palette overlay, a centered approval modal, a help
   overlay (`?`/F1), PgUp/PgDn/Home/End transcript navigation with a follow mode,
   a running spinner, and graceful handling of a failed flow worker. Every
-  session command, steering behavior and safety gate is unchanged.
+  session command, steering behavior, and safety gate is unchanged.
 
 ## [0.1.10] - 2026-11-28
 
 ### Changed
 
-- The reverse-engineering tool's name appears only inside its skill, where its
-  installation and usage belong. README, changelog and the skill index describe
-  it generically.
+- The reverse-engineering tool is named only in its skill, where installation
+  and usage are documented. The README, changelog, and skill index describe it
+  generically.
 
 ## [0.1.9] - 2026-11-28
 
 ### Changed
 
 - Documentation and embedded skill text no longer name upstream repositories;
-  all required credits, licenses and change notices live only in
+  all required credits, licenses, and change notices live only in
   `THIRD_PARTY_NOTICES.md`.
 
 ## [0.1.8] - 2026-11-28
@@ -185,7 +197,7 @@ entry for the version being released, so the heading format matters:
   and served by `skill_list`/`skill_load` and `lantern skills list|show`.
   `skill_load` now accepts nested companion paths and the runtime gives skill
   results room in the working set instead of the 700-character tool clip.
-  Required credit, license and change notice are recorded in
+  Required credit, license, and change notice are recorded in
   `THIRD_PARTY_NOTICES.md`.
 - **Engagement state and scope**: `lantern engagement init|list|show`,
   `lantern scope import` for JSON and text scope documents (fail-closed on
@@ -221,14 +233,13 @@ entry for the version being released, so the heading format matters:
 
 ### Changed
 
-- **The 20% free-space floor is now off by default.** `LANTERN_DISK_FLOOR_PERCENT`
-  defaults to `0`; the guard still exists and can be re-enabled with any value
-  from `1` to `50`. The data-root cap, log cap and vacuum thresholds are
-  unchanged and remain the primary storage controls.
-- The generation provider table now covers the same providers the rest of the
-  fleet uses: DeepSeek, OpenAI, Anthropic, Gemini, OpenRouter, Groq, Mistral,
-  xAI, Qwen/DashScope, Moonshot/Kimi, Zhipu/GLM, NVIDIA NIM, Shengsuanyun,
-  vLLM and Ollama.
+- **The free-space floor is disabled by default.**
+  `LANTERN_DISK_FLOOR_PERCENT` defaults to `0`. The guard still exists and can
+  be enabled with any value from `1` to `50`. The data-root cap, log cap, and
+  vacuum thresholds are unchanged and remain the primary storage controls.
+- The provider table now includes DeepSeek, OpenAI, Anthropic, Gemini,
+  OpenRouter, Groq, Mistral, xAI, Qwen/DashScope, Moonshot/Kimi, Zhipu/GLM,
+  NVIDIA NIM, Shengsuanyun, vLLM, and Ollama.
 
 ### Added
 
@@ -239,15 +250,15 @@ entry for the version being released, so the heading format matters:
   for rollback. A release that fails verification is refused, never replaced
   by a source build. `--check`, `--dry-run`, `--force`, `--version` and
   `--notes` are available.
-- **`lantern verify`**: prove that the running binary is byte-identical to the
-  signed asset of its own release, without changing anything.
+- **`lantern verify`**: verifies that the running binary is byte-identical to
+  the signed asset from its release without changing anything.
 - **`lantern-release`** crate: `keygen`, `checksums`, `sign` and `verify`, with
   the verification logic shared by the signer and the updater so the two cannot
   drift.
 - **`scripts/release.sh`**: build each architecture, sign the checksum list,
   verify it exactly as `lantern update` will, check the binary's reported
   version, tag, publish through `gh`, prune old release builds, and clear the
-  Rust cache when the card is genuinely tight.
+  Rust cache when disk space is low.
 - **Built-in skills**, embedded in the binary and loaded on demand through
   `skill_list` / `skill_load` (progressive disclosure: the prompt carries an
   index, not the bodies):
@@ -258,12 +269,12 @@ entry for the version being released, so the heading format matters:
     client-side code, supply chain, cloud/deployment, RPC/messaging, resource
     exhaustion, data isolation, desktop/mobile/local IPC and validation.
   - `reverse-engineering`: how to use a local reverse-engineering engine for
-    shipped binaries,
-    firmware, archives, JavaScript/Electron apps, Android packages and managed
-    assemblies, and how to convert its Evidence into lantern findings.
+    shipped binaries, firmware, archives, JavaScript and Electron
+    applications, Android packages, and managed assemblies, and how to convert
+    its evidence into Lantern findings.
   - `socratic-tutor`: structured operator training with a skill map, spaced
     review and a final assessment.
-- **`offensive-testing`** skill: an authorised adversary-simulation workflow
+- **`offensive-testing`** skill: an authorized adversary-simulation workflow
   with a seven-question triage gate and per-class playbooks covering web
   application and client-side classes, API and modern stacks (GraphQL, gRPC,
   IDOR, shadow APIs, Next.js/Node/Spring/ASP.NET/Laravel/SharePoint), identity
@@ -274,18 +285,18 @@ entry for the version being released, so the heading format matters:
   matching playbook; `lantern triage` applies the seven-question gate to a
   candidate (also available to the agent as `triage_finding`); `lantern
   surface` ranks an attack-surface inventory and maps each entry to playbook
-  classes; `lantern diff` reports what a recon snapshot added or removed;
+  classes; `lantern diff` compares two recon snapshots;
   `lantern classify` maps one asset to its classes.
 - **`lantern skills`** (`list`, `show`) and **`lantern audit`**
   (`validate-findings`, `validate-ledger`) to inspect the built-in skills and
   validate the audit artifacts against the embedded report schema.
 - **Layered memory** (L0 → L1 → L2 → L3): every role and tool appends raw
-  observations; a consolidation pass distils them into durable atoms with
+  observations; a consolidation pass distills them into durable atoms with
   priority and provenance, groups them into scenes, and refreshes a persona
   profile. Extraction is incremental (a per-scope cursor), semantic duplicates
-  are suppressed, and retrieval fuses keyword and vector ranks (Reciprocal Rank
-  Fusion) with a small priority/recency lift. `lantern memory` exposes
-  `list`, `search`, `stats`, `consolidate`, `export` and `forget`.
+  are suppressed, and retrieval combines keyword and vector ranks (Reciprocal
+  Rank Fusion) with a small priority and recency adjustment. `lantern memory`
+  provides `list`, `search`, `stats`, `consolidate`, and `forget`.
 - **Reasoning effort**: `/effort` in `lantern chat` (also `/thinking` and
   `/variants`), `lantern model effort`, and `LANTERN_EFFORT`. One normalized
   level maps to each provider's documented control: DeepSeek `thinking` +
@@ -294,23 +305,22 @@ entry for the version being released, so the heading format matters:
   Moonshot/Zhipu `thinking`, and Anthropic adaptive `thinking` +
   `output_config.effort` (or a manual `budget_tokens` on 4.5-generation
   models).
-- **Live model discovery**, mirroring the fleet's provider picker: each
-  configured provider is asked for its own model list, results are cached for
-  six hours and keyed to the credential that fetched them, failures are cached
-  briefly, and the curated catalog is used — marked `catalog` — only when a
-  provider cannot be reached. `lantern model` / `lantern model list` show the
-  source; `lantern model use provider:model` switches and persists.
-- **CLI surfaces**: `lantern status` (one-screen readiness and usage rollup),
-  `lantern version` (build and platform detail), `lantern state export|import`
-  (flows, findings, events and memory as one JSON document) and `lantern
-  memory`.
-- Kaya-style chat chrome: the status line carries the model and effort, the
-  footer carries the same command/quit hints, and the `/` palette lists the
-  same categories of session controls.
+- **Live model discovery.** Each configured provider is asked for its own
+  model list. Results are cached for six hours under the credential that
+  fetched them, and failures are cached briefly. The curated catalog, marked
+  `catalog`, is used only when a provider cannot be reached. `lantern model`
+  and `lantern model list` show the source; `lantern model use
+  provider:model` switches and persists the choice.
+- **CLI additions**: `lantern status` (readiness and usage summary),
+  `lantern version` (build and platform details), `lantern state export|import`
+  (flows, findings, events, and memory as one JSON document),
+  and `lantern memory`.
+- Chat interface: the status line shows the model and effort, the footer shows
+  command and quit hints, and the `/` palette groups session controls.
 
 ### Fixed
 
 - Embedding-provider failures fall back to keyword retrieval without
-  poisoning later calls for the rest of the process.
+  affecting later calls for the rest of the process.
 - Schema migration from v3 adds the layered-memory columns without touching a
   fresh database or failing on an already-migrated one.

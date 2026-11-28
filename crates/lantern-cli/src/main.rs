@@ -1,4 +1,4 @@
-//! `lantern` - native security assessment from the CLI.
+//! `lantern`: security assessment from the command line.
 
 mod ask;
 mod chat;
@@ -24,16 +24,17 @@ use std::path::{Path, PathBuf};
 #[command(
     name = "lantern",
     version,
-    about = "Native security assessment agent for small Linux hosts",
+    about = "Security assessment agent for small Linux hosts",
     long_about = "Lantern runs a scoped, fully audited security assessment from the \
 command line. Tools run in-process or as allowlisted host binaries with a cleared \
-environment, restricted PATH, rlimits, timeouts, output caps and per-flow working \
-directories. There is no shell and no web UI. `lantern daemon` is the one optional \
-background process: it polls its own SQLite queue file and runs jobs through the same \
-path `lantern run` uses - it opens no listening socket of its own.\n\n\
-SAFETY: only assess systems you are authorised to test. Targets outside --scope are \
-refused. Active testing (sqlmap, hydra, nuclei, msfconsole, john) additionally \
-requires --offensive, and every invocation is written to SQLite and to a trace file."
+environment, restricted PATH, resource limits, timeouts, output caps, and per-flow \
+working directories. It does not use a shell or provide a web interface. \
+`lantern daemon` is the one optional background process; it polls its own SQLite \
+queue and runs jobs through the same path as `lantern run`, without opening a \
+listening socket.\n\n\
+SAFETY: assess only systems you are authorized to test. Targets outside --scope are \
+refused. Active testing (sqlmap, hydra, nuclei, msfconsole, and john) also requires \
+--offensive, and every invocation is recorded in SQLite and in a trace file."
 )]
 struct Cli {
     /// More log output: -v debug, -vv trace
@@ -46,9 +47,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Verify the device, the storage budget and every integration
+    /// Check the device, storage budget, and integrations
     Doctor,
-    /// Provision every host tool this build expects (no manual installs)
+    /// Install and configure host tools
     Setup,
     /// Run an assessment flow against an in-scope target
     Run {
@@ -65,7 +66,7 @@ enum Cmd {
         /// Audit-logged and scope-gated.
         #[arg(long)]
         offensive: bool,
-        /// Scripted run: no model calls, nothing is spent
+        /// Scripted run: no model calls and no API usage
         #[arg(long)]
         dry_run: bool,
         /// Cap model steps per role (can only lower a role's own cap)
@@ -97,7 +98,7 @@ enum Cmd {
         /// any single flow, never grant it
         #[arg(long)]
         offensive: bool,
-        /// Scripted runs: no model calls, nothing is spent
+        /// Scripted runs: no model calls and no API usage
         #[arg(long)]
         dry_run: bool,
         /// Cap model steps per role (can only lower a role's own cap)
@@ -123,11 +124,10 @@ enum Cmd {
         #[arg(long)]
         out: Option<PathBuf>,
     },
-    /// Permanently remove a flow: every database row, artifact, working
-    /// directory and report it owns
+    /// Permanently remove a flow and all associated data
     Delete {
         flow_id: String,
-        /// Required: this is immediate and has no retention window behind it
+        /// Required: deletion is immediate and has no retention period
         #[arg(long)]
         yes: bool,
     },
@@ -168,9 +168,9 @@ enum Cmd {
     },
     /// Print build, provider and storage detail
     Version,
-    /// One-screen readiness, budget and activity rollup
+    /// Readiness, budget, and activity summary
     Status,
-    /// Prove the running binary matches its signed release asset
+    /// Verify that the running binary matches its signed release
     Verify,
     /// Run a focused hunt for one vulnerability class (or `auto`)
     Hunt {
@@ -197,14 +197,14 @@ enum Cmd {
         #[arg(long)]
         file: PathBuf,
     },
-    /// Show what a recon snapshot added or removed
+    /// Compare two recon snapshots
     Diff {
         #[arg(long)]
         old: PathBuf,
         #[arg(long)]
         new: PathBuf,
     },
-    /// Map one asset/URL to the playbook classes worth testing
+    /// Map an asset or URL to applicable test classes
     Classify { asset: String },
     /// Persistent engagement state (init, list, show)
     Engagement {
@@ -229,7 +229,7 @@ enum Cmd {
     },
     /// Write an engagement report draft from recorded findings
     Draft { name: String },
-    /// Adversarially verify a findings document against the gate and scope
+    /// Verify findings against the seven-question gate and scope
     VerifyFindings {
         #[arg(long)]
         file: PathBuf,
@@ -253,7 +253,7 @@ enum Cmd {
         #[command(subcommand)]
         action: IntelCmd,
     },
-    /// Full autopilot hunt (auto-classified) for one target
+    /// Run an auto-classified hunt for one target
     Autopilot {
         #[arg(long)]
         target: String,
@@ -300,7 +300,7 @@ enum Cmd {
 
 #[derive(Subcommand)]
 enum ModelCmd {
-    /// Discover the models each configured provider actually serves
+    /// Discover the models served by each configured provider
     List {
         /// Only this provider id
         provider: Option<String>,
@@ -308,7 +308,7 @@ enum ModelCmd {
         #[arg(long)]
         refresh: bool,
     },
-    /// Switch to provider:model (or a model on the current provider)
+    /// Switch to provider:model, or to a model on the current provider
     Use { target: String },
     /// Show or set the reasoning effort
     Effort {
@@ -319,12 +319,12 @@ enum ModelCmd {
 
 #[derive(Subcommand)]
 enum MemoryCmd {
-    /// Most recently updated memories
+    /// List recently updated memories
     List {
         #[arg(long, default_value_t = 20)]
         limit: i64,
     },
-    /// Keyword + vector search
+    /// Search by keyword and vector similarity
     Search {
         query: String,
         /// Memory namespace (default: `global`)
@@ -333,9 +333,9 @@ enum MemoryCmd {
         #[arg(long, default_value_t = 10)]
         limit: i64,
     },
-    /// Counts by layer and kind
+    /// Show counts by memory layer and kind
     Stats,
-    /// Distil new L0 observations into L1/L2/L3 (needs a model key)
+    /// Consolidate new L0 observations into L1/L2/L3 (requires a model key)
     Consolidate {
         /// Scope/namespace to consolidate
         scope: String,
@@ -414,7 +414,7 @@ enum SessionCmd {
         #[arg(long, default_value_t = 20)]
         limit: i64,
     },
-    /// Create a session and print its id
+    /// Create a session and print its ID
     New {
         #[arg(long)]
         title: Option<String>,
@@ -494,55 +494,55 @@ async fn main() {
 }
 
 const HELP: &str = concat!(
-    "Lantern - native security assessment agent\n\n",
+    "Lantern: security assessment agent for Linux\n\n",
     "Usage: lantern [command] [args]\n",
     "       lantern \"assess example.com\"   # prompt-first, target inferred\n\n",
     "Assess\n",
     "  run         Run an assessment flow against an in-scope target\n",
-    "  \"…\"         Prompt-first: lantern infers the target and acts\n",
+    "  \"…\"         Prompt-first assessment; target inferred\n",
     "  chat        Conversational terminal (the default with no command)\n",
     "  tools       List every tool this build can use\n",
-    "  skills      Built-in methodologies (list, show)\n",
+    "  skills      Built-in skill library (list or show)\n",
     "  hunt        Focused hunt for one vulnerability class\n",
     "  triage      Apply the seven-question gate to a candidate\n",
     "  surface     Rank an attack-surface inventory\n",
-    "  diff        What a recon snapshot added or removed\n",
-    "  classify    Map an asset to the playbooks worth testing\n",
+    "  diff        Compare two recon snapshots\n",
+    "  classify    Map an asset to applicable test classes\n",
     "  engagement  Persistent state: init, list, show\n",
     "  scope       Import and normalize a scope document\n",
     "  recon       Build a ranked attack-surface inventory\n",
     "  draft       Write a report draft from an engagement\n",
-    "  verify-findings  Adversarial finding verification\n",
+    "  verify-findings  Verify findings against the seven-question gate\n",
     "  metrics     Coverage and finding metrics\n",
     "  token-scan  Credential-shaped string scan\n",
-    "  chain       Order findings into a chain\n",
+    "  chain       Order findings by severity and dependency\n",
     "  intel       Program scope and duplicate-pattern search\n",
     "  eval        Offline evaluation fixtures\n",
-    "  autopilot   Auto-classified full hunt\n",
+    "  autopilot   Run an auto-classified hunt\n",
     "\nConfigure\n",
-    "  setup       Provision every host tool this build expects\n",
-    "  model       View/switch the model and set reasoning effort\n",
-    "  doctor      Verify the device, budget and every integration\n",
+    "  setup       Install and configure host tools\n",
+    "  model       View or switch models and set reasoning effort\n",
+    "  doctor      Check the device, budget, and integrations\n",
     "\nObserve\n",
-    "  status      One-screen readiness, budget and activity rollup\n",
-    "  verify      Prove the running binary matches its signed release\n",
+    "  status      Readiness, budget, and activity summary\n",
+    "  verify      Verify that the binary matches its signed release\n",
     "  flows       List recorded flows\n",
     "  reports     List published reports (~/lantern-reports)\n",
     "  report      Render a stored report\n",
-    "  memory      Inspect, search or consolidate layered memory\n",
+    "  memory      Inspect, search, or consolidate layered memory\n",
     "  audit       Validate audit artifacts (findings, coverage ledger)\n",
     "\nData\n",
-    "  state       Export or import flows, findings and memory\n",
+    "  state       Export or import flows, findings, and memory\n",
     "  session     List, create, rename or delete chat sessions\n",
-    "  gc          Compress, prune and vacuum\n",
+    "  gc          Apply retention: compress, prune, and vacuum\n",
     "  delete      Permanently remove a flow\n",
     "\nRun unattended\n",
     "  queue       Schedule, list or remove daemon jobs\n",
     "  daemon      Poll the queue and run jobs\n",
     "\nDeploy\n",
-    "  update      Deploy a verified release (--check, --notes, --dry-run)\n",
+    "  update      Install a verified release (--check, --notes, --dry-run)\n",
     "\nOther\n",
-    "  version     Show build, provider and storage detail\n",
+    "  version     Show build, provider, and storage details\n",
     "  help        Show this help (also: lantern <command> --help)\n",
 );
 

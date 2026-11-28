@@ -1420,7 +1420,7 @@ dependencies = [
 
 [[package]]
 name = "lantern-agent"
-version = "0.1.17"
+version = "0.1.18"
 dependencies = [
  "anyhow",
  "lantern-core",
@@ -1439,7 +1439,7 @@ dependencies = [
 
 [[package]]
 name = "lantern-cli"
-version = "0.1.17"
+version = "0.1.18"
 dependencies = [
  "anyhow",
  "clap",
@@ -1466,7 +1466,7 @@ dependencies = [
 
 [[package]]
 name = "lantern-core"
-version = "0.1.17"
+version = "0.1.18"
 dependencies = [
  "anyhow",
  "flate2",
@@ -1485,7 +1485,7 @@ dependencies = [
 
 [[package]]
 name = "lantern-llm"
-version = "0.1.17"
+version = "0.1.18"
 dependencies = [
  "anyhow",
  "lantern-core",
@@ -1500,7 +1500,7 @@ dependencies = [
 
 [[package]]
 name = "lantern-release"
-version = "0.1.17"
+version = "0.1.18"
 dependencies = [
  "anyhow",
  "ed25519-dalek",
@@ -1511,7 +1511,7 @@ dependencies = [
 
 [[package]]
 name = "lantern-skills"
-version = "0.1.17"
+version = "0.1.18"
 dependencies = [
  "serde",
  "serde_json",
@@ -1519,7 +1519,7 @@ dependencies = [
 
 [[package]]
 name = "lantern-tools"
-version = "0.1.17"
+version = "0.1.18"
 dependencies = [
  "anyhow",
  "flate2",
