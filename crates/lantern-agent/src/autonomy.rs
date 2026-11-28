@@ -441,7 +441,7 @@ async fn run_goals(shared: &Shared<'_>) -> anyhow::Result<()> {
     if shared.agent.dry_run {
         shared.agent.db.add_goal(
             shared.flow_id,
-            &format!("Map the reachable surface of {directive}"),
+            &format!("Map the reachable surface of {}", shared.target),
             9,
         )?;
         shared.agent.db.add_goal(

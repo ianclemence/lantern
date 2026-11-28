@@ -4,6 +4,13 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.2.1] - 2026-11-29
+
+### Fixed
+
+- Dry-run goal text uses the target rather than repeating the operator
+  instruction inside the goal.
+
 ## [0.2.0] - 2026-11-29
 
 ### Added
