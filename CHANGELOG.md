@@ -4,6 +4,22 @@ All notable changes to lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.1.12] - 2026-11-28
+
+### Fixed
+
+- **Command palette scrolling.** The palette now uses ratatui's stateful
+  `ListState`, so the list shifts to keep the selected command visible instead
+  of letting the highlight move off-screen. Its height follows the available
+  space, the title shows the visible window (`10–18 of 18`), and PgUp/PgDn,
+  the mouse wheel and Up/Down all move through long lists.
+- **Disappearing cursor.** The input cursor is now positioned at the end of the
+  frame, after every overlay, so a palette, transcript repaint or sidebar draw
+  cannot hide it. It is intentionally suppressed only while the help or
+  approval modal owns the screen.
+- **Transcript scrolling.** Added a right-edge scrollbar (`ScrollbarState`),
+  mouse-wheel scrolling, and kept PgUp/PgDn/Home/End with a follow indicator.
+
 ## [0.1.11] - 2026-11-28
 
 ### Changed

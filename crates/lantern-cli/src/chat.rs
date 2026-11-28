@@ -20,11 +20,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{self, Event, KeyCode, KeyModifiers};
+use crossterm::event::{self, Event, KeyCode, KeyModifiers, MouseEventKind};
+use crossterm::execute;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, List, ListItem, Paragraph, Wrap};
+use ratatui::widgets::{
+    Block, BorderType, Borders, Clear, List, ListItem, ListState, Paragraph, Scrollbar,
+    ScrollbarOrientation, ScrollbarState, Wrap,
+};
 use ratatui::{DefaultTerminal, Frame};
 use tokio::sync::mpsc::UnboundedReceiver;
 use unicode_width::UnicodeWidthStr;
@@ -588,6 +592,7 @@ fn delegate_finished_line(steps: usize, error: bool) -> String {
 struct Guard;
 impl Drop for Guard {
     fn drop(&mut self) {
+        let _ = execute!(std::io::stdout(), event::DisableMouseCapture);
         ratatui::restore();
     }
 }
@@ -688,7 +693,7 @@ fn draw(ui: &mut Ui, frame: &mut Frame) {
         draw_sidebar(ui, frame, main[1]);
     }
 
-    draw_composer(ui, frame, rows[2]);
+    let cursor = draw_composer(ui, frame, rows[2]);
 
     if ui.show_help {
         draw_help(frame, area);
@@ -696,6 +701,14 @@ fn draw(ui: &mut Ui, frame: &mut Frame) {
         draw_approval(ui, frame, area);
     } else if ui.palette_open() {
         draw_palette(ui, frame, area, rows[2]);
+    }
+
+    // Paint the cursor last, after every overlay, so it cannot be hidden by a
+    // widget drawn on top of the composer.
+    if !ui.show_help && ui.approval.is_none() {
+        if let Some((x, y)) = cursor {
+            frame.set_cursor_position((x, y));
+        }
     }
 }
 
@@ -861,10 +874,34 @@ fn draw_transcript(ui: &mut Ui, frame: &mut Frame, area: Rect) {
     } else {
         ui.scroll = ui.scroll.min(max_scroll);
     }
+    let show_bar = total > view && area.width > 2;
+    let text_area = Rect {
+        x: area.x,
+        y: area.y,
+        width: area.width.saturating_sub(u16::from(show_bar)),
+        height: area.height,
+    };
     let paragraph = Paragraph::new(lines)
         .style(Style::default().bg(PANEL_BG))
         .scroll((ui.scroll.min(u16::MAX as usize) as u16, 0));
-    frame.render_widget(paragraph, area);
+    frame.render_widget(paragraph, text_area);
+
+    if show_bar {
+        let mut state = ScrollbarState::new(total)
+            .position(ui.scroll)
+            .viewport_content_length(view);
+        let bar_area = Rect {
+            x: area.x + area.width - 1,
+            y: area.y,
+            width: 1,
+            height: area.height,
+        };
+        frame.render_stateful_widget(
+            Scrollbar::new(ScrollbarOrientation::VerticalRight).style(Style::default().fg(DIM)),
+            bar_area,
+            &mut state,
+        );
+    }
 
     if !ui.follow && max_scroll > 0 {
         let indicator = format!(
@@ -1002,7 +1039,7 @@ fn draw_sidebar(ui: &Ui, frame: &mut Frame, area: Rect) {
     frame.render_widget(paragraph, padded);
 }
 
-fn draw_composer(ui: &mut Ui, frame: &mut Frame, area: Rect) {
+fn draw_composer(ui: &mut Ui, frame: &mut Frame, area: Rect) -> Option<(u16, u16)> {
     let parts = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Length(3), Constraint::Length(1)])
@@ -1011,7 +1048,7 @@ fn draw_composer(ui: &mut Ui, frame: &mut Frame, area: Rect) {
     let inner = block.inner(parts[0]);
     frame.render_widget(block, parts[0]);
     if inner.height == 0 {
-        return;
+        return None;
     }
     let input_area = Rect {
         x: inner.x + 1,
@@ -1081,10 +1118,10 @@ fn draw_composer(ui: &mut Ui, frame: &mut Frame, area: Rect) {
         },
     );
 
-    frame.set_cursor_position((
+    Some((
         input_area.x + cursor_x.min(input_area.width.saturating_sub(1)),
         input_area.y,
-    ));
+    ))
 }
 
 fn centered(area: Rect, width: u16, height: u16) -> Rect {
@@ -1098,20 +1135,54 @@ fn centered(area: Rect, width: u16, height: u16) -> Rect {
     }
 }
 
+/// Which slice of a list is visible for a selection, given the viewport.
+/// Mirrors what `ListState` does when it shifts to keep the selection visible.
+fn palette_window(sel: usize, len: usize, visible: usize) -> (usize, usize) {
+    let visible = visible.max(1);
+    if len <= visible {
+        return (0, len);
+    }
+    let sel = sel.min(len.saturating_sub(1));
+    let offset = if sel < visible {
+        0
+    } else {
+        (sel + 1 - visible).min(len - visible)
+    };
+    (offset, (offset + visible).min(len))
+}
+
 fn draw_palette(ui: &Ui, frame: &mut Frame, area: Rect, composer: Rect) {
     let items = palette_matches(palette_query(ui));
-    let h = (items.len().min(12) as u16) + 2;
+    let n = items.len();
+    let sel = ui.palette_sel.min(n.saturating_sub(1));
+
+    // Use the space above the composer, not a fixed twelve rows: the palette
+    // should show as much of the list as the terminal can afford, and scroll
+    // when it cannot.
+    let max_h = area.height.saturating_sub(9).max(4);
+    let h = ((n as u16).saturating_add(2)).clamp(4, max_h);
     let rect = Rect {
         x: composer.x + 1,
-        y: composer.y.saturating_sub(h + 1).max(area.y),
-        width: composer.width.saturating_sub(2).min(84),
+        y: composer.y.saturating_sub(h + 1).max(area.y + 2),
+        width: composer.width.saturating_sub(2).min(88),
         height: h,
     };
+    let inner_h = rect.height.saturating_sub(2) as usize;
+    let (offset, end) = palette_window(sel, n, inner_h);
+    let title = if n == 0 {
+        "commands · no matches".to_string()
+    } else {
+        format!("commands · {}-{} of {n}", offset + 1, end)
+    };
+
     frame.render_widget(Clear, rect);
-    let block = panel("commands");
+    let block = panel(&title).title_bottom(Span::styled(
+        " ↑↓ choose · PgUp/PgDn jump · Tab complete · Enter run ",
+        Style::default().fg(DIM),
+    ));
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
-    if items.is_empty() {
+    if n == 0 {
         frame.render_widget(
             Paragraph::new(Span::styled(
                 " no matching command",
@@ -1121,27 +1192,32 @@ fn draw_palette(ui: &Ui, frame: &mut Frame, area: Rect, composer: Rect) {
         );
         return;
     }
-    let sel = ui.palette_sel.min(items.len().saturating_sub(1));
+
     let rows: Vec<ListItem> = items
         .iter()
-        .enumerate()
-        .map(|(row, i)| {
+        .map(|i| {
             let c = &COMMANDS[*i];
-            let style = if row == sel {
-                Style::default()
-                    .bg(ACCENT)
-                    .fg(Color::Black)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(Color::Rgb(210, 218, 228))
-            };
             ListItem::new(Line::from(vec![
-                Span::styled(format!(" /{:<12}", c.name), style),
-                Span::styled(format!(" {}", c.desc), style),
+                Span::styled(format!(" /{:<12}", c.name), Style::default().fg(ACCENT)),
+                Span::styled(
+                    format!(" {}", c.desc),
+                    Style::default().fg(Color::Rgb(210, 218, 228)),
+                ),
             ]))
         })
         .collect();
-    frame.render_widget(List::new(rows), inner);
+    let list = List::new(rows)
+        .style(Style::default().bg(PANEL_BG))
+        .highlight_style(
+            Style::default()
+                .bg(ACCENT)
+                .fg(Color::Black)
+                .add_modifier(Modifier::BOLD),
+        );
+    let mut state = ListState::default()
+        .with_selected(Some(sel))
+        .with_offset(offset);
+    frame.render_stateful_widget(list, inner, &mut state);
 }
 
 fn draw_approval(ui: &Ui, frame: &mut Frame, area: Rect) {
@@ -1664,6 +1740,10 @@ pub async fn run(config: Config, args: Args) -> anyhow::Result<()> {
 
 fn ui_loop(config: Config, session: Session, model: String, startup: String) -> anyhow::Result<()> {
     let mut terminal: DefaultTerminal = ratatui::init();
+    if let Err(e) = execute!(std::io::stdout(), event::EnableMouseCapture) {
+        ratatui::restore();
+        return Err(e.into());
+    }
     let guard = Guard;
 
     let mut ui = Ui::new(&config, session, model, startup);
@@ -1737,8 +1817,13 @@ fn ui_loop(config: Config, session: Session, model: String, startup: String) -> 
         if !event::poll(Duration::from_millis(80))? {
             continue;
         }
-        let Event::Key(key) = event::read()? else {
-            continue;
+        let key = match event::read()? {
+            Event::Key(key) => key,
+            Event::Mouse(m) => {
+                handle_mouse(&mut ui, m.kind);
+                continue;
+            }
+            _ => continue,
         };
 
         // Approval card owns the keyboard while it is up.
@@ -1888,11 +1973,25 @@ fn ui_loop(config: Config, session: Session, model: String, startup: String) -> 
                 }
             }
             (KeyCode::PageUp, _) => {
-                ui.follow = false;
-                ui.scroll = ui.scroll.saturating_sub(6);
+                if ui.palette_open() {
+                    let n = palette_matches(palette_query(&ui)).len();
+                    if n > 0 {
+                        ui.palette_sel = ui.palette_sel.saturating_sub(8);
+                    }
+                } else {
+                    ui.follow = false;
+                    ui.scroll = ui.scroll.saturating_sub(6);
+                }
             }
             (KeyCode::PageDown, _) => {
-                ui.scroll = ui.scroll.saturating_add(6);
+                if ui.palette_open() {
+                    let n = palette_matches(palette_query(&ui)).len();
+                    if n > 0 {
+                        ui.palette_sel = (ui.palette_sel + 8).min(n - 1);
+                    }
+                } else {
+                    ui.scroll = ui.scroll.saturating_add(6);
+                }
             }
             (KeyCode::End, _) => {
                 if ui.composer.text.is_empty() {
@@ -1927,6 +2026,36 @@ fn ui_loop(config: Config, session: Session, model: String, startup: String) -> 
     drop(guard);
     println!("lantern chat ended · {} flow(s)", ui.flows);
     Ok(())
+}
+
+/// Mouse wheel: move the palette selection when it is open, otherwise scroll
+/// the transcript by a few lines. Mouse capture is enabled only for the
+/// lifetime of the UI (see `Guard`).
+fn handle_mouse(ui: &mut Ui, kind: MouseEventKind) {
+    match kind {
+        MouseEventKind::ScrollUp => {
+            if ui.palette_open() {
+                let n = palette_matches(palette_query(ui)).len();
+                if n > 0 {
+                    ui.palette_sel = (ui.palette_sel + n - 1) % n;
+                }
+            } else {
+                ui.follow = false;
+                ui.scroll = ui.scroll.saturating_sub(3);
+            }
+        }
+        MouseEventKind::ScrollDown => {
+            if ui.palette_open() {
+                let n = palette_matches(palette_query(ui)).len();
+                if n > 0 {
+                    ui.palette_sel = (ui.palette_sel + 1) % n;
+                }
+            } else {
+                ui.scroll = ui.scroll.saturating_add(3);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn submit_instruction(ui: &mut Ui, config: &Config, line: String, handle: tokio::runtime::Handle) {
@@ -2129,6 +2258,84 @@ mod tests {
                 println!("{row}");
             }
         }
+    }
+
+    #[test]
+    fn palette_window_keeps_the_selection_visible() {
+        assert_eq!(palette_window(0, 18, 10), (0, 10));
+        assert_eq!(palette_window(9, 18, 10), (0, 10));
+        assert_eq!(palette_window(10, 18, 10), (1, 11));
+        assert_eq!(palette_window(17, 18, 10), (8, 18));
+        assert_eq!(palette_window(5, 3, 10), (0, 3));
+    }
+
+    #[test]
+    fn the_palette_scrolls_the_last_command_into_view() {
+        let mut ui = test_ui();
+        ui.composer.insert("/");
+        ui.palette_sel = COMMANDS.len() - 1;
+        let backend = TestBackend::new(90, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| draw(&mut ui, f)).unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(
+            text.contains("/quit"),
+            "the selected last command must be visible: {text:?}"
+        );
+        assert!(text.contains("of 18"), "palette shows its window: {text:?}");
+        if std::env::var_os("LANTERN_UI_DUMP").is_some() {
+            for y in 0..20u16 {
+                let row: String = (0..90u16)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect();
+                println!("{row}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_composer_returns_a_cursor_position() {
+        let mut ui = test_ui();
+        ui.composer.insert("hello");
+        let backend = TestBackend::new(100, 30);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let mut pos = None;
+        terminal
+            .draw(|f| {
+                pos = draw_composer(
+                    &mut ui,
+                    f,
+                    Rect {
+                        x: 0,
+                        y: 25,
+                        width: 100,
+                        height: 4,
+                    },
+                );
+            })
+            .unwrap();
+        let (x, y) = pos.expect("composer must report a cursor");
+        assert!(x < 100 && y == 26, "cursor at ({x},{y})");
+    }
+
+    #[test]
+    fn mouse_scroll_moves_the_palette_selection() {
+        let mut ui = test_ui();
+        ui.composer.insert("/");
+        ui.palette_sel = 0;
+        handle_mouse(&mut ui, MouseEventKind::ScrollDown);
+        assert_eq!(ui.palette_sel, 1);
+        handle_mouse(&mut ui, MouseEventKind::ScrollUp);
+        assert_eq!(ui.palette_sel, 0);
+        // Wrapping backwards from zero lands on the last command.
+        handle_mouse(&mut ui, MouseEventKind::ScrollUp);
+        assert_eq!(ui.palette_sel, COMMANDS.len() - 1);
     }
 
     #[test]
