@@ -389,6 +389,27 @@ fn palette_matches(query: &str) -> Vec<usize> {
     out
 }
 
+/// What Enter on the palette should do. A partially typed command is
+/// *completed*, never executed: the first Enter puts `/name ` in the composer,
+/// and only an exact command name (or one with arguments) runs.
+fn palette_enter(text: &str, sel: usize) -> (String, bool) {
+    let query = text.trim_start_matches('/');
+    let q = first_word(query).to_ascii_lowercase();
+    let items = palette_matches(&q);
+    if items.is_empty() {
+        return (text.to_string(), false);
+    }
+    let picked = palette_pick(&items, text, sel);
+    let cmd = &COMMANDS[picked];
+    let exact = cmd.name.eq_ignore_ascii_case(&q);
+    let has_args = text.split_whitespace().count() > 1;
+    if exact && (!cmd.needs_args || has_args) {
+        (text.to_string(), true)
+    } else {
+        (format!("/{} ", cmd.name), false)
+    }
+}
+
 fn palette_pick(items: &[usize], typed: &str, sel: usize) -> usize {
     if let Some(first) = typed.split_whitespace().next() {
         let want = first.trim_start_matches('/').to_ascii_lowercase();
@@ -734,7 +755,7 @@ fn paste_into(ui: &mut Ui, text: &str) {
 
 fn welcome_text() -> String {
     format!(
-        "lantern chat v{}\nInstruct me in words. `/` commands · `?` keys · `/sessions` switches conversations.",
+        "lantern chat v{}\nJust say what you want (e.g. \"assess example.com\") - I infer the target and scope. `/` commands · `?` keys · `/sessions` switches conversations.",
         env!("CARGO_PKG_VERSION")
     )
 }
@@ -920,6 +941,11 @@ fn clip(text: &str, max: usize) -> String {
 
 fn draw(ui: &mut Ui, frame: &mut Frame) {
     let area = frame.area();
+    // Ratatui only writes the cells a widget covers. Without an explicit
+    // clear, a shorter redraw (a new session, a scroll, a finished flow)
+    // leaves fragments of the previous frame behind - the "waiting fo an
+    // instruction" ghost text in the sidebar. Clear the whole surface first.
+    frame.render_widget(Clear, area);
     frame.render_widget(Block::default().style(Style::default().bg(PANEL_BG)), area);
 
     // Responsive breakpoints. Termius/mobile sessions are frequently 40–70
@@ -1867,6 +1893,34 @@ fn degraded_note(config: &Config, dry_run: bool) -> Option<String> {
     None
 }
 
+/// Fill in a missing target/scope from the instruction itself, the way a
+/// prompt-first agent should: "assess example.com" needs no setup commands.
+/// The inferred scope is shown and remains the enforced authority.
+fn infer_route(ui: &mut Ui, instruction: &str) -> bool {
+    if ui.session.target.is_none() {
+        if let Some(t) = intent::infer_target(instruction) {
+            ui.session.target = Some(t.target.clone());
+            if ui.session.scope.is_none() {
+                ui.session.scope = Some(t.scope.clone());
+            }
+            ui.notice(format!(
+                "target inferred: {}  ·  scope {} (from your instruction; /target and /scope override)",
+                t.target, t.scope
+            ));
+        }
+    }
+    if ui.session.scope.is_none() {
+        if let Some(target) = ui.session.target.clone() {
+            if let Some(t) = intent::infer_target(&target) {
+                ui.session.scope = Some(t.scope);
+            } else {
+                ui.session.scope = Some(target);
+            }
+        }
+    }
+    ui.session.target.is_some() && ui.session.scope.is_some()
+}
+
 fn start_flow(
     ui: &mut Ui,
     config: &Config,
@@ -1874,14 +1928,12 @@ fn start_flow(
     offensive: bool,
     handle: tokio::runtime::Handle,
 ) {
-    let Some(target) = ui.session.target.clone() else {
-        ui.notice("set a target first (/target example.com)");
+    if !infer_route(ui, instruction) {
+        ui.notice("I couldn't find a target in that instruction. Name one (e.g. 'assess example.com') or use /target.");
         return;
-    };
-    let Some(scope_spec) = ui.session.scope.clone() else {
-        ui.notice("set a scope first (/scope example.com)");
-        return;
-    };
+    }
+    let target = ui.session.target.clone().expect("infer_route filled it");
+    let scope_spec = ui.session.scope.clone().expect("infer_route filled it");
     if let Some(note) = degraded_note(config, ui.session.dry_run) {
         ui.notice(note);
         return;
@@ -2461,19 +2513,18 @@ fn handle_key(
                     ui.notice("no matching command (try /help)");
                     return Ok(false);
                 }
-                let picked = palette_pick(&items, &query, ui.palette_sel);
-                let cmd = &COMMANDS[picked];
-                let typed_args =
-                    query.split_whitespace().nth(1).is_some() || ui.composer.text.contains(' ');
-                if cmd.needs_args && !typed_args {
-                    ui.composer.text = format!("/{} ", cmd.name);
+                let (next, run) = palette_enter(&ui.composer.text, ui.palette_sel);
+                if !run {
+                    ui.composer.text = next;
                     ui.composer.cursor = ui.composer.text.len();
                     ui.palette_sel = 0;
                     return Ok(false);
                 }
                 let line = ui.composer.submit().unwrap_or_default();
                 ui.palette_sel = 0;
-                if run_command(ui, config, &line, handle)? {
+                let quit = run_command(ui, config, &line, handle)?;
+                save_session(ui);
+                if quit {
                     return Ok(true);
                 }
                 return Ok(false);
@@ -2781,6 +2832,10 @@ fn submit_instruction(ui: &mut Ui, config: &Config, line: String, handle: tokio:
         ));
         return;
     }
+    // Prompt-first: if the operator has not named a target, take it from the
+    // instruction before the intent card is built, so the warning and the
+    // header already show the real destination.
+    infer_route(ui, &line);
     let parsed = intent::parse_intent(&line);
     let (effective, gate_warning) = intent::resolve_offensive(ui.session.offensive, &parsed);
 
@@ -2863,6 +2918,39 @@ mod tests {
         assert_eq!(c.text, "check TLS");
         c.recall(false);
         assert_eq!(c.text, "draft", "newer recall restores the stashed line");
+    }
+
+    #[test]
+    fn enter_completes_partial_commands_instead_of_running_them() {
+        let (text, run) = palette_enter("/sta", 0);
+        assert_eq!(text, "/status ");
+        assert!(!run, "a partial command must only be completed");
+
+        let (text, run) = palette_enter("/tar", 0);
+        assert_eq!(text, "/target ");
+        assert!(!run);
+
+        let (text, run) = palette_enter("/status", 0);
+        assert_eq!(text, "/status");
+        assert!(run, "an exact no-argument command runs");
+
+        let (text, run) = palette_enter("/target example.com", 0);
+        assert_eq!(text, "/target example.com");
+        assert!(run, "a command with its argument runs");
+
+        let (text, run) = palette_enter("/", 0);
+        assert_eq!(text, "/help ");
+        assert!(!run, "an empty query completes the highlighted command");
+    }
+
+    #[test]
+    fn a_prompt_can_fill_in_a_missing_target_and_scope() {
+        let mut ui = test_ui();
+        ui.session.target = None;
+        ui.session.scope = None;
+        assert!(infer_route(&mut ui, "check TLS on https://nida.go.tz/"));
+        assert_eq!(ui.session.target.as_deref(), Some("https://nida.go.tz/"));
+        assert_eq!(ui.session.scope.as_deref(), Some("nida.go.tz"));
     }
 
     #[test]

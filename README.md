@@ -22,7 +22,7 @@ learns in SQLite, and writes a deterministic markdown report.
 > **Active testing is opt-in twice.** `sqlmap`, `hydra`, `nuclei`, `amass`,
 > `msfconsole`, `john` and the AD/`kube-hunter` tools refuse to run unless the
 > flow was started with `--offensive` *and* the target is in scope. A
-> natural-language instruction (`lantern ask`/`chat`) can narrow that gate,
+> natural-language instruction (`lantern "..."`/`chat`) can narrow that gate,
 > never grant it.
 >
 > **Everything is audited.** Binary, full argv, cwd, exit code, duration,
@@ -60,10 +60,10 @@ make && make test                 # release build; 360+ tests, no API spend
 ./target/release/lantern setup    # provider, model, key, then every host tool
 lantern doctor                    # confirm what's configured
 
+lantern "Check TLS and headers on example.com"   # prompt-first; target inferred
 lantern run --dry-run --target example.com --scope example.com   # free, scripted
 lantern run --target example.com --scope "example.com, 104.20.23.154/32"
-lantern ask --target example.com --scope example.com \
-  --prompt "Check TLS and headers, defensive only"                # words, not flags
+lantern "Check TLS and headers on example.com, defensive only"    # prompt-first
 lantern chat                      # the same flow, conversational
 ```
 
@@ -131,8 +131,8 @@ lantern run --target T --scope S --offensive     # ...gated tools may now run
 lantern run --target T --scope S --dry-run       # same pipeline, zero model calls
 lantern run --target T --scope S --roles researcher,pentester   # pick the roles
 lantern run --target T --scope S --interactive   # a role may stop and ask you
-lantern ask --target T --scope S --prompt "..."  # instruct in words, not flags
-lantern ask --target T --scope S --file framework.md --dry-run  # a whole framework, free to preview
+lantern "assess T and check TLS/headers"          # prompt-first; target inferred
+lantern "review the framework in framework.md"     # long instructions work too
 lantern chat                                     # full-screen ratatui UI; sessions persist
 lantern chat -c                                  # resume the most recent session
 lantern chat --session ses_...                   # resume a specific session
@@ -201,7 +201,7 @@ that existing installs accept can be published.
 ## Architecture
 
 ```
-lantern-cli     CLI: setup / doctor / run / ask / chat / session / flows / report / tools / gc / queue / daemon
+lantern-cli     CLI: setup / doctor / run / chat / session / flows / report / tools / gc / queue / daemon
 lantern-agent   roles, prompts, the tool-calling loop, intent parsing, reports
 lantern-tools   native tools, sandboxed host exec, bounded network fetches, the tool registry
 lantern-llm     chat clients (OpenAI-compatible, Anthropic), embeddings, context window
@@ -266,13 +266,12 @@ runs - and a role's own request to the model only ever carries the schemas
 for the tools in its own column above, not the full registry, so `YOUR
 TOOLS:` in the system prompt is an enforced fact, not just a hint.
 
-`lantern ask`/`chat` layer natural language on top without touching that
+`lantern "..."`/`chat` layer natural language on top without touching that
 structure: a detailed prompt can earn a role extra steps within its own
 budget (capped), and shape *how* a role is told to think (an
 `EngagementProfile` - web app, API, internal/AD, cloud, network -
 contributes a short addendum naming the right taxonomy and what this
-toolset honestly cannot check yet), but it never adds a role, removes one,
-or grants a tool a role doesn't already have.
+toolset honestly cannot check yet), but it never grants a tool a role doesn't already have.
 
 ## Tools
 

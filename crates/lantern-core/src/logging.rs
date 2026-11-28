@@ -18,6 +18,13 @@ pub struct LogGuard {
 /// Install the global tracing subscriber. Safe to call once; subsequent calls
 /// are ignored by `tracing`.
 pub fn init(config: &Config) -> Result<LogGuard> {
+    init_with(config, true)
+}
+
+/// Install logging with the console layer optional. The chat TUI owns the
+/// alternate screen: a stderr log line written mid-frame lands inside the
+/// display and corrupts it, so chat keeps the file log and disables stderr.
+pub fn init_with(config: &Config, console: bool) -> Result<LogGuard> {
     let dir = config.paths.logs();
     std::fs::create_dir_all(&dir).map_err(|e| CoreError::io(dir.display().to_string(), e))?;
 
@@ -36,11 +43,18 @@ pub fn init(config: &Config) -> Result<LogGuard> {
         .with_writer(io::stderr)
         .with_ansi(true);
 
-    let _ = tracing_subscriber::registry()
-        .with(filter)
-        .with(file_layer)
-        .with(stderr_layer)
-        .try_init();
+    if console {
+        let _ = tracing_subscriber::registry()
+            .with(filter)
+            .with(file_layer)
+            .with(stderr_layer)
+            .try_init();
+    } else {
+        let _ = tracing_subscriber::registry()
+            .with(filter)
+            .with(file_layer)
+            .try_init();
+    }
 
     enforce_log_cap(&dir, config.log_cap_bytes, config.log_retention_days);
 

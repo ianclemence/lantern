@@ -4,6 +4,30 @@ All notable changes to lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.1.16] - 2026-11-28
+
+### Changed
+
+- **Prompt-first is now the only conversational entry point.** The separate
+  `lantern ask` subcommand is gone. Use `lantern "assess example.com"` (flags
+  such as `--dry-run`, `--offensive`, `--steps`, `--target`, `--scope` work
+  after the instruction) or `lantern chat`. Target, a narrow scope and the
+  roles implied by the instruction are inferred automatically; explicit flags
+  still win.
+- In chat, a bare instruction also infers the target/scope (`assess
+  example.com` just runs). `/target` and `/scope` remain overrides.
+- Palette Enter now **completes** a partially typed command (`/sta` →
+  `/status`) instead of executing it; only an exact command name, or one with
+  its argument, runs.
+
+### Fixed
+
+- **TUI corruption and ghost text.** Stderr tracing logs were writing over the
+  alternate screen mid-frame, and panes were not cleared between frames. Chat
+  and prompt-first runs now keep file logging but disable the console layer,
+  and the whole surface is cleared before each draw.
+- The chat welcome and help explain that the target is inferred.
+
 ## [0.1.15] - 2026-11-28
 
 ### Fixed

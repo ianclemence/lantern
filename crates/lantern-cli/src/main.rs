@@ -15,7 +15,7 @@ mod update;
 mod wizard;
 
 use anyhow::Context as _;
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 use lantern_core::config::Config;
 use lantern_core::retention;
 use std::path::{Path, PathBuf};
@@ -63,37 +63,6 @@ enum Cmd {
         roles: Option<String>,
         /// Enable active testing (sqlmap, hydra, nuclei, msfconsole, john).
         /// Audit-logged and scope-gated.
-        #[arg(long)]
-        offensive: bool,
-        /// Scripted run: no model calls, nothing is spent
-        #[arg(long)]
-        dry_run: bool,
-        /// Cap model steps per role (can only lower a role's own cap)
-        #[arg(long)]
-        steps: Option<usize>,
-        /// Let roles stop and ask you a question before deciding. Without a
-        /// terminal, set LANTERN_OPERATOR_ANSWER to reply unattended.
-        #[arg(long)]
-        interactive: bool,
-    },
-    /// Instruct the assessment in natural language instead of flags
-    Ask {
-        /// The instruction itself. May be a sentence or a whole framework
-        #[arg(long)]
-        prompt: Option<String>,
-        /// Read the instruction from this file instead
-        #[arg(long)]
-        file: Option<PathBuf>,
-        /// Target host, IP or URL (always the authority, whatever the prompt says)
-        #[arg(long)]
-        target: String,
-        /// Comma-separated hosts, IPs and CIDRs this flow may touch
-        #[arg(long)]
-        scope: String,
-        /// Roles to run, e.g. "researcher,pentester" (default: full pipeline)
-        #[arg(long)]
-        roles: Option<String>,
-        /// Enable active testing. The prompt can restrain this, never grant it
         #[arg(long)]
         offensive: bool,
         /// Scripted run: no model calls, nothing is spent
@@ -520,10 +489,11 @@ async fn main() {
 
 const HELP: &str = concat!(
     "Lantern - native security assessment agent\n\n",
-    "Usage: lantern [command] [args]\n\n",
+    "Usage: lantern [command] [args]\n",
+    "       lantern \"assess example.com\"   # prompt-first, target inferred\n\n",
     "Assess\n",
     "  run         Run an assessment flow against an in-scope target\n",
-    "  ask         Instruct the assessment in natural language\n",
+    "  \"…\"         Prompt-first: lantern infers the target and acts\n",
     "  chat        Conversational terminal (the default with no command)\n",
     "  tools       List every tool this build can use\n",
     "  skills      Built-in methodologies (list, show)\n",
@@ -581,25 +551,140 @@ fn print_help() {
     print!("{HELP}");
 }
 
+struct PromptInvocation {
+    prompt: Option<String>,
+    file: Option<PathBuf>,
+    target: Option<String>,
+    scope: Option<String>,
+    roles: Option<String>,
+    offensive: bool,
+    dry_run: bool,
+    steps: Option<usize>,
+    interactive: bool,
+}
+
+/// Parse `lantern <instruction> [flags]`. The instruction is every bare word
+/// before the first flag, so both `lantern "assess example.com"` and
+/// `lantern assess example.com --dry-run` work. A known subcommand still
+/// routes through clap.
+fn prompt_invocation(argv: &[String]) -> Option<PromptInvocation> {
+    if argv.len() < 2 || argv[1].starts_with('-') {
+        return None;
+    }
+    let known = Cli::command()
+        .get_subcommands()
+        .any(|c| c.get_name() == argv[1]);
+    if known {
+        return None;
+    }
+    let mut inv = PromptInvocation {
+        prompt: None,
+        file: None,
+        target: None,
+        scope: None,
+        roles: None,
+        offensive: false,
+        dry_run: false,
+        steps: None,
+        interactive: false,
+    };
+    let mut words = Vec::new();
+    let mut i = 1;
+    while i < argv.len() && !argv[i].starts_with('-') {
+        words.push(argv[i].clone());
+        i += 1;
+    }
+    if !words.is_empty() {
+        inv.prompt = Some(words.join(" "));
+    }
+    while i < argv.len() {
+        let flag = argv[i].as_str();
+        let mut value = |name: &str| -> Option<String> {
+            if i + 1 >= argv.len() {
+                eprintln!("error: {name} needs a value");
+                return None;
+            }
+            i += 1;
+            Some(argv[i].clone())
+        };
+        match flag {
+            "--dry-run" => inv.dry_run = true,
+            "--offensive" => inv.offensive = true,
+            "--interactive" => inv.interactive = true,
+            "--file" => inv.file = value("--file").map(PathBuf::from),
+            "--target" => inv.target = value("--target"),
+            "--scope" => inv.scope = value("--scope"),
+            "--roles" => inv.roles = value("--roles"),
+            "--steps" => inv.steps = value("--steps").and_then(|v| v.parse().ok()),
+            other => {
+                eprintln!("error: unknown option `{other}` for a prompt-first run");
+                return None;
+            }
+        }
+        i += 1;
+    }
+    if inv.prompt.is_none() && inv.file.is_none() {
+        return None;
+    }
+    Some(inv)
+}
+
 async fn real_main() -> anyhow::Result<()> {
     let argv: Vec<String> = std::env::args().collect();
     if wants_top_level_help(&argv) {
         print_help();
         return Ok(());
     }
-    let cli = Cli::parse();
-    match cli.verbose {
-        0 => {}
-        1 => std::env::set_var("RUST_LOG", "lantern=debug,warn"),
-        _ => std::env::set_var("RUST_LOG", "trace"),
+    let prompt_first = prompt_invocation(&argv);
+    let cli = if prompt_first.is_some() {
+        None
+    } else {
+        Some(Cli::parse())
+    };
+    if let Some(verbose) = cli.as_ref().map(|c| c.verbose) {
+        match verbose {
+            0 => {}
+            1 => std::env::set_var("RUST_LOG", "lantern=debug,warn"),
+            _ => std::env::set_var("RUST_LOG", "trace"),
+        }
     }
 
     let mut config = Config::load().context("loading configuration")?;
     // Layer the wizard's preferences and credentials over the environment.
     prefs::apply(&mut config);
     config.init_dirs().context("creating the data root")?;
-    // Keeps the guard alive for the whole run: stderr + size-capped file log.
-    let _log = lantern_core::logging::init(&config).context("initialising logging")?;
+    // The TUI owns the alternate screen; stderr logs would corrupt it. Keep
+    // the file log, silence the console only for the conversational surfaces.
+    let console_logs = match (&prompt_first, cli.as_ref()) {
+        (Some(_), _) => false,
+        (None, Some(c)) => !matches!(c.cmd, None | Some(Cmd::Chat { .. })),
+        (None, None) => true,
+    };
+    // Keeps the guard alive for the whole run.
+    let _log =
+        lantern_core::logging::init_with(&config, console_logs).context("initialising logging")?;
+
+    // `lantern "assess example.com"` - the prompt-first path. There is no
+    // separate `ask` command: this is the single conversational entry point,
+    // like running kaya with a sentence.
+    if let Some(inv) = prompt_first {
+        return ask::run(
+            config,
+            ask::Args {
+                prompt: inv.prompt,
+                file: inv.file,
+                target: inv.target,
+                scope: inv.scope,
+                roles: inv.roles,
+                offensive: inv.offensive,
+                dry_run: inv.dry_run,
+                steps: inv.steps,
+                interactive: inv.interactive,
+            },
+        )
+        .await;
+    }
+    let cli = cli.expect("not prompt-first, so clap ran");
 
     let Some(command) = cli.cmd else {
         // Kaya-style: no command opens the conversational terminal.
@@ -806,34 +891,6 @@ async fn real_main() -> anyhow::Result<()> {
                     run::run(
                         config,
                         run::Args {
-                            target,
-                            scope,
-                            roles,
-                            offensive,
-                            dry_run,
-                            steps,
-                            interactive,
-                        },
-                    )
-                    .await?;
-                }
-                Cmd::Ask {
-                    prompt,
-                    file,
-                    target,
-                    scope,
-                    roles,
-                    offensive,
-                    dry_run,
-                    steps,
-                    interactive,
-                } => {
-                    config.offensive = config.offensive || offensive;
-                    ask::run(
-                        config,
-                        ask::Args {
-                            prompt,
-                            file,
                             target,
                             scope,
                             roles,

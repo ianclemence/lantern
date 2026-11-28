@@ -172,17 +172,17 @@ lantern run ... --roles researcher,pentester   # subset of the pipeline
 lantern run ... --steps 4                      # cap model steps per role
 lantern run ... --interactive                  # roles may stop and ask you
 LANTERN_OPERATOR_ANSWER="yes" lantern run ...  # ...answered unattended instead
-lantern ask --target example.com --scope "example.com" \
-            --prompt "Check TLS and headers, defensive only"   # words, not flags
-lantern ask --target shop.example.com --scope "shop.example.com" \
-            --file framework.md --dry-run                      # a whole framework, free to preview
+lantern "Check TLS and headers on example.com, defensive only"   # prompt-first
+lantern "Assess shop.example.com for the OWASP Top 10"           # target inferred
+lantern chat                                                     # conversation; paste a framework
 ```
 
-`ask` takes the same `--target`, `--scope`, `--roles`, `--steps` and
-`--offensive` as `run`, plus one instruction: `--prompt`, `--file`, or piped
-stdin. The full text is stored with the flow and each role sees its head, so a
-35-section framework fits the 6,000-token working set. Before anything runs, an
-intent card says what was understood - and the safety rule is that the prompt
+Prompt-first (`lantern "..."`) or `lantern chat` takes the instruction; the
+target and a narrow scope are inferred from it, and explicit `--target`/
+`--scope` on `lantern run` remain the override. The full text is stored with
+the flow and each role sees its head, so a 35-section framework fits the
+6,000-token working set. Before anything runs, an intent card says what was
+understood - and the safety rule is that the prompt
 can only restrain `--offensive`, never grant it: ask for exploitation without
 the flag and you get reconnaissance plus the flag named; pass the flag with a
 defensive-only prompt and the prompt wins, loudly in both cases. That rule is
@@ -192,10 +192,11 @@ includes wording that arrived inside a page the agent fetched, not only what
 the operator typed.
 
 What the prompt *can* do is shape how the fixed pipeline spends its budget.
-Every role still runs - a prompt never removes one - but a role whose
+A prompt can narrow the pipeline to the roles its vocabulary names, unless
+`--roles` is passed explicitly (then the flag wins), and a role whose
 territory the instruction repeatedly names earns up to 4 extra tool-calling
-steps over its default (`vocabulary points at ...` / `step budget : ...` in
-the intent card say which ones and why). Mentioning "GraphQL", "IAM role",
+steps over its default (`roles : ...` / `step budget : ...` in the intent card
+say which ones and why). Mentioning "GraphQL", "IAM role",
 "Kerberoasting", "JWT", "container escape" or similar once is enough to steer
 the pentester role's attention there; naming several such checks across a
 longer framework is what earns the extra steps, capped so repeating a

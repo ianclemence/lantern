@@ -82,6 +82,183 @@ impl Contract {
     }
 }
 
+/// A target/scope pair inferred from an instruction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InferredTarget {
+    /// The primary thing to assess: URL, host, IP or CIDR.
+    pub target: String,
+    /// The narrowest scope that contains it. A URL contributes its host; a
+    /// bare host/IP/CIDR contributes itself; a wildcard keeps the wildcard.
+    pub scope: String,
+}
+
+/// Common suffixes that are also file extensions; `README.md` must not become
+/// a scan target.
+const FILE_SUFFIXES: &[&str] = &[
+    "md", "rs", "go", "py", "js", "ts", "tsx", "jsx", "json", "yaml", "yml", "toml", "txt", "sh",
+    "bash", "zsh", "ps1", "zip", "tar", "gz", "pdf", "png", "jpg", "jpeg", "gif", "svg", "html",
+    "css", "xml", "log", "db", "sqlite", "lock", "env", "cfg", "ini", "bin", "exe", "so", "dll",
+];
+
+/// Suffixes accepted for a bare hostname. This deliberately is not "any two
+/// letters": a typo or a filename must not silently become an authorised
+/// target. Unknown suffixes can still be set explicitly with /target.
+const TLDS: &[&str] = &[
+    "com", "org", "net", "edu", "gov", "mil", "int", "io", "co", "ai", "app", "dev", "cloud",
+    "tech", "security", "online", "site", "info", "biz", "me", "tv", "xyz", "africa", "us", "uk",
+    "ca", "de", "fr", "nl", "se", "no", "fi", "dk", "ie", "es", "it", "ch", "at", "be", "pl", "cz",
+    "ro", "gr", "tr", "ru", "ua", "cn", "jp", "kr", "in", "pk", "bd", "lk", "np", "th", "vn", "id",
+    "my", "sg", "ph", "au", "nz", "br", "ar", "cl", "mx", "za", "ng", "gh", "ke", "ug", "tz", "rw",
+    "bi", "zm", "mw", "mz", "zw", "bw", "na", "eg", "ma", "sa", "ae", "qa", "il", "ir", "iq", "jo",
+    "lb",
+];
+
+fn trim_token(raw: &str) -> &str {
+    raw.trim_matches(|c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '"' | '\''
+                    | '`'
+                    | '('
+                    | ')'
+                    | '['
+                    | ']'
+                    | '{'
+                    | '}'
+                    | ','
+                    | ';'
+                    | ':'
+                    | '!'
+                    | '?'
+                    | '<'
+                    | '>'
+                    | '|'
+            )
+    })
+    .trim_end_matches('.')
+}
+
+fn strip_port(host: &str) -> &str {
+    if host.starts_with('[') {
+        // IPv6 literal: [::1]:443
+        return host
+            .split(']')
+            .next()
+            .unwrap_or(host)
+            .trim_start_matches('[');
+    }
+    match host.rsplit_once(':') {
+        Some((h, p)) if !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) => h,
+        _ => host,
+    }
+}
+
+fn valid_host(host: &str) -> bool {
+    let host = host.trim_end_matches('.');
+    if host.is_empty() || host.len() > 253 || host.contains("..") || host.contains('@') {
+        return false;
+    }
+    if host.parse::<std::net::IpAddr>().is_ok() {
+        return true;
+    }
+    let Some((_, tld)) = host.rsplit_once('.') else {
+        return false;
+    };
+    let tld = tld.to_ascii_lowercase();
+    if !TLDS.contains(&tld.as_str()) || FILE_SUFFIXES.contains(&tld.as_str()) {
+        return false;
+    }
+    host.split('.').all(|label| {
+        !label.is_empty()
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    })
+}
+
+fn valid_cidr(token: &str) -> bool {
+    let Some((addr, prefix)) = token.split_once('/') else {
+        return false;
+    };
+    let Ok(ip) = addr.parse::<std::net::IpAddr>() else {
+        return false;
+    };
+    let Ok(prefix) = prefix.parse::<u8>() else {
+        return false;
+    };
+    prefix <= if ip.is_ipv4() { 32 } else { 128 }
+}
+
+/// Infer a target and a narrow scope from free text.
+///
+/// A URL wins over a bare host so the operator's exact entry point survives; a
+/// bare host/IP/CIDR is checked against a conservative TLD list so filenames
+/// and versions are not mistaken for targets. The scope is only the first
+/// target named: a prompt that mentions `example.com` and `google.com` does not
+/// silently authorise both.
+pub fn infer_target(text: &str) -> Option<InferredTarget> {
+    let tokens: Vec<&str> = text
+        .split_whitespace()
+        .map(trim_token)
+        .filter(|t| !t.is_empty())
+        .collect();
+
+    // 1. Explicit URLs are unambiguous.
+    for token in &tokens {
+        let lower = token.to_ascii_lowercase();
+        if lower.starts_with("http://") || lower.starts_with("https://") {
+            let rest = token.split("://").nth(1).unwrap_or("");
+            let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+            let host = strip_port(authority.split('@').next_back().unwrap_or(authority));
+            if valid_host(host) {
+                return Some(InferredTarget {
+                    target: token.to_string(),
+                    scope: host.trim_end_matches('.').to_ascii_lowercase(),
+                });
+            }
+        }
+    }
+
+    // 2. Wildcard scope (`*.example.com`) with the apex as the target.
+    for token in &tokens {
+        if let Some(base) = token.strip_prefix("*.") {
+            if valid_host(base) {
+                return Some(InferredTarget {
+                    target: base.to_string(),
+                    scope: format!("*.{}", base.to_ascii_lowercase()),
+                });
+            }
+        }
+    }
+
+    // 3. CIDR, then IP, then a bare hostname.
+    for token in &tokens {
+        if valid_cidr(token) {
+            return Some(InferredTarget {
+                target: token.to_string(),
+                scope: token.to_string(),
+            });
+        }
+    }
+    for token in &tokens {
+        let host = strip_port(token);
+        if host.parse::<std::net::IpAddr>().is_ok() {
+            return Some(InferredTarget {
+                target: token.to_string(),
+                scope: host.to_string(),
+            });
+        }
+        if token.contains('.') && !token.contains('@') && valid_host(host) {
+            return Some(InferredTarget {
+                target: token.to_string(),
+                scope: host.trim_end_matches('.').to_ascii_lowercase(),
+            });
+        }
+    }
+    None
+}
+
 /// Which kind of engagement the prompt's vocabulary sounds like. Feeds
 /// `prompts::system`'s addendum, not tool access or scope - it only changes
 /// how the role is told to think and what taxonomy to report against, never

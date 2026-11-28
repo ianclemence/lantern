@@ -1,6 +1,7 @@
-//! `lantern ask` - the assessment flow, instructed in natural language.
+//! Prompt-first assessment: `lantern "..."` or `lantern chat`.
 //!
-//! `lantern run` takes flags; `lantern ask` takes an instruction. The prompt
+//! `lantern run` takes flags; the prompt-first entry takes an instruction and
+//! infers the target and a narrow scope from it. The prompt
 //! may be a sentence ("check TLS on example.com") or a whole assessment
 //! framework: it is stored verbatim with the flow and travels condensed into
 //! every role objective, so the model acts on the operator's words instead of
@@ -20,8 +21,8 @@ use std::path::PathBuf;
 pub struct Args {
     pub prompt: Option<String>,
     pub file: Option<PathBuf>,
-    pub target: String,
-    pub scope: String,
+    pub target: Option<String>,
+    pub scope: Option<String>,
     pub roles: Option<String>,
     pub offensive: bool,
     pub dry_run: bool,
@@ -92,8 +93,34 @@ pub(crate) fn target_warning(flag_target: &str, contract_targets: &[String]) -> 
     ))
 }
 
+/// Resolve the authority for a prompt-first run. Explicit flags always win;
+/// a missing target/scope is inferred from the instruction, narrowly.
+fn resolve_route(
+    target: Option<String>,
+    scope: Option<String>,
+    prompt: &str,
+) -> anyhow::Result<(String, String)> {
+    let inferred = intent::infer_target(prompt);
+    let target = target
+        .or_else(|| inferred.as_ref().map(|t| t.target.clone()))
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "no target: mention one in the instruction (e.g. 'assess example.com') or pass --target"
+            )
+        })?;
+    let scope = scope
+        .or_else(|| inferred.as_ref().map(|t| t.scope.clone()))
+        .or_else(|| intent::infer_target(&target).map(|t| t.scope))
+        .unwrap_or_else(|| target.clone());
+    if inferred.is_some() && target.len() > 0 {
+        println!("target {target} · scope {scope} (inferred; --target/--scope override)");
+    }
+    Ok((target, scope))
+}
+
 pub async fn run(config: Config, args: Args) -> anyhow::Result<()> {
     let prompt = load_prompt(&args)?;
+    let (target, scope) = resolve_route(args.target.clone(), args.scope.clone(), &prompt)?;
     let parsed = intent::parse_intent(&prompt);
     let (effective_offensive, gate_warning) = intent::resolve_offensive(args.offensive, &parsed);
 
@@ -138,7 +165,7 @@ pub async fn run(config: Config, args: Args) -> anyhow::Result<()> {
         };
         println!("contract    : {}{more}", shown.join(", "));
     }
-    if let Some(w) = target_warning(&args.target, &parsed.contract.target_list()) {
+    if let Some(w) = target_warning(&target, &parsed.contract.target_list()) {
         println!("note        : {w}");
     }
     if let Some(w) = &gate_warning {
@@ -154,8 +181,7 @@ pub async fn run(config: Config, args: Args) -> anyhow::Result<()> {
     if !parsed.roles_hint.is_empty() && args.roles.is_none() {
         let names: Vec<_> = parsed.roles_hint.iter().map(|r| r.as_str()).collect();
         println!(
-            "vocabulary points at {} - running the full pipeline anyway \
-             (pass --roles to narrow it)\n",
+            "roles       : {} (inferred from the instruction; --roles overrides)\n",
             names.join(", ")
         );
     }
@@ -179,10 +205,14 @@ pub async fn run(config: Config, args: Args) -> anyhow::Result<()> {
         );
     }
 
-    let roles = crate::run::parse_roles(args.roles.as_deref())?;
-    let agent = AgentCtx::new(config, &args.scope, args.dry_run)?;
+    let roles = if args.roles.is_some() {
+        crate::run::parse_roles(args.roles.as_deref())?
+    } else {
+        parsed.roles_hint.clone()
+    };
+    let agent = AgentCtx::new(config, &scope, args.dry_run)?;
     let scope = agent.scope.render();
-    let mut opts = FlowOptions::new(&args.target, &scope)
+    let mut opts = FlowOptions::new(&target, &scope)
         .offensive(effective_offensive)
         .interactive(args.interactive)
         .roles(roles);
