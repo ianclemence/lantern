@@ -80,6 +80,10 @@ pub struct FlowOptions {
     pub engagement_profile: crate::intent::EngagementProfile,
     /// Roles may stop and ask the operator a question (`ask_operator`).
     pub interactive: bool,
+    /// The chat session that started this flow, when it came from `lantern
+    /// chat`. Stored on the flow row so reports and session listings can link
+    /// a run back to the conversation.
+    pub session_id: Option<String>,
     /// The operator's own instruction, verbatim (`lantern ask`). Stored with
     /// the flow as an artifact; each role sees the condensed head of it.
     pub directive: Option<String>,
@@ -142,6 +146,7 @@ impl FlowOptions {
             extra_steps: Vec::new(),
             engagement_profile: crate::intent::EngagementProfile::default(),
             interactive: false,
+            session_id: None,
             directive: None,
             progress: None,
             abort: None,
@@ -232,6 +237,7 @@ pub async fn run_flow(agent: &AgentCtx, opts: FlowOptions) -> anyhow::Result<Flo
             "roles": order.iter().map(|r| r.as_str()).collect::<Vec<_>>(),
             "dry_run": agent.dry_run,
             "directive_chars": opts.directive.as_ref().map(|d| d.chars().count()).unwrap_or(0),
+            "session_id": opts.session_id,
         }),
     )?;
     agent.db.set_flow_status(&flow_id, "running")?;

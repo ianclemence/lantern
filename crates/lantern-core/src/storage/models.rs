@@ -13,6 +13,24 @@ pub struct Flow {
     pub updated_at: i64,
 }
 
+/// One persisted conversational session.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionRow {
+    pub id: String,
+    pub title: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub target: Option<String>,
+    pub scope: Option<String>,
+    pub roles: Option<String>,
+    pub offensive: bool,
+    pub dry_run: bool,
+    pub steps: Option<usize>,
+    /// The visible chat transcript as JSON: `[{"kind":"user","text":"…"}]`.
+    /// Stored as text so the core crate does not depend on the terminal types.
+    pub transcript: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskRow {
     pub id: i64,

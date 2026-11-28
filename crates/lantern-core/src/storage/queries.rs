@@ -550,6 +550,117 @@ impl Db {
         })
     }
 
+    // ------------------------------------------------------------ sessions
+
+    fn session_from_row(r: &Row<'_>) -> rusqlite::Result<SessionRow> {
+        Ok(SessionRow {
+            id: r.get(0)?,
+            title: r.get(1)?,
+            created_at: r.get(2)?,
+            updated_at: r.get(3)?,
+            target: r.get(4)?,
+            scope: r.get(5)?,
+            roles: r.get(6)?,
+            offensive: r.get::<_, i64>(7)? != 0,
+            dry_run: r.get::<_, i64>(8)? != 0,
+            steps: r.get::<_, Option<i64>>(9)?.map(|n| n.max(0) as usize),
+            transcript: r.get(10)?,
+        })
+    }
+
+    const SESSION_COLUMNS: &'static str =
+        "id, title, created_at, updated_at, target, scope, roles, offensive, dry_run, steps, transcript";
+
+    pub fn create_session(&self, title: &str) -> Result<SessionRow> {
+        let id = crate::ids::new_session();
+        let now = timeutil::now();
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO sessions (id, title, created_at, updated_at, transcript)
+                 VALUES (?1, ?2, ?3, ?3, '[]')",
+                params![id, title, now],
+            )?;
+            Ok(())
+        })?;
+        self.get_session(&id)?
+            .ok_or_else(|| crate::CoreError::Other("session disappeared".into()))
+    }
+
+    pub fn get_session(&self, id: &str) -> Result<Option<SessionRow>> {
+        self.with(|c| {
+            Ok(c.query_row(
+                &format!(
+                    "SELECT {} FROM sessions WHERE id = ?1",
+                    Self::SESSION_COLUMNS
+                ),
+                params![id],
+                Self::session_from_row,
+            )
+            .optional()?)
+        })
+    }
+
+    pub fn list_sessions(&self, limit: i64) -> Result<Vec<SessionRow>> {
+        self.with(|c| {
+            let mut st = c.prepare(&format!(
+                "SELECT {} FROM sessions ORDER BY updated_at DESC LIMIT ?1",
+                Self::SESSION_COLUMNS
+            ))?;
+            let rows = st.query_map(params![limit.max(1)], Self::session_from_row)?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
+    pub fn latest_session(&self) -> Result<Option<SessionRow>> {
+        Ok(self.list_sessions(1)?.into_iter().next())
+    }
+
+    pub fn update_session(&self, s: &SessionRow) -> Result<()> {
+        let now = timeutil::now();
+        self.with(|c| {
+            c.execute(
+                "UPDATE sessions SET title=?2, updated_at=?3, target=?4, scope=?5,
+                    roles=?6, offensive=?7, dry_run=?8, steps=?9, transcript=?10
+                 WHERE id=?1",
+                params![
+                    s.id,
+                    s.title,
+                    now,
+                    s.target,
+                    s.scope,
+                    s.roles,
+                    if s.offensive { 1 } else { 0 },
+                    if s.dry_run { 1 } else { 0 },
+                    s.steps.map(|n| n as i64),
+                    s.transcript
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn rename_session(&self, id: &str, title: &str) -> Result<bool> {
+        let now = timeutil::now();
+        self.with(|c| {
+            let n = c.execute(
+                "UPDATE sessions SET title=?2, updated_at=?3 WHERE id=?1",
+                params![id, title, now],
+            )?;
+            Ok(n > 0)
+        })
+    }
+
+    pub fn delete_session(&self, id: &str) -> Result<bool> {
+        self.with(|c| {
+            let n = c.execute("DELETE FROM sessions WHERE id=?1", params![id])?;
+            Ok(n > 0)
+        })
+    }
+
+    pub fn session_count(&self) -> Result<i64> {
+        self.with(|c| Ok(c.query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))?))
+    }
+
     // -------------------------------------------------------------- memory
 
     /// Insert an L1 memory, or bump an existing near-identical one. Dedup is

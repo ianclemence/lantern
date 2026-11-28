@@ -57,6 +57,10 @@ pub fn new_task() -> String {
     new("tsk")
 }
 
+pub fn new_session() -> String {
+    new("ses")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

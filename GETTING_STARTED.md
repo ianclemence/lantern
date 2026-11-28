@@ -37,8 +37,8 @@ make test     # 360+ tests, no API spend (scripted provider)
 If `cargo` is not on `PATH` yet, prefix with `export PATH="$HOME/.cargo/bin:$PATH"`
 (or call `~/.cargo/bin/cargo` directly).
 
-That produces `target/release/lantern` - 8,546,696 bytes (8.15 MB), reporting
-`lantern 0.1.5`.
+That produces `target/release/lantern` (size varies with the toolchain and
+features), reporting the current workspace version from `Cargo.toml`.
 
 ## 2. One command: setup
 

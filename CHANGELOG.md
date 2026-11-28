@@ -4,6 +4,33 @@ All notable changes to lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.1.14] - 2026-11-28
+
+### Added
+
+- **Persistent chat sessions**, modelled on OpenCode's session lifecycle:
+  - `lantern chat` creates a new session per launch; `/new [title]` starts one
+    while keeping the previous conversation in history.
+  - `/sessions` (aliases `/resume`, `/continue`) opens a picker; ↑↓ choose,
+    Enter switch, `n` new, `d` twice to delete, Esc close. Switching restores
+    the saved transcript and working configuration.
+  - `/rename <title>` and `/delete-session [id]`; deleting the current session
+    creates a fresh one.
+  - CLI: `lantern session list|new|show|rename|delete|export`,
+    `lantern chat -c` (most recent) and `lantern chat --session ses_...`.
+  - Schema v5 stores session title, target, scope, roles, mode, steps and
+    transcript in SQLite; flows started from chat record their session id.
+- `lantern status` reports the session count.
+
+### Fixed
+
+- Documentation/tool consistency: engagement-profile prompts now describe the
+  GraphQL/OpenAPI, BloodHound and cloud-bucket tools accurately; README role
+  and tool tables include skill/triage tools and the persisted-session
+  lifecycle; GETTING_STARTED no longer pins a stale build size/version.
+- CLI output no longer panics on a closed pipe (`lantern session show | head`).
+- Host-tool listings no longer print the offensive gate twice.
+
 ## [0.1.13] - 2026-11-28
 
 ### Fixed

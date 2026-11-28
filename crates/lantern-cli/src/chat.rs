@@ -14,6 +14,7 @@ use lantern_agent::{intent, run_flow, AgentCtx, FlowOptions, ProgressEvent, Role
 use lantern_core::budget::{dir_size, Budget};
 use lantern_core::config::Config;
 use lantern_core::retention;
+use lantern_core::storage::models::SessionRow;
 use lantern_core::storage::Db;
 use std::io::IsTerminal as _;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -37,6 +38,8 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use unicode_width::UnicodeWidthStr;
 
 pub struct Args {
+    pub session: Option<String>,
+    pub continue_session: bool,
     pub target: Option<String>,
     pub scope: Option<String>,
     pub roles: Option<String>,
@@ -401,7 +404,8 @@ fn approval_key(code: &KeyCode, sel: &mut usize) -> Option<bool> {
 
 // --- transcript --------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 enum Kind {
     User,
     Assistant,
@@ -411,7 +415,7 @@ enum Kind {
     Finding,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct Entry {
     kind: Kind,
     text: String,
@@ -514,7 +518,22 @@ struct UsageSummary {
     report: Option<String>,
 }
 
+struct SessionPicker {
+    items: Vec<SessionRow>,
+    sel: usize,
+    confirm_delete: bool,
+}
+
+enum PickerAction {
+    Switch(SessionRow),
+    New,
+    Delete(String),
+}
+
 struct Ui {
+    db: Arc<Db>,
+    session_row: SessionRow,
+    session_picker: Option<SessionPicker>,
     session: Session,
     composer: Composer,
     palette_sel: usize,
@@ -537,8 +556,18 @@ struct Ui {
 }
 
 impl Ui {
-    fn new(config: &Config, session: Session, model: String, startup: String) -> Self {
+    fn new(
+        config: &Config,
+        session: Session,
+        model: String,
+        startup: String,
+        db: Arc<Db>,
+        session_row: SessionRow,
+    ) -> Self {
         Self {
+            db,
+            session_row,
+            session_picker: None,
             session,
             composer: Composer::default(),
             palette_sel: 0,
@@ -645,6 +674,112 @@ fn paste_into(ui: &mut Ui, text: &str) {
             "paste truncated to the {MAX_PROMPT_BYTES}-byte instruction cap"
         ));
     }
+}
+
+// --- sessions -----------------------------------------------------------------
+
+fn welcome_text() -> String {
+    format!(
+        "lantern chat v{}\nInstruct me in words. `/` commands · `?` keys · `/sessions` switches conversations.",
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
+fn n_gt_zero(n: usize) -> bool {
+    n > 0
+}
+
+fn config_from_row(row: &SessionRow) -> Session {
+    Session {
+        target: row.target.clone(),
+        scope: row.scope.clone(),
+        roles: row.roles.clone(),
+        offensive: row.offensive,
+        dry_run: row.dry_run,
+        steps: row.steps,
+    }
+}
+
+/// Persist the live configuration and transcript of the current session.
+fn save_session(ui: &mut Ui) {
+    let mut row = ui.session_row.clone();
+    row.target = ui.session.target.clone();
+    row.scope = ui.session.scope.clone();
+    row.roles = ui.session.roles.clone();
+    row.offensive = ui.session.offensive;
+    row.dry_run = ui.session.dry_run;
+    row.steps = ui.session.steps;
+    row.transcript = serde_json::to_string(&ui.entries).unwrap_or_else(|_| "[]".into());
+    if let Err(e) = ui.db.update_session(&row) {
+        tracing::warn!(error = %e, "could not save chat session");
+    }
+    ui.session_row = row;
+}
+
+/// Load a session row into the live UI state.
+fn apply_row(ui: &mut Ui, row: SessionRow) {
+    ui.session = config_from_row(&row);
+    ui.entries = serde_json::from_str(&row.transcript).unwrap_or_default();
+    while ui.entries.len() > ENTRY_CAP {
+        ui.entries.remove(0);
+    }
+    ui.session_row = row;
+    ui.session_picker = None;
+    ui.follow = true;
+    ui.scroll = 0;
+    ui.usage = None;
+    ui.trail.clear();
+}
+
+fn switch_session(ui: &mut Ui, row: SessionRow) -> anyhow::Result<()> {
+    if ui.run.is_some() {
+        ui.notice("finish or abort the running flow before switching sessions");
+        return Ok(());
+    }
+    save_session(ui);
+    let title = row.title.clone();
+    apply_row(ui, row);
+    ui.push(Kind::System, format!("session → {title}"));
+    save_session(ui);
+    Ok(())
+}
+
+fn start_new_session(ui: &mut Ui, title: &str) -> anyhow::Result<()> {
+    if ui.run.is_some() {
+        ui.notice("finish or abort the running flow before starting a session");
+        return Ok(());
+    }
+    save_session(ui);
+    let row = ui.db.create_session(title)?;
+    ui.session = Session::default();
+    apply_row(ui, row);
+    ui.entries.clear();
+    ui.push(Kind::Assistant, welcome_text());
+    save_session(ui);
+    Ok(())
+}
+
+fn delete_session(ui: &mut Ui, id: &str) -> anyhow::Result<()> {
+    if ui.run.is_some() {
+        ui.notice("finish or abort the running flow before deleting a session");
+        return Ok(());
+    }
+    save_session(ui);
+    if !ui.db.delete_session(id)? {
+        ui.notice(format!("no such session: {id}"));
+        return Ok(());
+    }
+    if id == ui.session_row.id {
+        let row = ui.db.create_session("Untitled")?;
+        ui.session = Session::default();
+        apply_row(ui, row);
+        ui.entries.clear();
+        ui.push(Kind::Assistant, welcome_text());
+        save_session(ui);
+    } else {
+        ui.notice(format!("deleted session {id}"));
+    }
+    Ok(())
 }
 
 fn delegate_started_line(parent: RoleId, objective: &str) -> String {
@@ -780,6 +915,8 @@ fn draw(ui: &mut Ui, frame: &mut Frame) {
         draw_help(ui, frame, area);
     } else if ui.approval.is_some() {
         draw_approval(ui, frame, area);
+    } else if ui.session_picker.is_some() {
+        draw_session_picker(ui, frame, area, rows[2]);
     } else if ui.palette_open() {
         draw_palette(ui, frame, area, rows[2]);
     }
@@ -1435,6 +1572,100 @@ fn draw_palette(ui: &Ui, frame: &mut Frame, area: Rect, composer: Rect) {
     frame.render_stateful_widget(list, inner, &mut state);
 }
 
+fn draw_session_picker(ui: &Ui, frame: &mut Frame, area: Rect, composer: Rect) {
+    let Some(picker) = &ui.session_picker else {
+        return;
+    };
+    let n = picker.items.len();
+    let sel = picker.sel.min(n.saturating_sub(1));
+    let narrow = area.width < 72;
+    let max_h = area
+        .height
+        .saturating_sub(if narrow { 5 } else { 9 })
+        .max(4);
+    let h = ((n as u16).saturating_add(2)).clamp(4, max_h);
+    let width = if narrow {
+        area.width.saturating_sub(2)
+    } else {
+        composer.width.saturating_sub(2).min(96)
+    };
+    let rect = Rect {
+        x: if narrow { area.x + 1 } else { composer.x + 1 },
+        y: composer
+            .y
+            .saturating_sub(h + 1)
+            .max(area.y + if narrow { 1 } else { 2 }),
+        width,
+        height: h,
+    };
+    let inner_h = rect.height.saturating_sub(2) as usize;
+    let (offset, _) = palette_window(sel, n, inner_h);
+    let title = if n == 0 {
+        "sessions · none".to_string()
+    } else if narrow {
+        format!("sessions {}/{}", sel + 1, n)
+    } else {
+        format!("sessions · {}/{}", sel + 1, n)
+    };
+    let hint = if picker.confirm_delete {
+        " press d again to delete · Esc cancels "
+    } else if narrow {
+        " ↑↓ · Enter · n new · d delete "
+    } else {
+        " ↑↓ choose · Enter switch · n new · d delete · Esc close "
+    };
+    frame.render_widget(Clear, rect);
+    let block = panel(&title).title_bottom(Span::styled(
+        hint,
+        Style::default().fg(if picker.confirm_delete { RED } else { DIM }),
+    ));
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+    if n == 0 {
+        frame.render_widget(
+            Paragraph::new(Span::styled(" no sessions yet", Style::default().fg(MUTED))),
+            inner,
+        );
+        return;
+    }
+    let rows: Vec<ListItem> = picker
+        .items
+        .iter()
+        .map(|s| {
+            let current = if s.id == ui.session_row.id { "*" } else { " " };
+            let date = lantern_core::timeutil::rfc3339(s.updated_at);
+            if narrow {
+                ListItem::new(Line::from(Span::styled(
+                    format!("{current} {}", clip(&s.title, 30)),
+                    Style::default().fg(ACCENT),
+                )))
+            } else {
+                ListItem::new(Line::from(vec![
+                    Span::styled(format!("{current} "), Style::default().fg(ACCENT)),
+                    Span::styled(
+                        format!("{:<34}", clip(&s.title, 34)),
+                        Style::default().fg(ACCENT),
+                    ),
+                    Span::styled(format!("{:<22}", s.id), Style::default().fg(MUTED)),
+                    Span::styled(date, Style::default().fg(DIM)),
+                ]))
+            }
+        })
+        .collect();
+    let list = List::new(rows)
+        .style(Style::default().bg(PANEL_BG))
+        .highlight_style(
+            Style::default()
+                .bg(ACCENT)
+                .fg(Color::Black)
+                .add_modifier(Modifier::BOLD),
+        );
+    let mut state = ListState::default()
+        .with_selected(Some(sel))
+        .with_offset(offset);
+    frame.render_stateful_widget(list, inner, &mut state);
+}
+
 fn draw_approval(ui: &Ui, frame: &mut Frame, area: Rect) {
     let Some((sel, _)) = &ui.approval else { return };
     let narrow = area.width < 60;
@@ -1520,7 +1751,10 @@ fn draw_help(ui: &Ui, frame: &mut Frame, area: Rect) {
         Line::from("  /offensive on|off     gated tools for this session"),
         Line::from("  /dry-run on|off       scripted provider, nothing spent"),
         Line::from("  /steps <n>            cap steps per role"),
-        Line::from("  /new                  start a fresh session"),
+        Line::from("  /new [title]          start a fresh session (history is kept)"),
+        Line::from("  /sessions             switch sessions (aliases /resume, /continue)"),
+        Line::from("  /rename <title>       rename the current session"),
+        Line::from("  /delete-session [id]  delete a session transcript"),
         Line::default(),
         Line::from(Span::styled(
             "MODEL",
@@ -1535,6 +1769,7 @@ fn draw_help(ui: &Ui, frame: &mut Frame, area: Rect) {
             Style::default().fg(AMBER).add_modifier(Modifier::BOLD),
         )),
         Line::from("  /flows  /memory  /skills  /status  /delete  /clear"),
+        Line::from("  /sessions  /new  /rename  /delete-session"),
         Line::default(),
         Line::from(Span::styled(
             "KEYS",
@@ -1625,6 +1860,7 @@ fn start_flow(
         .offensive(offensive)
         .roles(roles);
     opts.max_steps = ui.session.steps;
+    opts.session_id = Some(ui.session_row.id.clone());
     opts.extra_steps = parsed.step_boosts();
     opts.engagement_profile = parsed.engagement_profile;
     opts.directive = Some(instruction.to_string());
@@ -1748,16 +1984,38 @@ fn run_command(
             }
         }
         "new" => {
-            let was = (ui.session.target.clone(), ui.flows);
-            ui.session = Session::default();
-            ui.trail.clear();
-            ui.notice(format!(
-                "new session — target/scope/roles/offensive/dry-run/steps reset{}",
-                match was.0 {
-                    Some(t) => format!(" (previous target {t}; {} flow(s) stay recorded)", was.1),
-                    None => String::new(),
-                }
-            ));
+            let title = args.join(" ").trim().to_string();
+            start_new_session(ui, if title.is_empty() { "Untitled" } else { &title })?;
+        }
+        "sessions" | "resume" | "continue" => {
+            let items = ui.db.list_sessions(50)?;
+            if items.is_empty() {
+                ui.notice("no sessions yet");
+            } else {
+                ui.session_picker = Some(SessionPicker {
+                    items,
+                    sel: 0,
+                    confirm_delete: false,
+                });
+            }
+        }
+        "rename" => {
+            let title = args.join(" ").trim().to_string();
+            if title.is_empty() {
+                ui.notice("usage: /rename a short session title");
+            } else {
+                ui.session_row.title = title.clone();
+                save_session(ui);
+                ui.notice(format!("renamed session → {title}"));
+            }
+        }
+        "delete-session" => {
+            let id = args
+                .first()
+                .copied()
+                .unwrap_or(&ui.session_row.id)
+                .to_string();
+            delete_session(ui, &id)?;
         }
         "flows" => {
             let db = Db::open(&config.paths.db())?;
@@ -1940,6 +2198,7 @@ fn run_command(
             ui.entries.clear();
             ui.scroll = 0;
             ui.follow = true;
+            save_session(ui);
         }
         "quit" => return Ok(true),
         _ => ui.notice(format!("unknown command: /{name} (try /help)")),
@@ -1976,7 +2235,17 @@ pub async fn run(config: Config, args: Args) -> anyhow::Result<()> {
     // The UI loop is synchronous (ratatui draws sync, crossterm polls sync);
     // it runs on a blocking thread while flows execute on their own threads.
     let config2 = config.clone();
-    tokio::task::spawn_blocking(move || ui_loop(config2, session, model, startup)).await?
+    tokio::task::spawn_blocking(move || {
+        ui_loop(
+            config2,
+            session,
+            model,
+            startup,
+            args.session,
+            args.continue_session,
+        )
+    })
+    .await?
 }
 
 /// Handle one key event. Returns `true` when the session should quit.
@@ -2003,6 +2272,55 @@ fn handle_key(
             None => {
                 ui.approval = Some((sel, pending));
             }
+        }
+        return Ok(false);
+    }
+
+    // Session picker owns the keyboard while it is up.
+    if let Some(picker) = ui.session_picker.as_mut() {
+        let mut action = None;
+        match key.code {
+            KeyCode::Esc => ui.session_picker = None,
+            KeyCode::Up => {
+                if n_gt_zero(picker.items.len()) {
+                    picker.sel = (picker.sel + picker.items.len() - 1) % picker.items.len();
+                    picker.confirm_delete = false;
+                }
+            }
+            KeyCode::Down => {
+                if n_gt_zero(picker.items.len()) {
+                    picker.sel = (picker.sel + 1) % picker.items.len();
+                    picker.confirm_delete = false;
+                }
+            }
+            KeyCode::PageUp => picker.sel = picker.sel.saturating_sub(8),
+            KeyCode::PageDown => {
+                if n_gt_zero(picker.items.len()) {
+                    picker.sel = (picker.sel + 8).min(picker.items.len() - 1);
+                }
+            }
+            KeyCode::Enter => {
+                if let Some(row) = picker.items.get(picker.sel).cloned() {
+                    action = Some(PickerAction::Switch(row));
+                }
+            }
+            KeyCode::Char('n') => action = Some(PickerAction::New),
+            KeyCode::Char('d') => {
+                if picker.confirm_delete {
+                    if let Some(row) = picker.items.get(picker.sel) {
+                        action = Some(PickerAction::Delete(row.id.clone()));
+                    }
+                } else {
+                    picker.confirm_delete = true;
+                }
+            }
+            _ => {}
+        }
+        match action {
+            Some(PickerAction::Switch(row)) => switch_session(ui, row)?,
+            Some(PickerAction::New) => start_new_session(ui, "Untitled")?,
+            Some(PickerAction::Delete(id)) => delete_session(ui, &id)?,
+            None => {}
         }
         return Ok(false);
     }
@@ -2187,7 +2505,14 @@ fn handle_key(
     Ok(false)
 }
 
-fn ui_loop(config: Config, session: Session, model: String, startup: String) -> anyhow::Result<()> {
+fn ui_loop(
+    config: Config,
+    session: Session,
+    model: String,
+    startup: String,
+    session_id: Option<String>,
+    continue_session: bool,
+) -> anyhow::Result<()> {
     let mut terminal: DefaultTerminal = ratatui::init();
     if let Err(e) = execute!(
         std::io::stdout(),
@@ -2199,14 +2524,54 @@ fn ui_loop(config: Config, session: Session, model: String, startup: String) -> 
     }
     let guard = Guard;
 
-    let mut ui = Ui::new(&config, session, model, startup);
-    ui.push(
-        Kind::Assistant,
-        format!(
-            "lantern chat v{}\nInstruct me in words. `/` opens commands, `?` shows keys, Esc stops a running flow.",
-            env!("CARGO_PKG_VERSION")
-        ),
-    );
+    let db = Arc::new(Db::open(&config.paths.db())?);
+    let selected = match session_id {
+        Some(id) => Some(db.get_session(&id)?.ok_or_else(|| {
+            anyhow::anyhow!("no such session: {id} (see `lantern session list`)")
+        })?),
+        None if continue_session => db.latest_session()?,
+        None => None,
+    };
+    let row = match selected {
+        Some(mut row) => {
+            // Explicit CLI flags override the saved session configuration.
+            if session.target.is_some() {
+                row.target = session.target.clone();
+            }
+            if session.scope.is_some() {
+                row.scope = session.scope.clone();
+            }
+            if session.roles.is_some() {
+                row.roles = session.roles.clone();
+            }
+            if session.offensive {
+                row.offensive = true;
+            }
+            if session.dry_run {
+                row.dry_run = true;
+            }
+            if session.steps.is_some() {
+                row.steps = session.steps;
+            }
+            row
+        }
+        None => {
+            let mut row = db.create_session("Untitled")?;
+            row.target = session.target.clone();
+            row.scope = session.scope.clone();
+            row.roles = session.roles.clone();
+            row.offensive = session.offensive;
+            row.dry_run = session.dry_run;
+            row.steps = session.steps;
+            row
+        }
+    };
+    let mut ui = Ui::new(&config, config_from_row(&row), model, startup, db, row);
+    ui.entries = serde_json::from_str(&ui.session_row.transcript).unwrap_or_default();
+    if ui.entries.is_empty() {
+        ui.push(Kind::Assistant, welcome_text());
+    }
+    save_session(&mut ui);
 
     let handle = tokio::runtime::Handle::try_current()?;
     let mut quit = false;
@@ -2263,6 +2628,7 @@ fn ui_loop(config: Config, session: Session, model: String, startup: String) -> 
                     }
                     Err(e) => ui.push(Kind::Error, format!("flow failed: {e:#}")),
                 }
+                save_session(&mut ui);
                 ui.trail.clear();
             }
         }
@@ -2310,6 +2676,7 @@ fn ui_loop(config: Config, session: Session, model: String, startup: String) -> 
         }
     }
 
+    save_session(&mut ui);
     drop(guard);
     println!("lantern chat ended · {} flow(s)", ui.flows);
     Ok(())
@@ -2356,6 +2723,9 @@ fn submit_instruction(ui: &mut Ui, config: &Config, line: String, handle: tokio:
     let parsed = intent::parse_intent(&line);
     let (effective, gate_warning) = intent::resolve_offensive(ui.session.offensive, &parsed);
 
+    if ui.session_row.title == "Untitled" || ui.session_row.title.trim().is_empty() {
+        ui.session_row.title = clip(&line, 60);
+    }
     ui.push(Kind::User, line.clone());
     let intent_line = if parsed.defensive_only {
         "reconnaissance only (the prompt restrains it)"
@@ -2391,7 +2761,9 @@ fn submit_instruction(ui: &mut Ui, config: &Config, line: String, handle: tokio:
             "disabled — reconnaissance only"
         }
     ));
+    save_session(ui);
     start_flow(ui, config, &line, effective, handle);
+    save_session(ui);
 }
 
 #[cfg(test)]
@@ -2499,20 +2871,28 @@ mod tests {
     }
 
     fn test_ui() -> Ui {
+        let thread = std::thread::current()
+            .name()
+            .unwrap_or("main")
+            .replace("::", "_");
+        let root =
+            std::env::temp_dir().join(format!("lantern-chat-ui-{}-{thread}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
         let mut config = Config::load().unwrap();
+        config.paths = lantern_core::config::Paths::new(root);
+        config.paths.ensure().unwrap();
         config.llm.provider = "deepseek".into();
         config.llm.model = "deepseek-flash".into();
         config.llm.effort = Some("off".into());
+        let db = Arc::new(Db::open(&config.paths.db()).unwrap());
+        let row = db.create_session("Test session").unwrap();
         Ui::new(
             &config,
-            Session {
-                target: Some("example.com".into()),
-                scope: Some("example.com".into()),
-                roles: Some("researcher".into()),
-                ..Default::default()
-            },
+            config_from_row(&row),
             "deepseek-flash".into(),
             "data 0.1/1280 MB · disk 6.6 GB free".into(),
+            db,
+            row,
         )
     }
 
@@ -2645,7 +3025,10 @@ mod tests {
             .map(|c| c.symbol())
             .collect();
         assert!(text.contains("/quit"), "{text:?}");
-        assert!(text.contains("18/18"), "compact window counter: {text:?}");
+        assert!(
+            text.contains(&format!("{}/{}", COMMANDS.len(), COMMANDS.len())),
+            "compact window counter: {text:?}"
+        );
         if std::env::var_os("LANTERN_UI_DUMP").is_some() {
             for y in 0..18u16 {
                 let row: String = (0..40u16)
@@ -2654,6 +3037,64 @@ mod tests {
                 println!("{row}");
             }
         }
+    }
+
+    #[test]
+    fn sessions_round_trip_transcripts_and_configuration() {
+        let mut ui = test_ui();
+        ui.session.target = Some("example.com".into());
+        ui.session.scope = Some("example.com".into());
+        ui.push(Kind::User, "check TLS");
+        ui.push(Kind::Assistant, "on it");
+        save_session(&mut ui);
+        let saved = ui.db.get_session(&ui.session_row.id).unwrap().unwrap();
+        assert_eq!(saved.target.as_deref(), Some("example.com"));
+        let entries: Vec<Entry> = serde_json::from_str(&saved.transcript).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].text, "check TLS");
+    }
+
+    #[test]
+    fn switching_sessions_restores_the_other_transcript() {
+        let mut ui = test_ui();
+        ui.push(Kind::User, "first session");
+        save_session(&mut ui);
+        let first = ui.session_row.id.clone();
+
+        let second = ui.db.create_session("Second").unwrap();
+        apply_row(&mut ui, second);
+        ui.push(Kind::User, "second session");
+        save_session(&mut ui);
+
+        let first_row = ui.db.get_session(&first).unwrap().unwrap();
+        apply_row(&mut ui, first_row);
+        assert_eq!(ui.session_row.id, first);
+        assert!(ui.entries.iter().any(|e| e.text == "first session"));
+        assert!(!ui.entries.iter().any(|e| e.text == "second session"));
+    }
+
+    #[test]
+    fn the_session_picker_renders_and_marks_the_current_session() {
+        let mut ui = test_ui();
+        let other = ui.db.create_session("A different investigation").unwrap();
+        ui.session_picker = Some(SessionPicker {
+            items: ui.db.list_sessions(10).unwrap(),
+            sel: 0,
+            confirm_delete: false,
+        });
+        let backend = TestBackend::new(100, 24);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| draw(&mut ui, f)).unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(text.contains("sessions"), "{text:?}");
+        assert!(text.contains("A different investigation") || text.contains("Test session"));
+        assert!(text.contains(&other.id[..8]), "session ids are visible");
     }
 
     #[test]
@@ -2684,7 +3125,10 @@ mod tests {
             text.contains("/quit"),
             "the selected last command must be visible: {text:?}"
         );
-        assert!(text.contains("of 18"), "palette shows its window: {text:?}");
+        assert!(
+            text.contains(&format!("of {}", COMMANDS.len())),
+            "palette shows its window: {text:?}"
+        );
         if std::env::var_os("LANTERN_UI_DUMP").is_some() {
             for y in 0..20u16 {
                 let row: String = (0..90u16)

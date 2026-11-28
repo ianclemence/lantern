@@ -137,7 +137,7 @@ pub fn tools(config: &Config) -> anyhow::Result<()> {
         if !t.name().starts_with("host_") {
             continue;
         }
-        let gate = if t.requires_offensive() {
+        let gate = if t.requires_offensive() && !t.description().contains("--offensive") {
             " [requires --offensive]"
         } else {
             ""

@@ -6,7 +6,7 @@
 //! - Embeddings live as little-endian f32 BLOBs; similarity is computed in Rust.
 //! - FTS5 gives keyword search; it degrades to `LIKE` if unavailable.
 
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 pub const DDL: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -21,8 +21,28 @@ CREATE TABLE IF NOT EXISTS flows (
     status     TEXT NOT NULL DEFAULT 'created',
     options    TEXT NOT NULL DEFAULT '{}',
     created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
+    updated_at INTEGER NOT NULL,
+    session_id TEXT
 );
+
+-- One row per conversational session. A session owns no flows directly (the
+-- flow's options carry the session id when a run starts from one), but it
+-- owns the transcript and the operator's working configuration, so switching
+-- back restores the conversation exactly where it stopped.
+CREATE TABLE IF NOT EXISTS sessions (
+    id          TEXT PRIMARY KEY,
+    title       TEXT NOT NULL DEFAULT 'Untitled',
+    created_at  INTEGER NOT NULL,
+    updated_at  INTEGER NOT NULL,
+    target      TEXT,
+    scope       TEXT,
+    roles       TEXT,
+    offensive   INTEGER NOT NULL DEFAULT 0,
+    dry_run     INTEGER NOT NULL DEFAULT 0,
+    steps       INTEGER,
+    transcript  TEXT NOT NULL DEFAULT '[]'
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions(updated_at DESC);
 
 CREATE TABLE IF NOT EXISTS tasks (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,

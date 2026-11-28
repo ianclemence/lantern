@@ -16,7 +16,7 @@ use lantern_core::timeutil;
 use lantern_llm::models::{self, Endpoint, Kind};
 use lantern_llm::provider::Effort;
 use lantern_tools::registry::Registry;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 // ---------------------------------------------------------------------------
@@ -138,6 +138,7 @@ pub fn status(config: &Config) -> Result<()> {
         "  memory L0 {} / L1 {} / scenes {} / personas {} ({} embedded)",
         mem.l0, mem.l1, mem.scenes, mem.personas, mem.embedded
     );
+    println!("  sessions {}", db.session_count()?);
     if let Some(flow) = db.list_flows(1)?.into_iter().next() {
         println!(
             "  last flow     {} {} ({})",
@@ -543,6 +544,138 @@ pub fn audit_validate(kind: &str, path: &Path) -> Result<()> {
             bail!("FAIL: {} validation error(s)", errors.len())
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// sessions
+// ---------------------------------------------------------------------------
+
+fn session_open(config: &Config) -> Result<Db> {
+    Ok(Db::open(&config.paths.db())?)
+}
+
+pub fn session_list(config: &Config, limit: i64) -> Result<()> {
+    let db = session_open(config)?;
+    let rows = db.list_sessions(limit)?;
+    if rows.is_empty() {
+        println!("no sessions yet (lantern chat creates one automatically)");
+        return Ok(());
+    }
+    for s in rows {
+        println!(
+            "{:<22} {:<20} {:<40} {}",
+            s.id,
+            timeutil::rfc3339(s.updated_at),
+            clip(&s.title, 40),
+            s.target.unwrap_or_else(|| "-".into())
+        );
+    }
+    Ok(())
+}
+
+pub fn session_new(config: &Config, title: Option<&str>) -> Result<()> {
+    let db = session_open(config)?;
+    let s = db.create_session(title.unwrap_or("Untitled"))?;
+    println!("{}", s.id);
+    Ok(())
+}
+
+pub fn session_show(config: &Config, id: &str) -> Result<()> {
+    let db = session_open(config)?;
+    let Some(s) = db.get_session(id)? else {
+        bail!("no such session: {id}");
+    };
+    println!("session   {}", s.id);
+    println!("title     {}", s.title);
+    println!("updated   {}", timeutil::rfc3339(s.updated_at));
+    println!("target    {}", s.target.as_deref().unwrap_or("-"));
+    println!("scope     {}", s.scope.as_deref().unwrap_or("-"));
+    println!(
+        "roles     {}",
+        s.roles.as_deref().unwrap_or("full pipeline")
+    );
+    println!(
+        "mode      {}{}",
+        if s.offensive { "offensive" } else { "recon" },
+        if s.dry_run { " + dry-run" } else { "" }
+    );
+    println!();
+    for (kind, text) in transcript_lines(&s.transcript) {
+        println!("[{kind}] {text}");
+    }
+    Ok(())
+}
+
+pub fn session_rename(config: &Config, id: &str, title: &str) -> Result<()> {
+    let db = session_open(config)?;
+    if !db.rename_session(id, title)? {
+        bail!("no such session: {id}");
+    }
+    println!("renamed {id} to {title}");
+    Ok(())
+}
+
+pub fn session_delete(config: &Config, id: &str, yes: bool) -> Result<()> {
+    if !yes {
+        bail!("deleting a session removes its transcript; confirm with --yes");
+    }
+    let db = session_open(config)?;
+    if !db.delete_session(id)? {
+        bail!("no such session: {id}");
+    }
+    println!("deleted {id}");
+    Ok(())
+}
+
+pub fn session_export(config: &Config, id: &str, out: Option<PathBuf>) -> Result<()> {
+    let db = session_open(config)?;
+    let Some(s) = db.get_session(id)? else {
+        bail!("no such session: {id}");
+    };
+    let mut md = format!("# {}\n\n", s.title);
+    md.push_str(&format!(
+        "- session: `{}`\n- updated: {}\n- target: {}\n- scope: {}\n- mode: {}{}\n\n---\n\n",
+        s.id,
+        timeutil::rfc3339(s.updated_at),
+        s.target.as_deref().unwrap_or("-"),
+        s.scope.as_deref().unwrap_or("-"),
+        if s.offensive { "offensive" } else { "recon" },
+        if s.dry_run { " + dry-run" } else { "" }
+    ));
+    for (kind, text) in transcript_lines(&s.transcript) {
+        md.push_str(&format!("**{kind}**\n\n{text}\n\n"));
+    }
+    match out {
+        Some(path) => {
+            std::fs::write(&path, md)?;
+            println!("wrote {}", path.display());
+        }
+        None => print!("{md}"),
+    }
+    Ok(())
+}
+
+fn transcript_lines(transcript: &str) -> Vec<(String, String)> {
+    let value: Value = serde_json::from_str(transcript).unwrap_or_else(|_| json!([]));
+    value
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .map(|r| {
+                    (
+                        r.get("kind")
+                            .and_then(Value::as_str)
+                            .unwrap_or("system")
+                            .to_string(),
+                        r.get("text")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 // ---------------------------------------------------------------------------

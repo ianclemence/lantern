@@ -109,6 +109,12 @@ enum Cmd {
     },
     /// Conversational terminal over the assessment flow
     Chat {
+        /// Resume a specific session id (see `lantern session list`)
+        #[arg(long)]
+        session: Option<String>,
+        /// Resume the most recently active session
+        #[arg(long = "continue", short = 'c')]
+        continue_session: bool,
         /// Starting target (change it later with /target)
         #[arg(long)]
         target: Option<String>,
@@ -310,6 +316,11 @@ enum Cmd {
         #[command(subcommand)]
         action: StateCmd,
     },
+    /// Manage conversational sessions (list, new, show, rename, delete, export)
+    Session {
+        #[command(subcommand)]
+        action: SessionCmd,
+    },
 }
 
 #[derive(Subcommand)]
@@ -422,6 +433,36 @@ enum IntelCmd {
 }
 
 #[derive(Subcommand)]
+enum SessionCmd {
+    /// List sessions, newest first
+    List {
+        #[arg(long, default_value_t = 20)]
+        limit: i64,
+    },
+    /// Create a session and print its id
+    New {
+        #[arg(long)]
+        title: Option<String>,
+    },
+    /// Show one session and its transcript
+    Show { id: String },
+    /// Rename a session
+    Rename { id: String, title: String },
+    /// Delete a session
+    Delete {
+        id: String,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Export a session transcript as Markdown
+    Export {
+        id: String,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
 enum StateCmd {
     /// Write flows, findings, events and memory as JSON
     Export {
@@ -465,6 +506,12 @@ enum QueueCmd {
 
 #[tokio::main]
 async fn main() {
+    // Piping output to `head`/`less` should end the process quietly, not
+    // panic on a broken stdout pipe.
+    #[cfg(unix)]
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
     if let Err(e) = real_main().await {
         eprintln!("error: {e:#}");
         std::process::exit(1);
@@ -509,6 +556,7 @@ const HELP: &str = concat!(
     "  audit       Validate audit artifacts (findings, coverage ledger)\n",
     "\nData\n",
     "  state       Export or import flows, findings and memory\n",
+    "  session     List, create, rename or delete chat sessions\n",
     "  gc          Compress, prune and vacuum\n",
     "  delete      Permanently remove a flow\n",
     "\nRun unattended\n",
@@ -558,6 +606,8 @@ async fn real_main() -> anyhow::Result<()> {
         return chat::run(
             config,
             chat::Args {
+                session: None,
+                continue_session: false,
                 target: None,
                 scope: None,
                 roles: None,
@@ -733,6 +783,14 @@ async fn real_main() -> anyhow::Result<()> {
             StateCmd::Export { out } => extras::state_export(&config, out)?,
             StateCmd::Import { file, yes } => extras::state_import(&config, &file, yes)?,
         },
+        Cmd::Session { action } => match action {
+            SessionCmd::List { limit } => extras::session_list(&config, limit)?,
+            SessionCmd::New { title } => extras::session_new(&config, title.as_deref())?,
+            SessionCmd::Show { id } => extras::session_show(&config, &id)?,
+            SessionCmd::Rename { id, title } => extras::session_rename(&config, &id, &title)?,
+            SessionCmd::Delete { id, yes } => extras::session_delete(&config, &id, yes)?,
+            SessionCmd::Export { id, out } => extras::session_export(&config, &id, out)?,
+        },
         cmd => {
             match cmd {
                 Cmd::Run {
@@ -797,6 +855,8 @@ async fn real_main() -> anyhow::Result<()> {
                     setup::run(config).await?
                 }
                 Cmd::Chat {
+                    session,
+                    continue_session,
                     target,
                     scope,
                     roles,
@@ -808,6 +868,8 @@ async fn real_main() -> anyhow::Result<()> {
                     chat::run(
                         config,
                         chat::Args {
+                            session,
+                            continue_session,
                             target,
                             scope,
                             roles,
@@ -865,7 +927,8 @@ async fn real_main() -> anyhow::Result<()> {
                 | Cmd::Memory { .. }
                 | Cmd::Skills { .. }
                 | Cmd::Audit { .. }
-                | Cmd::State { .. } => unreachable!("handled above"),
+                | Cmd::State { .. }
+                | Cmd::Session { .. } => unreachable!("handled above"),
             }
         }
     }

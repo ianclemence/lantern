@@ -133,7 +133,10 @@ lantern run --target T --scope S --roles researcher,pentester   # pick the roles
 lantern run --target T --scope S --interactive   # a role may stop and ask you
 lantern ask --target T --scope S --prompt "..."  # instruct in words, not flags
 lantern ask --target T --scope S --file framework.md --dry-run  # a whole framework, free to preview
-lantern chat                                     # full-screen ratatui UI: transcript, sidebar, / palette
+lantern chat                                     # full-screen ratatui UI; sessions persist
+lantern chat -c                                  # resume the most recent session
+lantern chat --session ses_...                   # resume a specific session
+lantern session list|new|show|rename|delete|export
 lantern flows                                    # id, status, target, created, scope
 lantern report <flow-id> [--out report.md]        # markdown, from the database, no model call
 lantern delete <flow-id> --yes                     # permanently remove one flow, every row and file
@@ -198,7 +201,7 @@ that existing installs accept can be published.
 ## Architecture
 
 ```
-lantern-cli     CLI: setup / doctor / run / ask / chat / flows / report / tools / gc / queue / daemon
+lantern-cli     CLI: setup / doctor / run / ask / chat / session / flows / report / tools / gc / queue / daemon
 lantern-agent   roles, prompts, the tool-calling loop, intent parsing, reports
 lantern-tools   native tools, sandboxed host exec, bounded network fetches, the tool registry
 lantern-llm     chat clients (OpenAI-compatible, Anthropic), embeddings, context window
@@ -250,9 +253,9 @@ list - the one below - rather than "whatever the model decides to reach for."
 |---|---|---|
 | orchestrator | turns the objective into a short written plan | - |
 | planner | reorders the plan by risk and effort | - |
-| researcher | passive recon: DNS, TLS, headers, WHOIS, ports, subdomains, WAF/CDN, leaked secrets, API schemas, cloud/container exposure, web search | `dns_lookup`, `subdomain_enum`, `tls_inspect`, `http_probe`, `waf_fingerprint`, `secret_scan`, `api_schema_scan`, `graphql_introspect`, `cloud_bucket_check`, `container_expose_check`, `whois`, `port_scan`, `web_search`, `memory_search`, `memory_store`, `ask_operator`, `plan_patch`, `delegate_task` |
-| coder | reproducible check steps and remediation advice | `memory_search`, `memory_store`, `ask_operator`, `plan_patch`, `code_run`, `secret_scan`, `delegate_task` |
-| pentester | active verification inside scope | `port_scan`, `dir_bruteforce`, `host_nmap`, `host_nikto`, `host_tcpdump`, `host_testssl`, `host_gobuster`, `host_sqlmap`\*, `host_hydra`\*, `host_nuclei`\*, `host_msfconsole`\*, `host_john`\*, `host_amass`\*, `host_getuserspns`\*, `host_getnpusers`\*, `host_crackmapexec`\*, `host_bloodhound`\*, `host_kubehunter`\*, `cloud_bucket_check`, `container_expose_check`, `waf_fingerprint`, `secret_scan`, `memory_search`, `memory_store`, `ask_operator`, `plan_patch`, `delegate_task` |
+| researcher | passive recon: DNS, TLS, headers, WHOIS, ports, subdomains, WAF/CDN, leaked secrets, API schemas, cloud/container exposure, web search | `dns_lookup`, `subdomain_enum`, `tls_inspect`, `http_probe`, `waf_fingerprint`, `secret_scan`, `api_schema_scan`, `graphql_introspect`, `cloud_bucket_check`, `container_expose_check`, `whois`, `port_scan`, `web_search`, `memory_search`, `memory_store`, `ask_operator`, `plan_patch`, `delegate_task`, `skill_list`, `skill_load`, `triage_finding` |
+| coder | reproducible check steps and remediation advice | `memory_search`, `memory_store`, `ask_operator`, `plan_patch`, `code_run`, `secret_scan`, `delegate_task`, `skill_list`, `skill_load`, `triage_finding` |
+| pentester | active verification inside scope | `port_scan`, `dir_bruteforce`, `host_nmap`, `host_nikto`, `host_tcpdump`, `host_testssl`, `host_gobuster`, `host_sqlmap`\*, `host_hydra`\*, `host_nuclei`\*, `host_msfconsole`\*, `host_john`\*, `host_amass`\*, `host_getuserspns`\*, `host_getnpusers`\*, `host_crackmapexec`\*, `host_bloodhound`\*, `host_kubehunter`\*, `cloud_bucket_check`, `container_expose_check`, `waf_fingerprint`, `secret_scan`, `memory_search`, `memory_store`, `ask_operator`, `plan_patch`, `delegate_task`, `skill_load`, `triage_finding` |
 | reflector | judges evidence quality and confidence of every finding | `memory_search`, `ask_operator`, `plan_patch` |
 
 \* requires `--offensive`.
@@ -289,7 +292,7 @@ Blob/GCS bucket allows anonymous listing), `container_expose_check`
 `dir_bruteforce` (built-in 2,419-entry wordlist), `web_search` (DuckDuckGo by
 default; `mode: vulnerability` surfaces matching NVD CVEs first),
 `memory_search`, `memory_store`, `ask_operator` (`--interactive` only),
-`plan_patch`, `delegate_task` (see [Roles and
+`plan_patch`, `delegate_task`, `skill_list`, `skill_load`, `triage_finding` (see [Roles and
 delegation](#roles-and-delegation-a-fixed-pipeline-with-one-bounded-escape-hatch)).
 
 **One sandboxed child, not a host binary**: `code_run` - a single Python
@@ -384,24 +387,35 @@ claim the same job twice; jobs run one at a time, through the exact same
 a server - it opens no listening socket - and SIGINT/SIGTERM both let the
 job in progress finish before it exits.
 
-### Session lifecycle: create, read, update, delete
+### Sessions: create, switch, read, update, delete
 
-A "session" in `lantern chat` is its live settings (`target`, `scope`,
-`roles`, `offensive`, `dry-run`, `steps`) plus whatever flows you run under
-them; each flow it starts is its own row in the database, independent of
-the session that created it.
+A chat session is now a persisted conversation, not just the live settings.
+Its title, working configuration (`target`, `scope`, `roles`, `offensive`,
+`dry-run`, `steps`) and visible transcript are stored in SQLite, so it can be
+switched away from and resumed later. Flows remain separate rows; each flow
+started from chat records the session id in its options, and deleting a flow
+never deletes the conversation that produced it.
 
 | | command | does |
 |---|---|---|
-| **Create** | `/new` | resets the session's settings to blank - nothing already run is deleted. |
-| **Read** | `/flows` | lists recorded flows (id, status, target) - same as `lantern flows` outside chat. |
-| **Update** | `/target`, `/scope`, `/roles`, `/offensive`, `/dry-run`, `/steps` | change one setting of the live session, effective on the next instruction. |
-| **Delete** | `/delete <flow-id> yes` | **permanently** removes one flow: every database row across every table in one transaction, its artifact files, its working directory, its rendered report. Typing just `/delete <flow-id>` shows what would be destroyed and refuses. |
+| **Create** | `/new [title]` | starts a new session immediately; the previous one stays in history with its full transcript. |
+| **Read / switch** | `/sessions` (aliases `/resume`, `/continue`) | opens a picker of sessions, newest first. ↑↓ choose, Enter switch, `n` new, `d` twice to delete, Esc close. |
+| **Update** | `/target`, `/scope`, `/roles`, `/offensive`, `/dry-run`, `/steps`, `/rename <title>` | changes the current session; settings and transcript are saved. |
+| **Delete** | `/delete-session [id]` or `d` in the picker | permanently removes the conversation transcript. Deleting the current session creates a fresh one. |
+| **Flow history** | `/flows` | lists runs (id, status, target); `/delete <flow-id> yes` removes only that flow and its artifacts. |
 
-The same delete is available outside chat as `lantern delete <flow-id>
---yes`. Deleting one flow never touches another - verified both in the
-database layer and live, under a real terminal, with two flows from two
-separate `/new` sessions and only one deleted.
+Outside chat:
+
+```sh
+lantern session list [--limit N]
+lantern session new --title "Q3 nida assessment"
+lantern session show ses_...
+lantern session rename ses_... "new title"
+lantern session delete ses_... --yes
+lantern session export ses_... --out session.md
+lantern chat --session ses_...      # resume one
+lantern chat -c                     # resume the most recent
+```
 
 ## Detectability and the agent's own attack surface
 

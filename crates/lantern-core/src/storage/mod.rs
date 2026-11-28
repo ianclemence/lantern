@@ -54,6 +54,15 @@ impl Db {
                     }
                 }
             }
+            if version >= 1 && version < 5 {
+                // Session linkage for flows created from `lantern chat`.
+                if let Err(e) = conn.execute_batch("ALTER TABLE flows ADD COLUMN session_id TEXT;")
+                {
+                    if !e.to_string().contains("duplicate column name") {
+                        return Err(e.into());
+                    }
+                }
+            }
             if version >= 1 && version < 4 {
                 // Layered memory (L0/L1/L2/L3). The new tables come from the
                 // DDL below; the existing L1 table only needs its new columns.
