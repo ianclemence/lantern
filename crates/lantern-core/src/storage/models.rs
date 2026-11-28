@@ -206,3 +206,101 @@ pub struct QueueJob {
     pub started_at: Option<i64>,
     pub finished_at: Option<i64>,
 }
+
+/// One node in the asset graph.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Asset {
+    pub id: i64,
+    pub flow_id: String,
+    pub kind: String,
+    pub value: String,
+    pub parent_id: Option<i64>,
+    pub attrs: serde_json::Value,
+    pub source: String,
+    pub first_seen: i64,
+    pub last_seen: i64,
+}
+
+/// One goal the autonomous engine is trying to prove.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Goal {
+    pub id: i64,
+    pub flow_id: String,
+    pub text: String,
+    pub status: String,
+    pub priority: i64,
+    pub proof: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// One node in the exploration graph.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExplorationNode {
+    pub id: i64,
+    pub flow_id: String,
+    pub goal_id: Option<i64>,
+    pub parent_id: Option<i64>,
+    pub kind: String,
+    pub state: String,
+    pub title: String,
+    pub payload: serde_json::Value,
+    pub origin: String,
+    pub worker: Option<String>,
+    pub attempts: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// A captured HTTP exchange, linked to findings as evidence.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrafficEvidence {
+    pub id: i64,
+    pub flow_id: String,
+    pub node_id: Option<i64>,
+    pub source: String,
+    pub method: String,
+    pub url: String,
+    pub request_headers: serde_json::Value,
+    pub request_body: String,
+    pub status: i64,
+    pub response_headers: serde_json::Value,
+    pub response_body: String,
+    pub content_type: String,
+    pub request_hash: String,
+    pub response_hash: String,
+    pub request_bytes: i64,
+    pub response_bytes: i64,
+    pub truncated: bool,
+    pub created_at: i64,
+}
+
+/// One binding between a finding and the traffic that supports it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FindingEvidence {
+    pub finding_id: i64,
+    pub traffic_id: i64,
+    pub role: String,
+    pub note: String,
+    pub position: i64,
+}
+
+/// Input for one captured HTTP exchange.
+#[derive(Debug, Clone)]
+pub struct NewTraffic {
+    pub node_id: Option<i64>,
+    pub source: String,
+    pub method: String,
+    pub url: String,
+    pub request_headers: serde_json::Value,
+    pub request_body: String,
+    pub status: i64,
+    pub response_headers: serde_json::Value,
+    pub response_body: String,
+    pub content_type: String,
+    pub request_hash: String,
+    pub response_hash: String,
+    pub request_bytes: i64,
+    pub response_bytes: i64,
+    pub truncated: bool,
+}

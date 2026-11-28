@@ -128,6 +128,11 @@ async fn claim_one(config: &Config) -> anyhow::Result<Option<()>> {
         dry_run: job.dry_run,
         steps: job.steps.map(|s| s as usize),
         interactive: false, // nobody is watching an unattended daemon job
+        autonomous: false,
+        workers: 2,
+        rounds: 6,
+        intent_turns: 8,
+        noise_ms: 200,
     };
 
     match run::run(config.clone(), args).await {

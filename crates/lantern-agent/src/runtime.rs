@@ -92,6 +92,13 @@ pub enum ProgressEvent {
         steps: usize,
         error: bool,
     },
+    /// One autonomous graph event: a goal, intent, worker, fact, finding, or
+    /// proof. The label is stable and the text is already human-readable.
+    Auto {
+        label: String,
+        text: String,
+        ok: bool,
+    },
 }
 
 /// Where progress events go. `None` means nobody is watching.
@@ -137,6 +144,16 @@ pub struct FlowOptions {
     /// boundary into the working set and cross-role memory, so later roles
     /// act on them.
     pub steering: Option<std::sync::Arc<std::sync::Mutex<Vec<String>>>>,
+    /// Run the goal/intent graph engine instead of the fixed role pipeline.
+    pub autonomous: bool,
+    /// Concurrent intent workers.
+    pub workers: usize,
+    /// Planner rounds. Each round may add several intents.
+    pub rounds: usize,
+    /// Model turns allowed for one intent.
+    pub intent_turns: usize,
+    /// Minimum spacing between tool calls to the same host, in milliseconds.
+    pub noise_ms: u64,
 }
 
 // `progress` and `abort` carry no printable state, so they debug as presence.
@@ -158,6 +175,11 @@ impl std::fmt::Debug for FlowOptions {
             .field("progress", &self.progress.is_some())
             .field("abort", &self.abort.is_some())
             .field("steering", &self.steering.is_some())
+            .field("autonomous", &self.autonomous)
+            .field("workers", &self.workers)
+            .field("rounds", &self.rounds)
+            .field("intent_turns", &self.intent_turns)
+            .field("noise_ms", &self.noise_ms)
             .finish()
     }
 }
@@ -191,6 +213,11 @@ impl FlowOptions {
             progress: None,
             abort: None,
             steering: None,
+            autonomous: false,
+            workers: 2,
+            rounds: 6,
+            intent_turns: 8,
+            noise_ms: 200,
         }
     }
 
@@ -206,6 +233,31 @@ impl FlowOptions {
 
     pub fn roles(mut self, roles: Vec<RoleId>) -> Self {
         self.roles = roles;
+        self
+    }
+
+    pub fn autonomous(mut self) -> Self {
+        self.autonomous = true;
+        self
+    }
+
+    pub fn workers(mut self, workers: usize) -> Self {
+        self.workers = workers.max(1);
+        self
+    }
+
+    pub fn rounds(mut self, rounds: usize) -> Self {
+        self.rounds = rounds.max(1);
+        self
+    }
+
+    pub fn intent_turns(mut self, turns: usize) -> Self {
+        self.intent_turns = turns.max(1);
+        self
+    }
+
+    pub fn noise_ms(mut self, ms: u64) -> Self {
+        self.noise_ms = ms;
         self
     }
 }
@@ -278,6 +330,11 @@ pub async fn run_flow(agent: &AgentCtx, opts: FlowOptions) -> anyhow::Result<Flo
             "dry_run": agent.dry_run,
             "directive_chars": opts.directive.as_ref().map(|d| d.chars().count()).unwrap_or(0),
             "session_id": opts.session_id,
+            "autonomous": opts.autonomous,
+            "workers": opts.workers,
+            "rounds": opts.rounds,
+            "intent_turns": opts.intent_turns,
+            "noise_ms": opts.noise_ms,
         }),
     )?;
     agent.db.set_flow_status(&flow_id, "running")?;
@@ -360,6 +417,68 @@ async fn run_inner(
     opts: &FlowOptions,
     order: &[RoleId],
 ) -> anyhow::Result<FlowOutcome> {
+    if opts.autonomous {
+        let started = std::time::Instant::now();
+        let auto = crate::autonomy::run(agent, flow_id, target, scope, opts).await?;
+        let mut warnings = auto.warnings.clone();
+        let open = auto.goals_total.saturating_sub(auto.goals_proven);
+        if open > 0 {
+            warnings.push(format!(
+                "{open} goal(s) remain open; the report lists them as incomplete"
+            ));
+        }
+        let footprint = agent.counters.snapshot();
+        let status = if aborted(opts) {
+            "aborted"
+        } else {
+            "completed"
+        };
+        agent.db.set_flow_status(flow_id, status)?;
+        agent
+            .db
+            .set_flow_stats(flow_id, auto.steps, auto.tool_calls)?;
+        agent.db.set_flow_footprint(
+            flow_id,
+            &json!({
+                "input_tokens": footprint.input_tokens,
+                "output_tokens": footprint.output_tokens,
+                "peak_context": footprint.peak_context,
+                "summarizations": footprint.summarizations,
+                "budget_stops": footprint.budget_stops,
+                "budget": agent.config.token_budget,
+                "autonomous": true,
+                "goals_proven": auto.goals_proven,
+                "goals_total": auto.goals_total,
+            }),
+        )?;
+        let findings_count = agent.db.findings_for_flow(flow_id)?.len();
+        let path = report::write(&agent.config, &agent.db, flow_id)
+            .context("writing the report")
+            .map_err(|e| {
+                warnings.push(format!("report not written: {e:#}"));
+                e
+            })
+            .ok();
+        return Ok(FlowOutcome {
+            flow_id: flow_id.to_string(),
+            plan: auto.summary.clone(),
+            roles: vec![RoleOutcome {
+                role: RoleId::Orchestrator,
+                summary: auto.summary,
+                steps: auto.steps,
+                findings: findings_count,
+                error: None,
+            }],
+            findings: findings_count,
+            steps: auto.steps,
+            tool_calls: auto.tool_calls,
+            report: path,
+            warnings,
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            footprint,
+        });
+    }
+
     let mut tool_ctx = agent
         .tool_ctx(Some(flow_id), opts.offensive)
         .context("creating the flow execution context")?;

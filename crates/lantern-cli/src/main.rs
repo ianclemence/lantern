@@ -76,6 +76,21 @@ enum Cmd {
         /// terminal, set LANTERN_OPERATOR_ANSWER to reply unattended.
         #[arg(long)]
         interactive: bool,
+        /// Run the autonomous goal/intent graph instead of the fixed pipeline
+        #[arg(long)]
+        autonomous: bool,
+        /// Concurrent intent workers in autonomous mode
+        #[arg(long, default_value_t = 2)]
+        workers: usize,
+        /// Planner rounds in autonomous mode
+        #[arg(long, default_value_t = 6)]
+        rounds: usize,
+        /// Model turns allowed for one intent
+        #[arg(long, default_value_t = 8)]
+        intent_turns: usize,
+        /// Minimum spacing between tool calls to one host, in milliseconds
+        #[arg(long, default_value_t = 200)]
+        noise_ms: u64,
     },
     /// Conversational terminal over the assessment flow
     Chat {
@@ -104,6 +119,15 @@ enum Cmd {
         /// Cap model steps per role (can only lower a role's own cap)
         #[arg(long)]
         steps: Option<usize>,
+    },
+    /// Show the asset and exploration graphs for one flow
+    Graph { flow_id: String },
+    /// List or inspect captured HTTP exchanges linked to findings
+    Evidence {
+        flow_id: String,
+        /// Show one captured exchange in full
+        #[arg(long)]
+        id: Option<i64>,
     },
     /// List recorded flows
     Flows {
@@ -527,6 +551,8 @@ const HELP: &str = concat!(
     "  status      Readiness, budget, and activity summary\n",
     "  verify      Verify that the binary matches its signed release\n",
     "  flows       List recorded flows\n",
+    "  graph       Asset and exploration graphs for one flow\n",
+    "  evidence    Captured HTTP exchanges linked to findings\n",
     "  reports     List published reports (~/lantern-reports)\n",
     "  report      Render a stored report\n",
     "  memory      Inspect, search, or consolidate layered memory\n",
@@ -568,6 +594,11 @@ struct PromptInvocation {
     dry_run: bool,
     steps: Option<usize>,
     interactive: bool,
+    autonomous: bool,
+    workers: usize,
+    rounds: usize,
+    intent_turns: usize,
+    noise_ms: u64,
 }
 
 /// Parse `lantern <instruction> [flags]`. The instruction is every bare word
@@ -594,6 +625,11 @@ fn prompt_invocation(argv: &[String]) -> Option<PromptInvocation> {
         dry_run: false,
         steps: None,
         interactive: false,
+        autonomous: true,
+        workers: 2,
+        rounds: 6,
+        intent_turns: 8,
+        noise_ms: 200,
     };
     let mut words = Vec::new();
     let mut i = 1;
@@ -618,6 +654,22 @@ fn prompt_invocation(argv: &[String]) -> Option<PromptInvocation> {
             "--dry-run" => inv.dry_run = true,
             "--offensive" => inv.offensive = true,
             "--interactive" => inv.interactive = true,
+            "--autonomous" => inv.autonomous = true,
+            "--pipeline" => inv.autonomous = false,
+            "--workers" => {
+                inv.workers = value("--workers").and_then(|v| v.parse().ok()).unwrap_or(2)
+            }
+            "--rounds" => inv.rounds = value("--rounds").and_then(|v| v.parse().ok()).unwrap_or(6),
+            "--intent-turns" => {
+                inv.intent_turns = value("--intent-turns")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(8)
+            }
+            "--noise-ms" => {
+                inv.noise_ms = value("--noise-ms")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(200)
+            }
             "--file" => inv.file = value("--file").map(PathBuf::from),
             "--target" => inv.target = value("--target"),
             "--scope" => inv.scope = value("--scope"),
@@ -687,6 +739,11 @@ async fn real_main() -> anyhow::Result<()> {
                 dry_run: inv.dry_run,
                 steps: inv.steps,
                 interactive: inv.interactive,
+                autonomous: inv.autonomous,
+                workers: inv.workers,
+                rounds: inv.rounds,
+                intent_turns: inv.intent_turns,
+                noise_ms: inv.noise_ms,
             },
         )
         .await;
@@ -893,6 +950,11 @@ async fn real_main() -> anyhow::Result<()> {
                     dry_run,
                     steps,
                     interactive,
+                    autonomous,
+                    workers,
+                    rounds,
+                    intent_turns,
+                    noise_ms,
                 } => {
                     config.offensive = config.offensive || offensive;
                     run::run(
@@ -905,6 +967,11 @@ async fn real_main() -> anyhow::Result<()> {
                             dry_run,
                             steps,
                             interactive,
+                            autonomous,
+                            workers,
+                            rounds,
+                            intent_turns,
+                            noise_ms,
                         },
                     )
                     .await?;
@@ -944,6 +1011,8 @@ async fn real_main() -> anyhow::Result<()> {
                     )
                     .await?;
                 }
+                Cmd::Graph { flow_id } => misc::graph(&config, &flow_id)?,
+                Cmd::Evidence { flow_id, id } => misc::evidence(&config, &flow_id, id)?,
                 Cmd::Flows { limit } => misc::flows(&config, limit)?,
                 Cmd::Reports { open } => misc::reports(&config, open)?,
                 Cmd::Report { flow_id, out } => misc::report(&config, &flow_id, out)?,

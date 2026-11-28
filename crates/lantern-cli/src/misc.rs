@@ -193,6 +193,125 @@ pub fn report(config: &Config, flow_id: &str, out: Option<PathBuf>) -> anyhow::R
     Ok(())
 }
 
+pub fn graph(config: &Config, flow_id: &str) -> anyhow::Result<()> {
+    let db = Db::open(&config.paths.db())?;
+    let flow = db
+        .get_flow(flow_id)?
+        .ok_or_else(|| anyhow::anyhow!("no such flow: {flow_id}"))?;
+    println!("flow   : {}", flow.id);
+    println!("target : {}", flow.target);
+    println!("scope  : {}\n", flow.scope);
+
+    let goals = db.goals_for_flow(flow_id)?;
+    println!("goals ({}):", goals.len());
+    for g in &goals {
+        println!("  #{:<3} {:<10} {}", g.id, g.status, clip(&g.text, 100));
+        if let Some(p) = &g.proof {
+            println!("       proof: {}", clip(p, 100));
+        }
+    }
+
+    let assets = db.assets_for_flow(flow_id)?;
+    println!(
+        "
+assets ({}):",
+        assets.len()
+    );
+    for a in &assets {
+        println!("  #{:<3} {:<12} {}", a.id, a.kind, clip(&a.value, 96));
+    }
+
+    let nodes = db.nodes_for_flow(flow_id, None, None, 200)?;
+    println!(
+        "
+exploration ({}):",
+        nodes.len()
+    );
+    for n in nodes.iter().rev() {
+        println!(
+            "  #{:<3} {:<8} {:<9} {}",
+            n.id,
+            n.kind,
+            n.state,
+            clip(&n.title, 96)
+        );
+    }
+    Ok(())
+}
+
+pub fn evidence(config: &Config, flow_id: &str, id: Option<i64>) -> anyhow::Result<()> {
+    let db = Db::open(&config.paths.db())?;
+    let flow = db
+        .get_flow(flow_id)?
+        .ok_or_else(|| anyhow::anyhow!("no such flow: {flow_id}"))?;
+    if let Some(id) = id {
+        let t = db
+            .traffic(id)?
+            .ok_or_else(|| anyhow::anyhow!("no such captured exchange: {id}"))?;
+        if t.flow_id != flow.id {
+            anyhow::bail!("capture {id} does not belong to flow {flow_id}");
+        }
+        println!("{} {} -> {}", t.method, t.url, t.status);
+        println!("captured: {}", timeutil::rfc3339(t.created_at));
+        println!("source  : {}", t.source);
+        println!(
+            "bytes   : request {}, response {}",
+            t.request_bytes, t.response_bytes
+        );
+        println!("req sha : {}", t.request_hash);
+        println!("res sha : {}", t.response_hash);
+        println!(
+            "
+--- request headers ---"
+        );
+        println!("{}", serde_json::to_string_pretty(&t.request_headers)?);
+        if !t.request_body.is_empty() {
+            println!(
+                "
+--- request body ---\n{}",
+                clip(&t.request_body, 4000)
+            );
+        }
+        println!(
+            "
+--- response headers ---"
+        );
+        println!("{}", serde_json::to_string_pretty(&t.response_headers)?);
+        if !t.response_body.is_empty() {
+            println!("\n--- response body ---\n{}", clip(&t.response_body, 8000));
+        }
+        let linked = db.finding_evidence_for_traffic(id)?;
+        if !linked.is_empty() {
+            println!("\n--- linked findings ---");
+            for f in linked {
+                println!("  finding #{} ({})", f.0, f.1);
+            }
+        }
+        return Ok(());
+    }
+    let captures = db.traffic_for_flow(flow_id, 100)?;
+    if captures.is_empty() {
+        println!("no captured exchanges for {flow_id}");
+        return Ok(());
+    }
+    println!(
+        "{:<6} {:<7} {:<48} {:<6} {:<8} SOURCE",
+        "ID", "METHOD", "URL", "STATUS", "BYTES"
+    );
+    for t in captures {
+        println!(
+            "{:<6} {:<7} {:<48} {:<6} {:<8} {}",
+            t.id,
+            t.method,
+            clip(&t.url, 48),
+            t.status,
+            t.response_bytes,
+            t.source
+        );
+    }
+    Ok(())
+}
+
 pub fn tools(config: &Config) -> anyhow::Result<()> {
     let registry = Registry::new(config)?;
     println!("native tools (in-process, no child process):");

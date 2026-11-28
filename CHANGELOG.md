@@ -4,6 +4,52 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.2.0] - 2026-11-29
+
+### Added
+
+- **Autonomous goal/intent engine.** Prompt-first runs and `chat` now default
+  to a closed loop: decompose the instruction into goals, plan concrete
+  intents, run up to `--workers` intents concurrently, and write observations
+  back into linked graphs. `lantern run` keeps the fixed six-role pipeline
+  unless `--autonomous` is passed; `--pipeline` forces it for a prompt-first
+  run. `--rounds`, `--intent-turns`, `--workers`, and `--noise-ms` bound the
+  engine.
+- **Asset and exploration graphs.** Schema v6 adds assets, goals,
+  exploration nodes, edges, anchors, constraints, captured exchanges, finding
+  evidence bindings, and retests. `lantern graph <flow-id>` shows both graphs.
+- **Evidence-backed findings.** In-process HTTP tools now persist the exact
+  request and response, including headers, bodies, byte counts, and SHA-256
+  hashes. Findings bind those captures, and `lantern evidence <flow-id>`
+  lists or prints them.
+- **Fail-closed goal proof.** A finding closes a goal only when it has bound
+  live captured traffic whose host matches the finding asset. An observed
+  `tool_output` fact can also prove a goal when a live exchange backs it.
+  Dismissed findings never prove a goal. Retests are recorded through
+  `record_retest` and appear with the finding.
+- **Prompt-injection framing.** Autonomous workers receive tool output inside
+  a per-run nonce-tagged data frame and are instructed to treat target text as
+  data, never as instructions.
+- **Target noise governor.** Tool calls to one host are spaced by `--noise-ms`
+  across concurrent workers.
+- Duplicate findings with the same normalized title and asset are merged:
+  new captured exchanges are bound to the existing finding instead of
+  recording a second copy. `http_probe` also returns the full response header
+  map to the worker, so evidence text can quote it directly.
+
+### Changed
+
+- Reports add goals, assets, captured evidence, and the exploration graph.
+- Chat shows a live autonomous mode badge and `/auto on|off`; the default is
+  autonomous.
+- `lantern "..."` and `chat` retain the existing provider matrix, so no
+  provider-specific behavior was added to the engine.
+
+### Fixed
+
+- A partial finding is no longer possible: the finding row, traffic bindings,
+  and asset anchors are written in one transaction.
+
 ## [0.1.18] - 2026-11-28
 
 ### Changed

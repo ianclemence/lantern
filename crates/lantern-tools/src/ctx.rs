@@ -122,6 +122,63 @@ impl ToolCtx {
         dir
     }
 
+    /// Persist one captured HTTP exchange as evidence. Bodies are bounded
+    /// before they reach SQLite; the hashes identify the exact stored bytes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn capture_http(
+        &self,
+        source: &str,
+        method: &str,
+        url: &str,
+        request_headers: serde_json::Value,
+        request_body: &str,
+        status: i64,
+        response_headers: serde_json::Value,
+        response_body: &str,
+        content_type: &str,
+        truncated: bool,
+    ) -> anyhow::Result<Option<i64>> {
+        let Some(flow_id) = self.flow_id.as_deref() else {
+            return Ok(None);
+        };
+        use sha2::{Digest, Sha256};
+        let bound = |text: &str| -> String {
+            const MAX: usize = 64 * 1024;
+            if text.len() <= MAX {
+                return text.to_string();
+            }
+            let mut end = MAX;
+            while end > 0 && !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            text[..end].to_string()
+        };
+        let req = bound(request_body);
+        let resp = bound(response_body);
+        let hash = |s: &str| hex::encode(Sha256::digest(s.as_bytes()));
+        let row = lantern_core::storage::models::NewTraffic {
+            node_id: None,
+            source: source.to_string(),
+            method: method.to_string(),
+            url: url.to_string(),
+            request_headers,
+            request_body: req.clone(),
+            status,
+            response_headers,
+            response_body: resp.clone(),
+            content_type: content_type.to_string(),
+            request_hash: hash(&req),
+            response_hash: hash(&resp),
+            request_bytes: request_body.len() as i64,
+            response_bytes: response_body.len() as i64,
+            truncated: truncated
+                || request_body.len() > req.len()
+                || response_body.len() > resp.len(),
+        };
+        let evidence = self.db.add_traffic(flow_id, &row)?;
+        Ok(Some(evidence.id))
+    }
+
     /// Write bytes as a retention-tracked artifact. Path traversal is rejected
     /// and the write counts against the data-root cap.
     pub fn write_artifact(&self, name: &str, bytes: &[u8]) -> anyhow::Result<PathBuf> {

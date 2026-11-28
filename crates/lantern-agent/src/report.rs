@@ -118,6 +118,71 @@ pub fn build(db: &Db, flow_id: &str) -> anyhow::Result<String> {
         ));
     }
 
+    let goals = db.goals_for_flow(flow_id).unwrap_or_default();
+    let assets = db.assets_for_flow(flow_id).unwrap_or_default();
+    let traffic = db.traffic_for_flow(flow_id, 100).unwrap_or_default();
+    if !goals.is_empty() {
+        let proven = goals.iter().filter(|g| g.status == "proven").count();
+        s.push_str(&format!(
+            "{} of {} goal(s) proven; {} asset(s); {} captured exchange(s).\n\n",
+            proven,
+            goals.len(),
+            assets.len(),
+            traffic.len()
+        ));
+    }
+
+    if !goals.is_empty() {
+        s.push_str("## Goals\n\n");
+        s.push_str("| # | Status | Goal | Proof |\n|---|---|---|---|\n");
+        for g in &goals {
+            s.push_str(&format!(
+                "| {} | {} | {} | {} |\n",
+                g.id,
+                g.status,
+                g.text.replace('|', "/"),
+                g.proof.as_deref().unwrap_or("-").replace('|', "/")
+            ));
+        }
+        s.push('\n');
+    }
+
+    if !assets.is_empty() {
+        s.push_str("## Assets\n\n");
+        s.push_str("| ID | Kind | Value | Source |\n|---|---|---|---|\n");
+        for a in &assets {
+            s.push_str(&format!(
+                "| {} | {} | `{}` | {} |\n",
+                a.id,
+                a.kind,
+                a.value.replace('|', "/"),
+                a.source
+            ));
+        }
+        s.push('\n');
+    }
+
+    if !traffic.is_empty() {
+        s.push_str("## Captured evidence\n\n");
+        s.push_str("| ID | Method | URL | Status | Bytes | Response SHA-256 |\n|---|---|---|---|---|---|\n");
+        for t in &traffic {
+            s.push_str(&format!(
+                "| {} | {} | `{}` | {} | {} | `{}` |\n",
+                t.id,
+                t.method,
+                t.url.replace('|', "/"),
+                t.status,
+                t.response_bytes,
+                if t.response_hash.is_empty() {
+                    "-"
+                } else {
+                    &t.response_hash
+                }
+            ));
+        }
+        s.push('\n');
+    }
+
     if findings.is_empty() {
         s.push_str("_No findings were recorded._\n\n");
     } else {
@@ -163,8 +228,56 @@ pub fn build(db: &Db, flow_id: &str) -> anyhow::Result<String> {
                         .unwrap_or_default()
                 ));
             }
+            let retests = db.retests_for_finding(f.id).unwrap_or_default();
+            for (verdict, notes, ts) in retests {
+                s.push_str(&format!(
+                    "- Retest {}: {} — {}\n",
+                    timeutil::rfc3339(ts),
+                    verdict,
+                    notes.replace('\n', " ")
+                ));
+            }
+            let linked = db.traffic_for_finding(f.id).unwrap_or_default();
+            if linked.is_empty() {
+                s.push_str("- Captured evidence: none (this finding cannot prove a goal)\n");
+            } else {
+                s.push_str("- Captured evidence:\n");
+                for t in linked {
+                    s.push_str(&format!(
+                        "  - exchange {}: `{} {}` -> {} ({} bytes, response sha256 `{}`)\n",
+                        t.id,
+                        t.method,
+                        t.url,
+                        t.status,
+                        t.response_bytes,
+                        if t.response_hash.is_empty() {
+                            "-"
+                        } else {
+                            &t.response_hash
+                        }
+                    ));
+                }
+            }
             s.push('\n');
         }
+    }
+
+    let nodes = db
+        .nodes_for_flow(flow_id, None, None, 200)
+        .unwrap_or_default();
+    if !nodes.is_empty() {
+        s.push_str("## Exploration graph\n\n");
+        s.push_str("| Node | Kind | State | Summary |\n|---|---|---|---|\n");
+        for n in nodes.iter().rev() {
+            s.push_str(&format!(
+                "| {} | {} | {} | {} |\n",
+                n.id,
+                n.kind,
+                n.state,
+                n.title.replace('|', "/")
+            ));
+        }
+        s.push('\n');
     }
 
     s.push_str("## Activity\n\n");

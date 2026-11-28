@@ -1,10 +1,13 @@
 # Lantern
 
 Lantern is a security assessment agent for small Linux hosts. It runs a scoped,
-fully audited assessment from the command line. A six-role agent (orchestrator,
-planner, researcher, coder, pentester, and reflector) drives in-process tools
-and an allowlist of host binaries, records its observations in SQLite, and
-writes a deterministic Markdown report.
+fully audited assessment from the command line. Prompt-first runs and `chat`
+use a goal-driven engine: goals decompose into intents, workers claim and
+execute them, and results are written back into linked asset and exploration
+graphs. The fixed six-role pipeline (orchestrator, planner, researcher, coder,
+pentester, and reflector) remains available for predictable, repeatable runs.
+Every observation is stored in SQLite, and every run produces a deterministic
+Markdown report.
 
 > **New to Lantern?** [GETTING_STARTED.md](GETTING_STARTED.md) covers
 > installation, the first run, and how to read the results.
@@ -61,10 +64,10 @@ make && make test                 # release build and full test suite; no API sp
 ./target/release/lantern setup    # provider, model, key, and host tools
 lantern doctor                    # confirm the configuration
 
-lantern "Check TLS and headers on example.com"      # prompt-first; target inferred
-lantern run --dry-run --target example.com --scope example.com   # scripted, no model calls
+lantern "Check TLS and headers on example.com"      # autonomous, prompt-first
+lantern run --dry-run --target example.com --scope example.com   # scripted pipeline
 lantern run --target example.com --scope example.com
-lantern chat                                        # the same flow, conversational
+lantern chat                                        # autonomous conversational UI
 ```
 
 Requires Rust 1.85+ and OpenSSL development headers (`libssl-dev` on
@@ -134,13 +137,17 @@ lantern run --target T --scope S --offensive     # active testing enabled
 lantern run --target T --scope S --dry-run       # same pipeline, no model calls
 lantern run --target T --scope S --roles researcher,pentester
 lantern run --target T --scope S --interactive   # a role may ask a question
-lantern "assess T and check TLS and headers"      # prompt-first; target inferred
+lantern run --target T --scope S --autonomous --workers 2 --rounds 4
+lantern "assess T and check TLS and headers"      # autonomous; target inferred
+lantern "assess T" --pipeline                     # fixed six-role pipeline
 lantern "assess T against the OWASP Top 10"       # long instructions are supported
 lantern chat                                     # full-screen terminal UI; sessions persist
 lantern chat -c                                  # resume the most recent session
 lantern chat --session ses_...                   # resume a specific session
 lantern session list|new|show|rename|delete|export
 lantern flows                                    # id, status, target, created, and scope
+lantern graph <flow-id>                          # goals, assets, and exploration nodes
+lantern evidence <flow-id> [--id N]              # captured request/response evidence
 lantern reports [--open]                         # published reports, newest first
 lantern report <flow-id> [--out report.md]       # Markdown from the database
 lantern delete <flow-id> --yes                   # remove one flow and all its files
@@ -206,10 +213,10 @@ no update that existing installations accept can be published.
 
 ```
 lantern-cli     CLI: setup, doctor, run, chat, sessions, reports, tools, queue, and daemon
-lantern-agent   roles, prompts, the tool-calling loop, intent parsing, reports
+lantern-agent   autonomous goal/intent engine, roles, prompts, reports
 lantern-tools   native tools, sandboxed host exec, bounded network fetches, the tool registry
 lantern-llm     chat clients (OpenAI-compatible, Anthropic), embeddings, context window
-lantern-core    config, device profiling, SQLite storage, budget, scope, retention
+lantern-core    config, device profiling, graph/evidence storage, budget, scope, retention
 ```
 
 The pipeline uses deterministic steps wherever possible. Findings are
@@ -217,6 +224,51 @@ extracted and validated rather than accepted verbatim, reports are rendered
 directly from SQLite without a model call, and `--dry-run` runs the full
 pipeline against a scripted provider, which makes the loop testable without
 incurring API costs.
+
+## Autonomous assessment
+
+Prompt-first runs (`lantern "..."`) and `lantern chat` use the autonomous
+engine by default. `lantern run` uses the fixed pipeline unless
+`--autonomous` is passed; `--pipeline` forces the fixed pipeline for a
+prompt-first run.
+
+The loop is closed:
+
+1. **Goals.** A goals pass turns the instruction and target into a small set
+   of independently verifiable goals and records any explicit allow or deny
+   constraints.
+2. **Intents.** A planner reads the graphs and adds concrete intents. An
+   intent is one testable action a worker can finish in a few model turns.
+3. **Workers.** Up to `--workers` intents run concurrently. Each worker calls
+   the normal tool registry, so scope, the `--offensive` gate, timeouts,
+   output caps, and audit logging apply exactly as they do in a fixed run.
+4. **Write-back.** Workers record observed facts, assets, findings, and
+   captured exchanges. Those writes become the planner's next context.
+5. **Proof.** A goal is marked proven only by evidence: a finding with bound
+   live captured traffic whose host matches the finding asset, or an observed
+   `tool_output` fact backed by a live exchange. A finding without evidence
+   stays visible in the report but cannot close a goal.
+
+The two graphs are stored in SQLite alongside the existing flow tables:
+
+- The **asset graph** records hosts, URLs, IP addresses, endpoints, services,
+  and technologies.
+- The **exploration graph** records goals, intents, facts, findings, and proof
+  edges. Assets and graph nodes are linked through anchors.
+
+Every HTTP exchange captured by an in-process tool stores the method, URL,
+request headers and body, response status, response headers and body, byte
+counts, and SHA-256 hashes. `lantern evidence <flow-id>` lists them;
+`lantern evidence <flow-id> --id N` prints one in full. `lantern graph
+<flow-id>` prints the goals, assets, and exploration nodes.
+
+Autonomous runs are bounded by `--rounds`, `--intent-turns`, and
+`--workers`. `--noise-ms` sets the minimum spacing between tool calls to one
+host. The engine also frames every tool result with a per-run nonce and
+instructs workers to treat target text as data, never as instructions.
+
+`lantern "..."` and `chat` accept the same provider matrix as `lantern run`,
+so the autonomous engine has no provider-specific logic.
 
 ## Roles and delegation
 
@@ -436,11 +488,14 @@ happens:
   http://127.0.0.1:8765/`. When the call returns, the running line is replaced
   by its result, duration, and a short summary (`✓ tool · 65ms · 200 OK`).
 - Delegated sub-tasks are nested under the parent task.
-- The activity bar shows the active role, current action, live step, tool, and
-  token counts, elapsed time, and a moving progress indicator.
+- Autonomous runs also show goal decomposition, new intents, worker claims,
+  recorded facts, findings, and goal proofs as they occur.
+- The activity bar shows the active role or worker, current action, live step,
+  tool, and token counts, elapsed time, and a moving progress indicator.
 
 The sidebar repeats this information under `RUNNING` and `ACTIVITY`, which is
-useful when the transcript is scrolled back. Reports are written separately to
+useful when the transcript is scrolled back. `/auto on` and `/auto off` switch
+the chat session between the autonomous engine and the fixed pipeline. Reports are written separately to
 `~/lantern-reports/<target>/<timestamp>_<flow>.md`. `lantern reports` lists
 them, and `lantern reports --open` opens the folder.
 

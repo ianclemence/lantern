@@ -11,7 +11,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.18"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.85"
 license = "Apache-2.0"
@@ -29,6 +29,7 @@ lantern-skills = { path = "crates/lantern-skills" }
 lantern-release = { path = "crates/lantern-release" }
 
 # async runtime
+futures = "0.3"
 tokio = { version = "1.45", features = [
     "rt-multi-thread",
     "macros",

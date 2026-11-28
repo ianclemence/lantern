@@ -3,6 +3,7 @@
 //! One connection is deliberate: it keeps the resident set small on an 8 GB
 //! host and WAL still lets readers proceed while a writer holds the lock.
 
+pub mod graph;
 pub mod models;
 pub mod queries;
 pub mod schema;

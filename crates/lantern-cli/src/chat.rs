@@ -289,6 +289,11 @@ const COMMANDS: &[PaletteCmd] = &[
         needs_args: true,
     },
     PaletteCmd {
+        name: "auto",
+        desc: "autonomous goal/intent loop on|off",
+        needs_args: true,
+    },
+    PaletteCmd {
         name: "effort",
         desc: "reasoning effort (off…max, default)",
         needs_args: false,
@@ -666,6 +671,8 @@ struct Ui {
     flows: usize,
     usage: Option<UsageSummary>,
     tick: usize,
+    /// Run new instructions through the goal/intent graph.
+    autonomous: bool,
     /// True while model text is being appended to the last entry, so a
     /// multi-step answer reads as one streaming block instead of a stack of
     /// near-empty bubbles.
@@ -708,6 +715,7 @@ impl Ui {
             flows: 0,
             usage: None,
             tick: 0,
+            autonomous: true,
             streaming: false,
             startup,
         }
@@ -848,6 +856,9 @@ impl Ui {
                 ProgressEvent::DelegateFinished { .. } => {
                     run.last_action = "sub-task finished".into();
                 }
+                ProgressEvent::Auto { label, text, .. } => {
+                    run.last_action = format!("{label}: {text}");
+                }
             }
         }
         match ev {
@@ -943,6 +954,19 @@ impl Ui {
                 self.seal_stream();
                 self.trail.push(delegate_finished_line(steps, error));
                 self.push(Kind::System, delegate_finished_line(steps, error));
+            }
+            ProgressEvent::Auto { label, text, ok } => {
+                let kind = match label.as_str() {
+                    "finding" => Kind::Finding,
+                    "proof" => Kind::Success,
+                    "tool" | "worker" => Kind::Tool,
+                    _ => Kind::System,
+                };
+                self.trail.push(format!("{label}: {}", clip(&text, 48)));
+                self.push(
+                    if ok { kind } else { Kind::Error },
+                    format!("{label}: {text}"),
+                );
             }
         }
         while self.trail.len() > TRAIL_CAP {
@@ -1331,6 +1355,15 @@ fn draw_header(ui: &Ui, frame: &mut Frame, area: Rect, compact: bool) {
             Span::raw(" "),
             mode_badge(ui),
         ];
+        if ui.autonomous {
+            spans.push(Span::styled(
+                " AUTO ",
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(ACCENT)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
         if area.width < 54 {
             if let Some(target) = &ui.session.target {
                 spans.push(Span::styled(
@@ -1412,6 +1445,15 @@ fn draw_header(ui: &Ui, frame: &mut Frame, area: Rect, compact: bool) {
     }
 
     let mut right = vec![mode_badge(ui)];
+    if ui.autonomous {
+        right.push(Span::styled(
+            " AUTO ",
+            Style::default()
+                .fg(Color::Black)
+                .bg(ACCENT)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
     if ui.session.offensive && !ui.session.dry_run {
         right.push(Span::styled(" gated ", Style::default().fg(RED)));
     }
@@ -2500,6 +2542,10 @@ fn draw_help(ui: &Ui, frame: &mut Frame, area: Rect) {
         row("offensive on|off", "gated tools for this session"),
         row("dry-run on|off", "scripted provider, nothing spent"),
         row("steps <n>", "cap steps per role"),
+        row(
+            "auto on|off",
+            "autonomous goal/intent loop for new instructions",
+        ),
         row("new [title]", "start a fresh session (history is kept)"),
         row("sessions", "switch sessions (aliases /resume, /continue)"),
         row("rename <title>", "rename the current session"),
@@ -2602,11 +2648,15 @@ fn start_flow(
         ui.notice(note);
         return;
     }
-    let roles = match crate::run::parse_roles(ui.session.roles.as_deref()) {
-        Ok(r) => r,
-        Err(e) => {
-            ui.notice(format!("roles rejected: {e:#} (/roles to fix)"));
-            return;
+    let roles = if ui.autonomous {
+        Vec::new()
+    } else {
+        match crate::run::parse_roles(ui.session.roles.as_deref()) {
+            Ok(r) => r,
+            Err(e) => {
+                ui.notice(format!("roles rejected: {e:#} (/roles to fix)"));
+                return;
+            }
         }
     };
 
@@ -2637,6 +2687,12 @@ fn start_flow(
     opts.extra_steps = parsed.step_boosts();
     opts.engagement_profile = parsed.engagement_profile;
     opts.directive = Some(instruction.to_string());
+    opts.autonomous = ui.autonomous;
+    if ui.autonomous {
+        opts.workers = 2;
+        opts.rounds = 6;
+        opts.intent_turns = 8;
+    }
 
     let (progress_tx, progress_rx) = tokio::sync::mpsc::unbounded_channel();
     opts.progress = Some(Arc::new(move |ev| {
@@ -2924,6 +2980,26 @@ fn run_command(
                 }
                 ui.push(Kind::System, lines.join("\n"));
             }
+        }
+        "auto" => {
+            match args.first().map(|s| s.to_ascii_lowercase()).as_deref() {
+                None => ui.notice(format!(
+                    "autonomous mode is {} (use /auto on or /auto off)",
+                    if ui.autonomous { "on" } else { "off" }
+                )),
+                Some("on") => {
+                    ui.autonomous = true;
+                    ui.notice(
+                        "autonomous mode on: instructions run as goals -> intents -> workers",
+                    );
+                }
+                Some("off") => {
+                    ui.autonomous = false;
+                    ui.notice("autonomous mode off: instructions run the fixed role pipeline");
+                }
+                Some(other) => ui.notice(format!("/auto takes on or off, not {other}")),
+            }
+            return Ok(false);
         }
         "reports" => {
             ui.push(Kind::System, crate::misc::reports_text(config, 12)?);

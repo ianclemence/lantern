@@ -6,7 +6,7 @@
 //! - Embeddings live as little-endian f32 BLOBs; similarity is computed in Rust.
 //! - FTS5 gives keyword search; it degrades to `LIKE` if unavailable.
 
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 pub const DDL: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -216,6 +216,139 @@ CREATE TABLE IF NOT EXISTS queue (
     finished_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_queue_status ON queue(status, created_at);
+
+-- ---------------------------------------------------------------------------
+-- v6: the asset graph, the exploration graph, and evidence-backed findings.
+--
+-- A flow owns both graphs. Assets are what exists; exploration nodes are what
+-- was tried and what it produced. Edges and anchors preserve the lineage so a
+-- report can explain not only a finding, but the path that found it.
+-- ---------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS assets (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    flow_id    TEXT NOT NULL REFERENCES flows(id) ON DELETE CASCADE,
+    kind       TEXT NOT NULL,
+    value      TEXT NOT NULL,
+    parent_id  INTEGER REFERENCES assets(id) ON DELETE SET NULL,
+    attrs      TEXT NOT NULL DEFAULT '{}',
+    source     TEXT NOT NULL DEFAULT 'tool',
+    first_seen INTEGER NOT NULL,
+    last_seen  INTEGER NOT NULL,
+    UNIQUE (flow_id, kind, value)
+);
+CREATE INDEX IF NOT EXISTS idx_assets_flow ON assets(flow_id, kind);
+CREATE INDEX IF NOT EXISTS idx_assets_parent ON assets(parent_id);
+
+CREATE TABLE IF NOT EXISTS goals (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    flow_id    TEXT NOT NULL REFERENCES flows(id) ON DELETE CASCADE,
+    text       TEXT NOT NULL,
+    status     TEXT NOT NULL DEFAULT 'open',
+    priority   INTEGER NOT NULL DEFAULT 5,
+    proof      TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_goals_flow ON goals(flow_id, status);
+
+CREATE TABLE IF NOT EXISTS exploration_nodes (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    flow_id    TEXT NOT NULL REFERENCES flows(id) ON DELETE CASCADE,
+    goal_id    INTEGER REFERENCES goals(id) ON DELETE SET NULL,
+    parent_id  INTEGER REFERENCES exploration_nodes(id) ON DELETE SET NULL,
+    kind       TEXT NOT NULL,
+    state      TEXT NOT NULL DEFAULT 'open',
+    title      TEXT NOT NULL,
+    payload    TEXT NOT NULL DEFAULT '{}',
+    origin     TEXT NOT NULL DEFAULT 'agent',
+    worker     TEXT,
+    attempts   INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_nodes_flow ON exploration_nodes(flow_id, kind, state);
+CREATE INDEX IF NOT EXISTS idx_nodes_goal ON exploration_nodes(goal_id);
+CREATE INDEX IF NOT EXISTS idx_nodes_parent ON exploration_nodes(parent_id);
+
+CREATE TABLE IF NOT EXISTS exploration_edges (
+    flow_id TEXT NOT NULL REFERENCES flows(id) ON DELETE CASCADE,
+    src_id  INTEGER NOT NULL REFERENCES exploration_nodes(id) ON DELETE CASCADE,
+    dst_id  INTEGER NOT NULL REFERENCES exploration_nodes(id) ON DELETE CASCADE,
+    rel     TEXT NOT NULL,
+    PRIMARY KEY (flow_id, src_id, rel, dst_id)
+);
+CREATE INDEX IF NOT EXISTS idx_edges_dst ON exploration_edges(dst_id, rel);
+
+CREATE TABLE IF NOT EXISTS exploration_anchors (
+    node_id  INTEGER NOT NULL REFERENCES exploration_nodes(id) ON DELETE CASCADE,
+    asset_id INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    PRIMARY KEY (node_id, asset_id)
+);
+CREATE INDEX IF NOT EXISTS idx_anchors_asset ON exploration_anchors(asset_id);
+
+CREATE TABLE IF NOT EXISTS constraints (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    flow_id    TEXT NOT NULL REFERENCES flows(id) ON DELETE CASCADE,
+    kind       TEXT NOT NULL,
+    text       TEXT NOT NULL,
+    origin     TEXT NOT NULL DEFAULT 'goals',
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_constraints_flow ON constraints(flow_id, kind);
+
+-- One captured HTTP exchange. Bodies are bounded at capture time; the hashes
+-- let a finding prove which exact exchange it quotes even if the row is later
+-- compacted or the target changes.
+CREATE TABLE IF NOT EXISTS traffic (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    flow_id          TEXT NOT NULL REFERENCES flows(id) ON DELETE CASCADE,
+    node_id          INTEGER REFERENCES exploration_nodes(id) ON DELETE SET NULL,
+    source           TEXT NOT NULL DEFAULT 'tool',
+    method           TEXT NOT NULL,
+    url              TEXT NOT NULL,
+    request_headers  TEXT NOT NULL DEFAULT '{}',
+    request_body     TEXT NOT NULL DEFAULT '',
+    status           INTEGER NOT NULL DEFAULT 0,
+    response_headers TEXT NOT NULL DEFAULT '{}',
+    response_body    TEXT NOT NULL DEFAULT '',
+    content_type     TEXT NOT NULL DEFAULT '',
+    request_hash     TEXT NOT NULL DEFAULT '',
+    response_hash    TEXT NOT NULL DEFAULT '',
+    request_bytes    INTEGER NOT NULL DEFAULT 0,
+    response_bytes   INTEGER NOT NULL DEFAULT 0,
+    truncated        INTEGER NOT NULL DEFAULT 0,
+    created_at       INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_traffic_flow ON traffic(flow_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_traffic_node ON traffic(node_id);
+
+CREATE TABLE IF NOT EXISTS finding_traffic (
+    finding_id INTEGER NOT NULL REFERENCES findings(id) ON DELETE CASCADE,
+    traffic_id INTEGER NOT NULL REFERENCES traffic(id) ON DELETE CASCADE,
+    role       TEXT NOT NULL DEFAULT 'supporting',
+    note       TEXT NOT NULL DEFAULT '',
+    position   INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (finding_id, traffic_id)
+);
+CREATE INDEX IF NOT EXISTS idx_finding_traffic ON finding_traffic(finding_id, position);
+
+CREATE TABLE IF NOT EXISTS finding_assets (
+    finding_id INTEGER NOT NULL REFERENCES findings(id) ON DELETE CASCADE,
+    asset_id   INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    PRIMARY KEY (finding_id, asset_id)
+);
+
+CREATE TABLE IF NOT EXISTS finding_retests (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    finding_id INTEGER NOT NULL REFERENCES findings(id) ON DELETE CASCADE,
+    status     TEXT NOT NULL DEFAULT 'completed',
+    verdict    TEXT NOT NULL DEFAULT 'inconclusive',
+    notes      TEXT NOT NULL DEFAULT '',
+    traffic_id INTEGER REFERENCES traffic(id) ON DELETE SET NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_retests_finding ON finding_retests(finding_id, id DESC);
 "#;
 
 pub const PRAGMAS: &[(&str, &str)] = &[

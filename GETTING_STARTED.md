@@ -150,11 +150,22 @@ lantern run --dry-run --target example.com --scope "example.com"
 
 The run completes quickly, writes a report, and incurs no API cost.
 
-**Then run the read-only assessment.** `--scope` is the hard boundary:
+**Then run the read-only assessment.** `--scope` is the hard boundary. The
+autonomous engine is the default for a prompt-first run:
 
 ```sh
-lantern run --target example.com --scope "example.com"
+lantern "Check TLS and headers on example.com"
 ```
+
+The same engine can be started explicitly, with concurrency controls:
+
+```sh
+lantern run --autonomous --workers 2 --rounds 4 \
+            --target example.com --scope example.com
+```
+
+`lantern run` without `--autonomous` uses the fixed six-role pipeline. Add
+`--pipeline` to a prompt-first instruction for the same behavior.
 
 If the target resolves through a CDN or changes addresses, add the resolved
 addresses to `--scope` as `/32` entries, for example after checking them with
@@ -182,21 +193,23 @@ and is logged with its full argument array.
 Common variations:
 
 ```sh
-lantern run ... --roles researcher,pentester   # subset of the pipeline
+lantern run ... --roles researcher,pentester   # subset of the fixed pipeline
 lantern run ... --steps 4                      # cap model steps per role
 lantern run ... --interactive                  # roles may ask a question
 LANTERN_OPERATOR_ANSWER="yes" lantern run ...  # answer unattended
+lantern run ... --autonomous --workers 2       # goal/intent engine
 lantern "Check TLS and headers on example.com, defensive only"
 lantern "Assess shop.example.com for the OWASP Top 10"
-lantern chat                                   # conversational interface
+lantern "Assess example.com" --pipeline        # fixed pipeline from a prompt
+lantern chat                                   # autonomous conversational UI
 ```
 
 Prompt-first runs (`lantern "..."`) and `lantern chat` infer the target and a
 narrow scope from the instruction. Explicit `--target` and `--scope` on
-`lantern run` take precedence. The full instruction is stored with the flow,
-and each role sees the beginning of it, so a 35-section framework fits within
-the 6,000-token working set. Before anything runs, an intent card summarizes
-what Lantern understood.
+`lantern run` take precedence. The full instruction is stored with the flow.
+The goal pass uses it, and fixed-pipeline roles see its beginning, so a
+35-section framework fits within the 6,000-token working set. Before anything
+runs, an intent card summarizes what Lantern understood.
 
 A prompt can narrow `--offensive`, but it cannot enable it. If the instruction
 asks for exploitation without the flag, Lantern performs reconnaissance and
@@ -204,15 +217,23 @@ reports that the flag is required. If the flag is set and the prompt is
 defensive only, the prompt takes precedence. This rule also applies to text
 the agent retrieves from a page, not only to operator input.
 
-Within that limit, a prompt can influence the pipeline budget. Roles named by
-the instruction's vocabulary are selected unless `--roles` is passed
+Within that limit, a prompt can influence the fixed pipeline's budget. Roles
+named by the instruction's vocabulary are selected unless `--roles` is passed
 explicitly. A role whose territory the instruction repeatedly mentions can
 earn up to four additional tool-calling steps over its default; the
 `roles` and `step budget` lines in the intent card report the result. A single
 mention of a topic such as GraphQL, IAM roles, Kerberoasting, JWT, or
 container escape is enough to direct the pentester role's attention there.
 Repeating keywords cannot create an unbounded budget, and an explicit
-`--steps` value remains the hard ceiling.
+`--steps` value remains the hard ceiling. This budget shaping applies when the
+fixed pipeline is used (`lantern run` or `--pipeline`).
+
+The autonomous engine has its own controls. `--workers` sets how many intents
+run concurrently, `--rounds` caps planner rounds, `--intent-turns` caps model
+turns for one intent, and `--noise-ms` spaces tool calls to the same host. A
+goal closes only when a finding or observed fact is backed by a live captured
+exchange; `lantern graph <flow-id>` and `lantern evidence <flow-id>` expose the
+graphs and captures.
 
 The instruction can also shape how the model is told to reason. Lantern
 detects an engagement profile from the same vocabulary (web application, API,
@@ -223,11 +244,12 @@ lists checks this build cannot perform. This lets the model report a missing
 capability instead of describing a GraphQL or IAM-policy check it did not
 perform. Instructions without a strong signal receive no addendum.
 
-`chat` provides the same flow in a full-screen terminal interface. It keeps
-the conversation in the session transcript while showing status, current role,
-tool activity, and an input line. `/target`, `/scope`, `/roles`, `/offensive`,
-`/dry-run`, and `/steps` configure the session; any other input is treated as
-an instruction. If the instruction requests active testing and the session does
+`chat` provides the same engine in a full-screen terminal interface. It keeps
+the conversation in the session transcript while showing status, current role
+or worker, tool activity, and an input line. `/target`, `/scope`, `/roles`,
+`/offensive`, `/dry-run`, and `/steps` configure the session. `/auto on` and
+`/auto off` switch between the autonomous engine and the fixed pipeline; the
+default is autonomous. Any other input is treated as an instruction. If the instruction requests active testing and the session does
 not permit it, an inline approval card appears: `1` allows it for one flow,
 while `2` or Esc keeps reconnaissance. A line typed during a flow is queued for
 roles that have not started. Esc stops the flow at the next step boundary, and
@@ -238,6 +260,9 @@ for questions in chat, so flows run non-interactively there.
 
 ```sh
 lantern flows                       # ID, status, target, created, and scope
+lantern graph flw_...               # goals, assets, and exploration nodes
+lantern evidence flw_...            # captured request/response evidence
+lantern evidence flw_... --id 7     # one exchange in full
 lantern reports                     # published reports, newest first
 lantern report flw_1a0eb8865620000  # Markdown to stdout
 lantern report flw_1a0eb8865620000 --out report.md

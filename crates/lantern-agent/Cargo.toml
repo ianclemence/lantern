@@ -11,6 +11,7 @@ lantern-core.workspace = true
 lantern-llm.workspace = true
 lantern-tools.workspace = true
 lantern-skills.workspace = true
+futures.workspace = true
 tokio.workspace = true
 reqwest.workspace = true
 serde.workspace = true

@@ -108,9 +108,11 @@ impl Tool for HttpProbe {
                     "Accept",
                     "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
                 )
-                .header("Accept-Language", "en-US,en;q=0.8");
+                .header("Accept-Language", "en-US,en;q=0.8")
+                .build()?;
+            let request_headers = headers_json(req.headers());
 
-            let resp = match req.send().await {
+            let resp = match ctx.http.execute(req).await {
                 Ok(r) => r,
                 Err(e) => {
                     return Ok(ToolOutput::failed(format!("request to {url} failed: {e}")));
@@ -197,6 +199,24 @@ impl Tool for HttpProbe {
                 tech.push(x);
             }
 
+            let response_headers = headers_json(&headers);
+            let content_type = header_str("content-type").unwrap_or_default();
+            let traffic_id = ctx
+                .capture_http(
+                    "http_probe",
+                    &method,
+                    &url,
+                    request_headers,
+                    "",
+                    i64::from(code),
+                    response_headers.clone(),
+                    &body,
+                    &content_type,
+                    body_truncated,
+                )
+                .ok()
+                .flatten();
+
             let elapsed = started.elapsed().as_millis() as u64;
             let summary = format!(
                 "{method} {url} -> {code} {} in {elapsed} ms{}{}",
@@ -222,6 +242,7 @@ impl Tool for HttpProbe {
                     "status": code,
                     "reason": status.canonical_reason(),
                     "redirected": redirected,
+                    "headers": response_headers,
                     "server": header_str("server"),
                     "content_type": header_str("content-type"),
                     "content_length": header_str("content-length").and_then(|v| v.parse::<u64>().ok()),
@@ -234,10 +255,29 @@ impl Tool for HttpProbe {
                     "insecure_cookies": insecure_cookies.len(),
                     "technologies": tech,
                     "duration_ms": elapsed,
+                    "traffic_id": traffic_id,
                 }),
             ))
         })
     }
+}
+
+fn headers_json(headers: &reqwest::header::HeaderMap) -> serde_json::Value {
+    let mut map = serde_json::Map::new();
+    for (name, value) in headers.iter() {
+        let key = name.as_str().to_ascii_lowercase();
+        let value = value.to_str().unwrap_or("").to_string();
+        match map.get_mut(&key) {
+            Some(serde_json::Value::String(existing)) => {
+                existing.push_str(", ");
+                existing.push_str(&value);
+            }
+            _ => {
+                map.insert(key, serde_json::Value::String(value));
+            }
+        }
+    }
+    serde_json::Value::Object(map)
 }
 
 #[cfg(test)]

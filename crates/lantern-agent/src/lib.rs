@@ -5,6 +5,7 @@
 //! The crate has no HTTP server and no threads of its own - everything runs on
 //! the caller's tokio runtime so the device stays responsive.
 
+pub mod autonomy;
 pub mod ctx;
 pub mod findings;
 pub mod intent;

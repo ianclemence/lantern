@@ -28,6 +28,11 @@ pub struct Args {
     pub dry_run: bool,
     pub steps: Option<usize>,
     pub interactive: bool,
+    pub autonomous: bool,
+    pub workers: usize,
+    pub rounds: usize,
+    pub intent_turns: usize,
+    pub noise_ms: u64,
 }
 
 /// Anything far beyond a long framework prompt is a paste accident, not an
@@ -220,6 +225,17 @@ pub async fn run(config: Config, args: Args) -> anyhow::Result<()> {
     opts.extra_steps = step_boosts;
     opts.engagement_profile = parsed.engagement_profile;
     opts.directive = Some(prompt);
+    if args.autonomous {
+        opts.autonomous = true;
+        opts.workers = args.workers.max(1);
+        opts.rounds = args.rounds.max(1);
+        opts.intent_turns = args.intent_turns.max(1);
+        opts.noise_ms = args.noise_ms;
+        println!(
+            "mode        : autonomous goal/intent engine ({} worker(s), {} planner round(s))\n",
+            opts.workers, opts.rounds
+        );
+    }
 
     if args.interactive {
         println!("operator questions ENABLED (--interactive): roles may pause for your answer\n");

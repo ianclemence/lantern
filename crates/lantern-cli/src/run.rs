@@ -13,6 +13,11 @@ pub struct Args {
     pub dry_run: bool,
     pub steps: Option<usize>,
     pub interactive: bool,
+    pub autonomous: bool,
+    pub workers: usize,
+    pub rounds: usize,
+    pub intent_turns: usize,
+    pub noise_ms: u64,
 }
 
 pub(crate) fn parse_roles(spec: Option<&str>) -> anyhow::Result<Vec<RoleId>> {
@@ -56,7 +61,11 @@ pub async fn run(config: Config, args: Args) -> anyhow::Result<()> {
         );
     }
 
-    let roles = parse_roles(args.roles.as_deref())?;
+    let roles = if args.autonomous {
+        Vec::new()
+    } else {
+        parse_roles(args.roles.as_deref())?
+    };
     let agent = AgentCtx::new(config, &args.scope, args.dry_run)?;
     let scope = agent.scope.render();
     let mut opts = FlowOptions::new(&args.target, &scope)
@@ -64,6 +73,13 @@ pub async fn run(config: Config, args: Args) -> anyhow::Result<()> {
         .interactive(args.interactive)
         .roles(roles);
     opts.max_steps = args.steps;
+    if args.autonomous {
+        opts.autonomous = true;
+        opts.workers = args.workers.max(1);
+        opts.rounds = args.rounds.max(1);
+        opts.intent_turns = args.intent_turns.max(1);
+        opts.noise_ms = args.noise_ms;
+    }
 
     if args.interactive {
         println!("operator questions ENABLED (--interactive): roles may pause for your answer\n");

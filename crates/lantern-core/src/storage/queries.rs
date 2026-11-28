@@ -383,6 +383,19 @@ impl Db {
         })
     }
 
+    pub fn finding(&self, id: i64) -> Result<Option<Finding>> {
+        self.with(|c| {
+            Ok(c.query_row(
+                "SELECT id, flow_id, ts, title, severity, asset, port, proto, description,
+                        evidence, remediation, confidence, judge, status
+                 FROM findings WHERE id = ?1",
+                params![id],
+                Self::finding_from_row,
+            )
+            .optional()?)
+        })
+    }
+
     pub fn findings_for_flow(&self, flow_id: &str) -> Result<Vec<Finding>> {
         self.with(|c| {
             let mut st = c.prepare(
