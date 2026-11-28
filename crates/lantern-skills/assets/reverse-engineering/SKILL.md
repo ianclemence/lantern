@@ -5,11 +5,10 @@ description: Reverse engineer shipped binaries, firmware, archives, JavaScript/E
 
 # Reverse Engineering with REA
 
-Lantern assesses systems. REA — https://github.com/morluto/rea, published as
-the `rea-agents` npm package — is the local reverse-engineering engine that
-answers questions about artifacts lantern cannot read as source. It runs on the
-same machine, returns evidence and explicit unknowns, and never sends a sample
-to a third party.
+Lantern assesses systems. REA, published as the `rea-agents` npm package, is
+the local reverse-engineering engine that answers questions about artifacts
+lantern cannot read as source. It runs on the same machine, returns evidence
+and explicit unknowns, and never sends a sample to a third party.
 
 Use the real REA tool; do not re-implement its analysis in lantern. This skill
 teaches the routing, the evidence contract and the hand-off back into a lantern

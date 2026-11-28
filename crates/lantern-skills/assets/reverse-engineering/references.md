@@ -1,7 +1,7 @@
 # REA reference and lantern integration recipes
 
-REA is the tool at https://github.com/morluto/rea, published on npm as
-`rea-agents`. Pin the version you used in the report.
+REA is published on npm as `rea-agents`. Pin the version you used in the
+report.
 
 Exact command shapes, output handling and the evidence contract. Run
 `rea capabilities` for the inventory of the installed version; command names

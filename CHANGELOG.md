@@ -4,6 +4,14 @@ All notable changes to lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.1.9] - 2026-11-28
+
+### Changed
+
+- Documentation and embedded skill text no longer name upstream repositories;
+  all required credits, licenses and change notices live only in
+  `THIRD_PARTY_NOTICES.md`.
+
 ## [0.1.8] - 2026-11-28
 
 ### Added
@@ -14,8 +22,8 @@ entry for the version being released, so the heading format matters:
   and served by `skill_list`/`skill_load` and `lantern skills list|show`.
   `skill_load` now accepts nested companion paths and the runtime gives skill
   results room in the working set instead of the 700-character tool clip.
-  Credit and change notice: CC BY 4.0, Sachin Sharma / Claude-BugHunter, as
-  recorded in `THIRD_PARTY_NOTICES.md`.
+  Required credit, license and change notice are recorded in
+  `THIRD_PARTY_NOTICES.md`.
 - **Engagement state and scope**: `lantern engagement init|list|show`,
   `lantern scope import` for JSON and text scope documents (fail-closed on
   ambiguous entries), persisted under the data root with an evidence folder.
@@ -86,10 +94,9 @@ entry for the version being released, so the heading format matters:
     with companion material for memory safety, AI/LLM targets, web protocols,
     client-side code, supply chain, cloud/deployment, RPC/messaging, resource
     exhaustion, data isolation, desktop/mobile/local IPC and validation.
-  - `reverse-engineering`: how to use the REA engine
-    (https://github.com/morluto/rea) for shipped binaries, firmware, archives,
-    JavaScript/Electron apps, Android packages and managed assemblies, and how
-    to convert its Evidence into lantern findings.
+  - `reverse-engineering`: how to use the REA engine for shipped binaries,
+    firmware, archives, JavaScript/Electron apps, Android packages and managed
+    assemblies, and how to convert its Evidence into lantern findings.
   - `socratic-tutor`: structured operator training with a skill map, spaced
     review and a final assessment.
 - **`offensive-testing`** skill: an authorised adversary-simulation workflow

@@ -572,10 +572,9 @@ nothing until it is needed):
   companion material for memory safety, AI/LLM targets, web protocols,
   client-side code, supply chain, cloud/deployment, RPC/messaging, resource
   exhaustion, data isolation, desktop/mobile/local IPC and validation.
-- `reverse-engineering` - how to use the local REA engine
-  (https://github.com/morluto/rea) on shipped binaries, firmware, archives,
-  JavaScript/Electron apps, Android packages and managed assemblies, and how to
-  convert its Evidence into lantern findings.
+- `reverse-engineering` - how to use the local REA engine on shipped binaries,
+  firmware, archives, JavaScript/Electron apps, Android packages and managed
+  assemblies, and how to convert its Evidence into lantern findings.
 - `offensive-testing` - lantern's own methodology and seven-question gate.
 - **85 ported offensive-security playbooks** (`hunt-*`, `bb-methodology`,
   `bug-bounty`, `security-arsenal`, `web2-recon`, `offensive-osint`,
@@ -608,9 +607,6 @@ of narrating a check it never ran.
 
 ## License
 
-Apache-2.0. The embedded offensive-security skill library, command playbooks,
-report index and evaluation fixtures are ported from **Claude-BugHunter** by
-**Sachin Sharma** (https://github.com/elementalsouls/Claude-BugHunter) under
-**CC BY 4.0**; the required credit and change notice are in
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Other ported material and its
-notices are recorded there too.
+Apache-2.0. Ported third-party skill content, its licenses, required credits
+and change notices are recorded in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
