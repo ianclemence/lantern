@@ -107,7 +107,10 @@ cargo build --release -p lantern-release
 "$REL_TOOL" sign "$KEY" "$OUT/checksums.txt"
 
 note "verify exactly as 'lantern update' will"
-PUB="$(grep -o 'EMBEDDED_RELEASE_KEYS = "[^"]*"' crates/lantern-cli/src/update.rs | cut -d'"' -f2)"
+# The constant may be wrapped across lines by rustfmt; take the hex value
+# from the declaration block itself.
+PUB="$(sed -n '/EMBEDDED_RELEASE_KEYS/,/;/p' crates/lantern-cli/src/update.rs \
+  | grep -oE '[0-9a-f]{64}' | head -1)"
 [ -n "$PUB" ] || die "could not read the embedded release key"
 "$REL_TOOL" verify "$OUT/checksums.txt" "$PUB" "${FILES[@]}" \
   || die "the signatures do not verify under the key built into lantern: wrong signing key?"
