@@ -167,7 +167,8 @@ lantern update [--check|--dry-run|--force|--notes] # deploy a verified release
 ### Install, update and release
 
 ```sh
-make install          # /usr/local/bin/lantern (sudo only for the copy)
+make install          # /usr/local/bin/lantern: installs the signed dist asset when present
+                      # (a local build is a fallback and says verify will not match)
 make install-user     # ~/.local/bin/lantern, no root
 lantern update        # verified in-place update; keeps lantern.prev for rollback
 lantern verify        # prove the running binary matches its signed release
