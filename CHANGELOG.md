@@ -4,6 +4,48 @@ All notable changes to lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.1.8] - 2026-11-28
+
+### Added
+
+- **Full offensive-security library port.** All 85 skills and their 126
+  companion files (references, scripts, templates), all 16 command playbooks,
+  the 85-entry report corpus index and the evaluation fixtures are embedded
+  and served by `skill_list`/`skill_load` and `lantern skills list|show`.
+  `skill_load` now accepts nested companion paths and the runtime gives skill
+  results room in the working set instead of the 700-character tool clip.
+  Credit and change notice: CC BY 4.0, Sachin Sharma / Claude-BugHunter, as
+  recorded in `THIRD_PARTY_NOTICES.md`.
+- **Engagement state and scope**: `lantern engagement init|list|show`,
+  `lantern scope import` for JSON and text scope documents (fail-closed on
+  ambiguous entries), persisted under the data root with an evidence folder.
+- **Recon inventory**: `lantern recon NAME --manifest FILE [--live]` builds a
+  deduplicated, ranked inventory, maps every asset to its attack classes, and
+  writes `inventory.json` plus `arsenal.md`. Live mode performs one bounded
+  HTTP GET per URL (title/server/status); no crawling or active testing.
+- **Validation and reporting**: `lantern verify-findings` applies the
+  seven-question gate, scope membership, evidence quality, duplicate
+  fingerprints and severity discipline, and records verdicts in the
+  engagement; `lantern draft` renders `report.md`; `lantern metrics` reports
+  coverage and findings; `lantern chain` orders findings by severity and
+  dependency.
+- **Offline evaluation**: `lantern eval` runs the embedded classifier and
+  gate fixtures and fails on a mismatch.
+- **Credential scanning**: `lantern token-scan FILE` reports credential-shaped
+  strings with redacted values.
+- **Program intelligence**: `lantern intel program <handle>` reads HackerOne
+  structured scope with read-only API credentials;
+  `lantern intel duplicates <query>` searches the embedded corpus and skill
+  descriptions for a known duplicate pattern.
+- **Autopilot**: `lantern autopilot` runs an auto-classified focused hunt.
+- `lantern skills list` shows 105 entries (4 core skills, 85 ported playbooks,
+  16 command playbooks).
+
+### Changed
+
+- Version 0.1.8; layout of `skills list` groups core, ported and command
+  playbooks.
+
 ## [0.1.7] - 2026-11-28
 
 ### Changed

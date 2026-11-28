@@ -60,12 +60,14 @@ impl Tool for ContainerExposeCheck {
                     let url = format!("http://{host}:{port}/version");
                     let resp = match ctx.http.get(&url).send().await {
                         Ok(r) => r,
-                        Err(e) => return Ok(ToolOutput::ok(
-                            format!(
+                        Err(e) => {
+                            return Ok(ToolOutput::ok(
+                                format!(
                                 "container_expose_check: docker {host}:{port} - unreachable ({e})"
                             ),
-                            json!({"service": "docker", "host": host, "port": port, "exposed": false}),
-                        )),
+                                json!({"service": "docker", "host": host, "port": port, "exposed": false}),
+                            ))
+                        }
                     };
                     let status = resp.status();
                     let (text, _) = crate::fetch::read_capped_text(resp, 32 * 1024).await;
@@ -104,12 +106,14 @@ impl Tool for ContainerExposeCheck {
                         .map_err(|e| anyhow::anyhow!("building tls-tolerant client: {e}"))?;
                     let resp = match client.get(&url).send().await {
                         Ok(r) => r,
-                        Err(e) => return Ok(ToolOutput::ok(
-                            format!(
+                        Err(e) => {
+                            return Ok(ToolOutput::ok(
+                                format!(
                                 "container_expose_check: kubelet {host}:{port} - unreachable ({e})"
                             ),
-                            json!({"service": "kubelet", "host": host, "port": port, "exposed": false}),
-                        )),
+                                json!({"service": "kubelet", "host": host, "port": port, "exposed": false}),
+                            ))
+                        }
                     };
                     let status = resp.status();
                     let (text, _) = crate::fetch::read_capped_text(resp, 64 * 1024).await;
