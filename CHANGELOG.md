@@ -4,6 +4,29 @@ All notable changes to lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.1.13] - 2026-11-28
+
+### Fixed
+
+- **Paste now works.** The alternate screen enables crossterm bracketed paste,
+  handles `Event::Paste` (previously dropped by the event match), drains all
+  queued events before redrawing instead of one event per frame, and inserts
+  the payload at the cursor without submitting. Multi-line paste is flattened
+  to one line, tabs become spaces, control characters are stripped, and the
+  payload is truncated at a UTF-8 boundary at the instruction cap.
+- **Responsive layout for phone-sized terminals** (Termius/mobile SSH):
+  breakpoints at 72 and 92 columns, a compact one-line header, no sidebar
+  below 92 columns, a shorter composer that never sacrifices the input line,
+  full-width palettes and modals, and wrapped/scrollable help.
+- Help is scrollable on short terminals (↑↓/PgUp/PgDn/Home/End).
+- Narrow transcript entries drop the role label column so the message keeps
+  readable width.
+
+### Added
+
+- Fuzzy command search (subsequence, fzf-style): `/mdl` finds `model`,
+  `/st` finds `status`/`steps`; prefix matches sort first.
+
 ## [0.1.12] - 2026-11-28
 
 ### Fixed

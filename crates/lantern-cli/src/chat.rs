@@ -20,7 +20,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{self, Event, KeyCode, KeyModifiers, MouseEventKind};
+use crossterm::event::{
+    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyModifiers,
+    MouseEventKind,
+};
 use crossterm::execute;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -207,6 +210,35 @@ impl Composer {
     }
 }
 
+/// Normalize pasted text for a single-line composer: CRLF/CR become spaces,
+/// tabs become four spaces, other control characters are dropped, and the
+/// result is truncated at a character boundary if it would exceed `max`.
+fn sanitize_paste(text: &str, max: usize) -> (String, bool) {
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let mut flat = String::new();
+    for (i, line) in normalized.split('\n').enumerate() {
+        if i > 0 {
+            flat.push(' ');
+        }
+        for c in line.chars() {
+            match c {
+                '\t' => flat.push_str("    "),
+                c if c.is_control() => {}
+                c => flat.push(c),
+            }
+        }
+    }
+    if flat.len() <= max {
+        return (flat, false);
+    }
+    let mut end = max.min(flat.len());
+    while end > 0 && !flat.is_char_boundary(end) {
+        end -= 1;
+    }
+    flat.truncate(end);
+    (flat, true)
+}
+
 // --- palette -----------------------------------------------------------------
 
 struct PaletteCmd {
@@ -308,14 +340,25 @@ const COMMANDS: &[PaletteCmd] = &[
     },
 ];
 
+/// Subsequence match: every query character appears in order. This is the
+/// fzf-style behaviour a command palette is expected to have, so `/mdl` finds
+/// `model` and `/st` finds `status` as well as `steps`.
+fn fuzzy_match(name: &str, query: &str) -> bool {
+    let mut chars = name.chars();
+    query.chars().all(|q| chars.any(|c| c == q))
+}
+
 fn palette_matches(query: &str) -> Vec<usize> {
     let q = query.trim().to_ascii_lowercase();
-    COMMANDS
+    let mut out: Vec<usize> = COMMANDS
         .iter()
         .enumerate()
-        .filter(|(_, c)| c.name.starts_with(&q))
+        .filter(|(_, c)| q.is_empty() || fuzzy_match(c.name, &q))
         .map(|(i, _)| i)
-        .collect()
+        .collect();
+    // Prefix matches first, then the rest, keeping declaration order stable.
+    out.sort_by_key(|i| !COMMANDS[*i].name.starts_with(&q));
+    out
 }
 
 fn palette_pick(items: &[usize], typed: &str, sel: usize) -> usize {
@@ -482,6 +525,7 @@ struct Ui {
     run: Option<Running>,
     approval: Option<(usize, PendingFlow)>,
     show_help: bool,
+    help_scroll: usize,
     model: String,
     provider: String,
     base_url: String,
@@ -505,6 +549,7 @@ impl Ui {
             run: None,
             approval: None,
             show_help: false,
+            help_scroll: 0,
             model,
             provider: config.llm.provider.clone(),
             base_url: config.llm.base_url.clone(),
@@ -576,6 +621,32 @@ impl Ui {
     }
 }
 
+/// Insert a bracketed-paste payload at the composer cursor. A paste is an
+/// edit, never a submit: the operator can review it before pressing Enter.
+fn paste_into(ui: &mut Ui, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    let remaining = MAX_PROMPT_BYTES.saturating_sub(ui.composer.text.len());
+    let (clean, truncated) = sanitize_paste(text, remaining);
+    if clean.is_empty() {
+        ui.trail
+            .push("paste ignored (control characters only)".into());
+        return;
+    }
+    let chars = clean.chars().count();
+    ui.composer.insert(&clean);
+    ui.trail.push(format!(
+        "⤓ pasted {chars} char(s){}",
+        if truncated { " (truncated)" } else { "" }
+    ));
+    if truncated {
+        ui.notice(format!(
+            "paste truncated to the {MAX_PROMPT_BYTES}-byte instruction cap"
+        ));
+    }
+}
+
 fn delegate_started_line(parent: RoleId, objective: &str) -> String {
     format!("  ↳ {} delegates: \"{objective}\"", parent.as_str())
 }
@@ -592,7 +663,11 @@ fn delegate_finished_line(steps: usize, error: bool) -> String {
 struct Guard;
 impl Drop for Guard {
     fn drop(&mut self) {
-        let _ = execute!(std::io::stdout(), event::DisableMouseCapture);
+        let _ = execute!(
+            std::io::stdout(),
+            DisableBracketedPaste,
+            event::DisableMouseCapture
+        );
         ratatui::restore();
     }
 }
@@ -658,25 +733,31 @@ fn draw(ui: &mut Ui, frame: &mut Frame) {
     let area = frame.area();
     frame.render_widget(Block::default().style(Style::default().bg(PANEL_BG)), area);
 
-    let wide = area.width >= 96;
-    let sidebar_w = if area.width >= 128 {
-        38
-    } else if wide {
-        32
-    } else {
+    // Responsive breakpoints. Termius/mobile sessions are frequently 40–70
+    // columns and 20–35 rows, so the sidebar is a wide-screen privilege and
+    // every fixed-height row shrinks with the terminal.
+    let compact = area.width < 72;
+    let show_sidebar = area.width >= 92 && area.height >= 18;
+    let sidebar_w = if !show_sidebar {
         0
+    } else if area.width >= 128 {
+        38
+    } else {
+        32
     };
+    let header_h = if compact { 1 } else { 2 };
+    let composer_h = if area.height >= 16 { 4 } else { 3 };
 
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(2),
+            Constraint::Length(header_h),
             Constraint::Fill(1),
-            Constraint::Length(4),
+            Constraint::Length(composer_h),
         ])
         .split(area);
 
-    draw_header(ui, frame, rows[0]);
+    draw_header(ui, frame, rows[0], compact);
 
     let main = Layout::default()
         .direction(Direction::Horizontal)
@@ -688,15 +769,15 @@ fn draw(ui: &mut Ui, frame: &mut Frame) {
         width: main[0].width.saturating_sub(1),
         height: main[0].height,
     };
-    draw_transcript(ui, frame, transcript_area);
+    draw_transcript(ui, frame, transcript_area, compact);
     if sidebar_w > 0 {
         draw_sidebar(ui, frame, main[1]);
     }
 
-    let cursor = draw_composer(ui, frame, rows[2]);
+    let cursor = draw_composer(ui, frame, rows[2], compact);
 
     if ui.show_help {
-        draw_help(frame, area);
+        draw_help(ui, frame, area);
     } else if ui.approval.is_some() {
         draw_approval(ui, frame, area);
     } else if ui.palette_open() {
@@ -712,7 +793,74 @@ fn draw(ui: &mut Ui, frame: &mut Frame) {
     }
 }
 
-fn draw_header(ui: &Ui, frame: &mut Frame, area: Rect) {
+fn draw_header(ui: &Ui, frame: &mut Frame, area: Rect, compact: bool) {
+    if compact {
+        let mut spans = vec![
+            Span::styled("◆ ", Style::default().fg(ACCENT)),
+            Span::styled(
+                "LANTERN",
+                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(" "),
+            mode_badge(ui),
+            Span::raw(" "),
+        ];
+        // On a phone-width terminal the target is more useful than the model;
+        // /status still shows the full model and effort.
+        if area.width < 54 {
+            if let Some(target) = &ui.session.target {
+                spans.push(Span::styled(clip(target, 28), Style::default().fg(ACCENT)));
+            } else {
+                spans.push(Span::styled(
+                    format!(
+                        "{}#{}",
+                        clip(&ui.model, 16),
+                        ui.effort
+                            .map(|e| e.to_string())
+                            .unwrap_or_else(|| "default".into())
+                    ),
+                    Style::default().fg(Color::White),
+                ));
+            }
+        } else {
+            spans.push(Span::styled(
+                clip(&ui.model, 20),
+                Style::default().fg(Color::White),
+            ));
+            spans.push(Span::styled(
+                format!(
+                    "#{}",
+                    ui.effort
+                        .map(|e| e.to_string())
+                        .unwrap_or_else(|| "default".into())
+                ),
+                Style::default().fg(AMBER),
+            ));
+            if let Some(target) = &ui.session.target {
+                spans.push(Span::styled(
+                    format!("  {target}"),
+                    Style::default().fg(ACCENT),
+                ));
+            }
+        }
+        if let Some(run) = &ui.run {
+            spans.push(Span::styled(
+                format!("  {} {}", spinner(ui.tick), run.role),
+                Style::default().fg(AMBER),
+            ));
+        }
+        frame.render_widget(
+            Paragraph::new(Line::from(spans)),
+            Rect {
+                x: area.x,
+                y: area.y,
+                width: area.width,
+                height: 1,
+            },
+        );
+        return;
+    }
+
     let left = Line::from(vec![
         Span::styled(
             "◆ LANTERN",
@@ -825,16 +973,26 @@ fn draw_header(ui: &Ui, frame: &mut Frame, area: Rect) {
     );
 }
 
-fn transcript_lines(ui: &Ui, width: usize) -> Vec<Line<'static>> {
+fn transcript_lines(ui: &Ui, width: usize, compact: bool) -> Vec<Line<'static>> {
     let width = width.max(12);
-    let body_w = width.saturating_sub(14);
+    let body_w = width.saturating_sub(if compact { 4 } else { 14 });
     let mut lines: Vec<Line<'static>> = Vec::new();
     for entry in &ui.entries {
         let (glyph, color, label) = entry.glyph();
         let mut first = true;
         for raw in entry.text.lines() {
             for piece in wrap_line(raw, body_w) {
-                if first {
+                if compact {
+                    let prefix = if first {
+                        format!(" {glyph} ")
+                    } else {
+                        "   ".into()
+                    };
+                    lines.push(Line::from(vec![
+                        Span::styled(prefix, Style::default().fg(color)),
+                        Span::styled(piece, Style::default().fg(Color::Rgb(220, 226, 234))),
+                    ]));
+                } else if first {
                     lines.push(Line::from(vec![
                         Span::styled(format!(" {glyph} "), Style::default().fg(color)),
                         Span::styled(
@@ -843,7 +1001,6 @@ fn transcript_lines(ui: &Ui, width: usize) -> Vec<Line<'static>> {
                         ),
                         Span::styled(piece, Style::default().fg(Color::Rgb(220, 226, 234))),
                     ]));
-                    first = false;
                 } else {
                     lines.push(Line::from(vec![
                         Span::raw("   "),
@@ -851,6 +1008,7 @@ fn transcript_lines(ui: &Ui, width: usize) -> Vec<Line<'static>> {
                         Span::styled(piece, Style::default().fg(Color::Rgb(200, 208, 218))),
                     ]));
                 }
+                first = false;
             }
         }
         if entry.text.is_empty() {
@@ -861,11 +1019,11 @@ fn transcript_lines(ui: &Ui, width: usize) -> Vec<Line<'static>> {
     lines
 }
 
-fn draw_transcript(ui: &mut Ui, frame: &mut Frame, area: Rect) {
-    if area.height == 0 {
+fn draw_transcript(ui: &mut Ui, frame: &mut Frame, area: Rect, compact: bool) {
+    if area.height == 0 || area.width == 0 {
         return;
     }
-    let lines = transcript_lines(ui, area.width as usize);
+    let lines = transcript_lines(ui, area.width as usize, compact);
     let total = lines.len();
     let view = area.height as usize;
     let max_scroll = total.saturating_sub(view);
@@ -1039,10 +1197,32 @@ fn draw_sidebar(ui: &Ui, frame: &mut Frame, area: Rect) {
     frame.render_widget(paragraph, padded);
 }
 
-fn draw_composer(ui: &mut Ui, frame: &mut Frame, area: Rect) -> Option<(u16, u16)> {
+fn draw_composer(ui: &mut Ui, frame: &mut Frame, area: Rect, compact: bool) -> Option<(u16, u16)> {
+    // A 3-row composer is border + input + border; the hint is only added
+    // when the terminal can spare a fourth row. Never let a fixed split steal
+    // the input line on a short mobile terminal.
+    if area.height < 3 {
+        let input = Rect {
+            x: area.x,
+            y: area.y,
+            width: area.width,
+            height: 1,
+        };
+        let visible = ui.composer.text.as_str();
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled("❯ ", Style::default().fg(ACCENT)),
+                Span::styled(visible.to_string(), Style::default().fg(Color::White)),
+            ])),
+            input,
+        );
+        return Some((area.x + 2 + ui.composer.cursor_width() as u16, area.y));
+    }
+    let block_h = 3.min(area.height);
+    let hint_h = area.height.saturating_sub(block_h);
     let parts = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(3), Constraint::Length(1)])
+        .constraints([Constraint::Length(block_h), Constraint::Length(hint_h)])
         .split(area);
     let block = panel("message");
     let inner = block.inner(parts[0]);
@@ -1081,7 +1261,11 @@ fn draw_composer(ui: &mut Ui, frame: &mut Frame, area: Rect) -> Option<(u16, u16
 
     let body = if visible.is_empty() {
         Span::styled(
-            "ask anything — / commands · ? keys",
+            if compact {
+                "ask anything…"
+            } else {
+                "ask anything — / commands · ? keys"
+            },
             Style::default().fg(DIM),
         )
     } else {
@@ -1101,22 +1285,30 @@ fn draw_composer(ui: &mut Ui, frame: &mut Frame, area: Rect) -> Option<(u16, u16
         input_area,
     );
 
-    let hint = if ui.run.is_some() {
+    let hint = if compact {
+        if ui.run.is_some() {
+            " Enter steer · Esc abort · ^C"
+        } else {
+            " Enter send · / cmds · ? help"
+        }
+    } else if ui.run.is_some() {
         " Enter steer · Esc abort · PgUp scroll · ^C abort"
     } else if ui.composer.text.starts_with('/') {
         " ↑↓ choose · Tab complete · Enter run · Esc close"
     } else {
         " Enter send · / commands · ? help · Esc quit"
     };
-    frame.render_widget(
-        Paragraph::new(Span::styled(hint, Style::default().fg(DIM))),
-        Rect {
-            x: parts[1].x + 1,
-            y: parts[1].y,
-            width: parts[1].width.saturating_sub(2),
-            height: 1,
-        },
-    );
+    if parts[1].height > 0 {
+        frame.render_widget(
+            Paragraph::new(Span::styled(hint, Style::default().fg(DIM))),
+            Rect {
+                x: parts[1].x + 1,
+                y: parts[1].y,
+                width: parts[1].width.saturating_sub(2),
+                height: 1,
+            },
+        );
+    }
 
     Some((
         input_area.x + cursor_x.min(input_area.width.saturating_sub(1)),
@@ -1155,31 +1347,47 @@ fn draw_palette(ui: &Ui, frame: &mut Frame, area: Rect, composer: Rect) {
     let items = palette_matches(palette_query(ui));
     let n = items.len();
     let sel = ui.palette_sel.min(n.saturating_sub(1));
+    let narrow = area.width < 72;
 
     // Use the space above the composer, not a fixed twelve rows: the palette
     // should show as much of the list as the terminal can afford, and scroll
-    // when it cannot.
-    let max_h = area.height.saturating_sub(9).max(4);
+    // when it cannot. On mobile-width terminals it uses the full width.
+    let max_h = area
+        .height
+        .saturating_sub(if narrow { 5 } else { 9 })
+        .max(4);
     let h = ((n as u16).saturating_add(2)).clamp(4, max_h);
+    let width = if narrow {
+        area.width.saturating_sub(2)
+    } else {
+        composer.width.saturating_sub(2).min(88)
+    };
     let rect = Rect {
-        x: composer.x + 1,
-        y: composer.y.saturating_sub(h + 1).max(area.y + 2),
-        width: composer.width.saturating_sub(2).min(88),
+        x: if narrow { area.x + 1 } else { composer.x + 1 },
+        y: composer
+            .y
+            .saturating_sub(h + 1)
+            .max(area.y + if narrow { 1 } else { 2 }),
+        width,
         height: h,
     };
     let inner_h = rect.height.saturating_sub(2) as usize;
     let (offset, end) = palette_window(sel, n, inner_h);
     let title = if n == 0 {
         "commands · no matches".to_string()
+    } else if narrow {
+        format!("commands {}/{}", sel + 1, n)
     } else {
         format!("commands · {}-{} of {n}", offset + 1, end)
     };
+    let hint = if narrow {
+        " ↑↓ · PgUp/Dn · Enter "
+    } else {
+        " ↑↓ choose · PgUp/PgDn jump · Tab complete · Enter run "
+    };
 
     frame.render_widget(Clear, rect);
-    let block = panel(&title).title_bottom(Span::styled(
-        " ↑↓ choose · PgUp/PgDn jump · Tab complete · Enter run ",
-        Style::default().fg(DIM),
-    ));
+    let block = panel(&title).title_bottom(Span::styled(hint, Style::default().fg(DIM)));
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
     if n == 0 {
@@ -1197,13 +1405,20 @@ fn draw_palette(ui: &Ui, frame: &mut Frame, area: Rect, composer: Rect) {
         .iter()
         .map(|i| {
             let c = &COMMANDS[*i];
-            ListItem::new(Line::from(vec![
-                Span::styled(format!(" /{:<12}", c.name), Style::default().fg(ACCENT)),
-                Span::styled(
-                    format!(" {}", c.desc),
-                    Style::default().fg(Color::Rgb(210, 218, 228)),
-                ),
-            ]))
+            if narrow {
+                ListItem::new(Line::from(Span::styled(
+                    format!(" /{}", c.name),
+                    Style::default().fg(ACCENT),
+                )))
+            } else {
+                ListItem::new(Line::from(vec![
+                    Span::styled(format!(" /{:<12}", c.name), Style::default().fg(ACCENT)),
+                    Span::styled(
+                        format!(" {}", c.desc),
+                        Style::default().fg(Color::Rgb(210, 218, 228)),
+                    ),
+                ]))
+            }
         })
         .collect();
     let list = List::new(rows)
@@ -1222,7 +1437,8 @@ fn draw_palette(ui: &Ui, frame: &mut Frame, area: Rect, composer: Rect) {
 
 fn draw_approval(ui: &Ui, frame: &mut Frame, area: Rect) {
     let Some((sel, _)) = &ui.approval else { return };
-    let rect = centered(area, 68, 10);
+    let narrow = area.width < 60;
+    let rect = centered(area, 68, if narrow { 12 } else { 10 });
     frame.render_widget(Clear, rect);
     let block = panel("active testing requested")
         .border_style(Style::default().fg(RED))
@@ -1232,17 +1448,6 @@ fn draw_approval(ui: &Ui, frame: &mut Frame, area: Rect) {
         ));
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
-    let mut lines = vec![
-        Line::from(Span::styled(
-            "This instruction asks for gated tools, but the session is recon-only.",
-            Style::default().fg(Color::White),
-        )),
-        Line::from(Span::styled(
-            "Allow it once for this flow, or keep reconnaissance (Esc denies).",
-            Style::default().fg(MUTED),
-        )),
-        Line::default(),
-    ];
     let allow = if *sel == 0 {
         Style::default()
             .bg(RED)
@@ -1259,22 +1464,49 @@ fn draw_approval(ui: &Ui, frame: &mut Frame, area: Rect) {
     } else {
         Style::default().fg(MUTED)
     };
-    lines.push(Line::from(vec![
-        Span::styled("  [1] Allow once  ", allow),
-        Span::raw("    "),
-        Span::styled("  [2] Deny  ", deny),
-    ]));
-    lines.push(Line::from(Span::styled(
-        "  ←/→ choose · Enter confirm · Esc deny",
-        Style::default().fg(DIM),
-    )));
+    let mut lines = vec![
+        Line::from(Span::styled(
+            if narrow {
+                "Gated tools were requested."
+            } else {
+                "This instruction asks for gated tools, but the session is recon-only."
+            },
+            Style::default().fg(Color::White),
+        )),
+        Line::from(Span::styled(
+            "Allow once for this flow, or keep recon (Esc denies).",
+            Style::default().fg(MUTED),
+        )),
+        Line::default(),
+    ];
+    if narrow {
+        lines.push(Line::from(Span::styled("  [1] Allow once  ", allow)));
+        lines.push(Line::from(Span::styled("  [2] Deny        ", deny)));
+        lines.push(Line::from(Span::styled(
+            "  ←/→ · Enter · Esc",
+            Style::default().fg(DIM),
+        )));
+    } else {
+        lines.push(Line::from(vec![
+            Span::styled("  [1] Allow once  ", allow),
+            Span::raw("    "),
+            Span::styled("  [2] Deny  ", deny),
+        ]));
+        lines.push(Line::from(Span::styled(
+            "  ←/→ choose · Enter confirm · Esc deny",
+            Style::default().fg(DIM),
+        )));
+    }
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
 }
 
-fn draw_help(frame: &mut Frame, area: Rect) {
+fn draw_help(ui: &Ui, frame: &mut Frame, area: Rect) {
     let rect = centered(area, 82, 24);
     frame.render_widget(Clear, rect);
-    let block = panel("keys and commands");
+    let block = panel("help").title_bottom(Span::styled(
+        " ↑↓ / PgUp·PgDn scroll · Esc close ",
+        Style::default().fg(DIM),
+    ));
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
     let lines = vec![
@@ -1283,7 +1515,7 @@ fn draw_help(frame: &mut Frame, area: Rect) {
             Style::default().fg(AMBER).add_modifier(Modifier::BOLD),
         )),
         Line::from("  /target <host>        set the target"),
-        Line::from("  /scope <spec>         comma-separated hosts, CIDRs, domains"),
+        Line::from("  /scope <spec>         hosts, CIDRs, domains (comma separated)"),
         Line::from("  /roles <list>         researcher,pentester,coder,reflector"),
         Line::from("  /offensive on|off     gated tools for this session"),
         Line::from("  /dry-run on|off       scripted provider, nothing spent"),
@@ -1311,13 +1543,22 @@ fn draw_help(frame: &mut Frame, area: Rect) {
         Line::from("  Enter send/steer · Esc abort/close · Tab complete"),
         Line::from("  ↑↓ history/palette · PgUp/PgDn scroll · End follow"),
         Line::from("  ^C abort or quit · ?/F1 this help"),
+        Line::from("  Paste inserts at the cursor; multi-line paste is flattened"),
         Line::default(),
         Line::from(Span::styled(
             "  press Esc or Enter to close",
             Style::default().fg(DIM),
         )),
     ];
-    frame.render_widget(Paragraph::new(lines), inner);
+    let view = inner.height as usize;
+    let max_scroll = lines.len().saturating_sub(view);
+    let scroll = ui.help_scroll.min(max_scroll);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .scroll((scroll.min(u16::MAX as usize) as u16, 0))
+            .wrap(Wrap { trim: true }),
+        inner,
+    );
 }
 
 // --- flow control ------------------------------------------------------------------
@@ -1738,9 +1979,221 @@ pub async fn run(config: Config, args: Args) -> anyhow::Result<()> {
     tokio::task::spawn_blocking(move || ui_loop(config2, session, model, startup)).await?
 }
 
+/// Handle one key event. Returns `true` when the session should quit.
+fn handle_key(
+    ui: &mut Ui,
+    key: KeyEvent,
+    config: &Config,
+    handle: &tokio::runtime::Handle,
+) -> anyhow::Result<bool> {
+    // Approval card owns the keyboard while it is up.
+    if let Some((sel, pending)) = ui.approval.take() {
+        let mut sel = sel;
+        match approval_key(&key.code, &mut sel) {
+            Some(allow) => {
+                ui.push(
+                    Kind::System,
+                    format!(
+                        "active testing {} for this flow",
+                        if allow { "allowed" } else { "denied" }
+                    ),
+                );
+                start_flow(ui, &config, &pending.instruction, allow, handle.clone());
+            }
+            None => {
+                ui.approval = Some((sel, pending));
+            }
+        }
+        return Ok(false);
+    }
+
+    // Help overlay: Esc/Enter/? closes it; arrows and PgUp/PgDn scroll the
+    // text on terminals too short to show it whole (mobile Termius sessions
+    // are often 30–50 rows).
+    if ui.show_help {
+        match key.code {
+            KeyCode::Esc | KeyCode::Enter | KeyCode::Char('?') | KeyCode::F(1) => {
+                ui.show_help = false;
+                ui.help_scroll = 0;
+            }
+            KeyCode::Up => ui.help_scroll = ui.help_scroll.saturating_sub(1),
+            KeyCode::Down => ui.help_scroll = ui.help_scroll.saturating_add(1),
+            KeyCode::PageUp => ui.help_scroll = ui.help_scroll.saturating_sub(8),
+            KeyCode::PageDown => ui.help_scroll = ui.help_scroll.saturating_add(8),
+            KeyCode::Home => ui.help_scroll = 0,
+            KeyCode::End => ui.help_scroll = usize::MAX / 2,
+            _ => {}
+        }
+        return Ok(false);
+    }
+
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    match (&key.code, ctrl) {
+        (KeyCode::Char('c'), true) | (KeyCode::Char('d'), true) => {
+            if let Some(running) = &ui.run {
+                running.abort.store(true, Ordering::Relaxed);
+                ui.trail.push("■ aborting…".into());
+            } else {
+                return Ok(true);
+            }
+        }
+        (KeyCode::Esc, _) => {
+            if ui.palette_open() {
+                ui.composer.kill_line();
+            } else if let Some(running) = &ui.run {
+                running.abort.store(true, Ordering::Relaxed);
+                ui.trail.push("■ aborting…".into());
+            } else if ui.composer.text.is_empty() {
+                return Ok(true);
+            } else {
+                ui.composer.kill_line();
+            }
+        }
+        (KeyCode::Enter, _) => {
+            if ui.palette_open() {
+                let query = ui.composer.text.clone();
+                let q = first_word(query.trim_start_matches('/'));
+                let items = palette_matches(q);
+                if items.is_empty() {
+                    ui.composer.kill_line();
+                    ui.notice("no matching command (try /help)");
+                    return Ok(false);
+                }
+                let picked = palette_pick(&items, &query, ui.palette_sel);
+                let cmd = &COMMANDS[picked];
+                let typed_args =
+                    query.split_whitespace().nth(1).is_some() || ui.composer.text.contains(' ');
+                if cmd.needs_args && !typed_args {
+                    ui.composer.text = format!("/{} ", cmd.name);
+                    ui.composer.cursor = ui.composer.text.len();
+                    ui.palette_sel = 0;
+                    return Ok(false);
+                }
+                let line = ui.composer.submit().unwrap_or_default();
+                ui.palette_sel = 0;
+                if run_command(ui, config, &line, handle)? {
+                    return Ok(true);
+                }
+                return Ok(false);
+            }
+            let Some(line) = ui.composer.submit() else {
+                return Ok(false);
+            };
+            if let Some(running) = &ui.run {
+                if running
+                    .steering
+                    .lock()
+                    .map(|mut q| q.push(line.clone()))
+                    .is_ok()
+                {
+                    ui.trail.push("↳ queued for the running flow".into());
+                }
+                ui.push(Kind::User, line);
+                return Ok(false);
+            }
+            submit_instruction(ui, config, line, handle.clone());
+        }
+        (KeyCode::Tab, _) => {
+            if ui.palette_open() {
+                let query = ui.composer.text.clone();
+                let q = first_word(query.trim_start_matches('/'));
+                let items = palette_matches(q);
+                if !items.is_empty() {
+                    let picked = palette_pick(&items, &query, ui.palette_sel);
+                    let rest = query
+                        .split_whitespace()
+                        .skip(1)
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    ui.composer.text = if rest.is_empty() {
+                        format!("/{} ", COMMANDS[picked].name)
+                    } else {
+                        format!("/{} {rest}", COMMANDS[picked].name)
+                    };
+                    ui.composer.cursor = ui.composer.text.len();
+                    ui.palette_sel = 0;
+                }
+            }
+        }
+        (KeyCode::Up, _) => {
+            if ui.palette_open() {
+                let n = palette_matches(palette_query(&ui)).len();
+                if n > 0 {
+                    ui.palette_sel = (ui.palette_sel + n - 1) % n;
+                }
+            } else {
+                ui.composer.recall(true);
+            }
+        }
+        (KeyCode::Down, _) => {
+            if ui.palette_open() {
+                let n = palette_matches(palette_query(&ui)).len();
+                if n > 0 {
+                    ui.palette_sel = (ui.palette_sel + 1) % n;
+                }
+            } else {
+                ui.composer.recall(false);
+            }
+        }
+        (KeyCode::PageUp, _) => {
+            if ui.palette_open() {
+                let n = palette_matches(palette_query(&ui)).len();
+                if n > 0 {
+                    ui.palette_sel = ui.palette_sel.saturating_sub(8);
+                }
+            } else {
+                ui.follow = false;
+                ui.scroll = ui.scroll.saturating_sub(6);
+            }
+        }
+        (KeyCode::PageDown, _) => {
+            if ui.palette_open() {
+                let n = palette_matches(palette_query(&ui)).len();
+                if n > 0 {
+                    ui.palette_sel = (ui.palette_sel + 8).min(n - 1);
+                }
+            } else {
+                ui.scroll = ui.scroll.saturating_add(6);
+            }
+        }
+        (KeyCode::End, _) => {
+            if ui.composer.text.is_empty() {
+                ui.follow = true;
+            } else {
+                ui.composer.cursor = ui.composer.text.len();
+            }
+        }
+        (KeyCode::Home, _) => {
+            if ui.composer.text.is_empty() {
+                ui.follow = false;
+                ui.scroll = 0;
+            } else {
+                ui.composer.cursor = 0;
+            }
+        }
+        (KeyCode::F(1), _) => ui.show_help = true,
+        (KeyCode::Char('?'), false) if ui.composer.text.is_empty() => ui.show_help = true,
+        (KeyCode::Left, _) => ui.composer.move_left(),
+        (KeyCode::Right, _) => ui.composer.move_right(),
+        (KeyCode::Backspace, _) => ui.composer.backspace(),
+        (KeyCode::Delete, _) => {
+            ui.composer.move_right();
+            ui.composer.backspace();
+        }
+        (KeyCode::Char('u'), true) => ui.composer.kill_line(),
+        (KeyCode::Char(c), false) => ui.composer.insert(&c.to_string()),
+        _ => {}
+    }
+    Ok(false)
+}
+
 fn ui_loop(config: Config, session: Session, model: String, startup: String) -> anyhow::Result<()> {
     let mut terminal: DefaultTerminal = ratatui::init();
-    if let Err(e) = execute!(std::io::stdout(), event::EnableMouseCapture) {
+    if let Err(e) = execute!(
+        std::io::stdout(),
+        event::EnableMouseCapture,
+        EnableBracketedPaste
+    ) {
         ratatui::restore();
         return Err(e.into());
     }
@@ -1826,200 +2279,34 @@ fn ui_loop(config: Config, session: Session, model: String, startup: String) -> 
             _ => continue,
         };
 
-        // Approval card owns the keyboard while it is up.
-        if let Some((sel, pending)) = ui.approval.take() {
-            let mut sel = sel;
-            match approval_key(&key.code, &mut sel) {
-                Some(allow) => {
-                    ui.push(
-                        Kind::System,
-                        format!(
-                            "active testing {} for this flow",
-                            if allow { "allowed" } else { "denied" }
-                        ),
-                    );
-                    start_flow(
-                        &mut ui,
-                        &config,
-                        &pending.instruction,
-                        allow,
-                        handle.clone(),
-                    );
-                }
-                None => {
-                    ui.approval = Some((sel, pending));
-                }
-            }
+        if !event::poll(Duration::from_millis(80))? {
             continue;
         }
-
-        // Help overlay: Esc/Enter/? closes it.
-        if ui.show_help {
-            if matches!(
-                key.code,
-                KeyCode::Esc | KeyCode::Enter | KeyCode::Char('?') | KeyCode::F(1)
-            ) {
-                ui.show_help = false;
-            }
-            continue;
-        }
-
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        match (&key.code, ctrl) {
-            (KeyCode::Char('c'), true) | (KeyCode::Char('d'), true) => {
-                if let Some(running) = &ui.run {
-                    running.abort.store(true, Ordering::Relaxed);
-                    ui.trail.push("■ aborting…".into());
-                } else {
-                    quit = true;
+        // Drain every event already queued before redrawing. A paste is one
+        // `Event::Paste` with bracketed paste on, but a fast typist (or a
+        // terminal without bracketed paste) can still enqueue dozens of key
+        // events; handling one per redraw made input feel dropped.
+        loop {
+            let ev = event::read()?;
+            let quit_now = match ev {
+                Event::Key(key) => handle_key(&mut ui, key, &config, &handle)?,
+                Event::Paste(text) => {
+                    paste_into(&mut ui, &text);
+                    false
                 }
-            }
-            (KeyCode::Esc, _) => {
-                if ui.palette_open() {
-                    ui.composer.kill_line();
-                } else if let Some(running) = &ui.run {
-                    running.abort.store(true, Ordering::Relaxed);
-                    ui.trail.push("■ aborting…".into());
-                } else if ui.composer.text.is_empty() {
-                    quit = true;
-                } else {
-                    ui.composer.kill_line();
+                Event::Mouse(m) => {
+                    handle_mouse(&mut ui, m.kind);
+                    false
                 }
+                _ => false,
+            };
+            if quit_now {
+                quit = true;
+                break;
             }
-            (KeyCode::Enter, _) => {
-                if ui.palette_open() {
-                    let query = ui.composer.text.clone();
-                    let q = first_word(query.trim_start_matches('/'));
-                    let items = palette_matches(q);
-                    if items.is_empty() {
-                        ui.composer.kill_line();
-                        ui.notice("no matching command (try /help)");
-                        continue;
-                    }
-                    let picked = palette_pick(&items, &query, ui.palette_sel);
-                    let cmd = &COMMANDS[picked];
-                    let typed_args =
-                        query.split_whitespace().nth(1).is_some() || ui.composer.text.contains(' ');
-                    if cmd.needs_args && !typed_args {
-                        ui.composer.text = format!("/{} ", cmd.name);
-                        ui.composer.cursor = ui.composer.text.len();
-                        ui.palette_sel = 0;
-                        continue;
-                    }
-                    let line = ui.composer.submit().unwrap_or_default();
-                    ui.palette_sel = 0;
-                    if run_command(&mut ui, &config, &line, &handle)? {
-                        quit = true;
-                    }
-                    continue;
-                }
-                let Some(line) = ui.composer.submit() else {
-                    continue;
-                };
-                if let Some(running) = &ui.run {
-                    if running
-                        .steering
-                        .lock()
-                        .map(|mut q| q.push(line.clone()))
-                        .is_ok()
-                    {
-                        ui.trail.push("↳ queued for the running flow".into());
-                    }
-                    ui.push(Kind::User, line);
-                    continue;
-                }
-                submit_instruction(&mut ui, &config, line, handle.clone());
+            if !event::poll(Duration::ZERO)? {
+                break;
             }
-            (KeyCode::Tab, _) => {
-                if ui.palette_open() {
-                    let query = ui.composer.text.clone();
-                    let q = first_word(query.trim_start_matches('/'));
-                    let items = palette_matches(q);
-                    if !items.is_empty() {
-                        let picked = palette_pick(&items, &query, ui.palette_sel);
-                        let rest = query
-                            .split_whitespace()
-                            .skip(1)
-                            .collect::<Vec<_>>()
-                            .join(" ");
-                        ui.composer.text = if rest.is_empty() {
-                            format!("/{} ", COMMANDS[picked].name)
-                        } else {
-                            format!("/{} {rest}", COMMANDS[picked].name)
-                        };
-                        ui.composer.cursor = ui.composer.text.len();
-                        ui.palette_sel = 0;
-                    }
-                }
-            }
-            (KeyCode::Up, _) => {
-                if ui.palette_open() {
-                    let n = palette_matches(palette_query(&ui)).len();
-                    if n > 0 {
-                        ui.palette_sel = (ui.palette_sel + n - 1) % n;
-                    }
-                } else {
-                    ui.composer.recall(true);
-                }
-            }
-            (KeyCode::Down, _) => {
-                if ui.palette_open() {
-                    let n = palette_matches(palette_query(&ui)).len();
-                    if n > 0 {
-                        ui.palette_sel = (ui.palette_sel + 1) % n;
-                    }
-                } else {
-                    ui.composer.recall(false);
-                }
-            }
-            (KeyCode::PageUp, _) => {
-                if ui.palette_open() {
-                    let n = palette_matches(palette_query(&ui)).len();
-                    if n > 0 {
-                        ui.palette_sel = ui.palette_sel.saturating_sub(8);
-                    }
-                } else {
-                    ui.follow = false;
-                    ui.scroll = ui.scroll.saturating_sub(6);
-                }
-            }
-            (KeyCode::PageDown, _) => {
-                if ui.palette_open() {
-                    let n = palette_matches(palette_query(&ui)).len();
-                    if n > 0 {
-                        ui.palette_sel = (ui.palette_sel + 8).min(n - 1);
-                    }
-                } else {
-                    ui.scroll = ui.scroll.saturating_add(6);
-                }
-            }
-            (KeyCode::End, _) => {
-                if ui.composer.text.is_empty() {
-                    ui.follow = true;
-                } else {
-                    ui.composer.cursor = ui.composer.text.len();
-                }
-            }
-            (KeyCode::Home, _) => {
-                if ui.composer.text.is_empty() {
-                    ui.follow = false;
-                    ui.scroll = 0;
-                } else {
-                    ui.composer.cursor = 0;
-                }
-            }
-            (KeyCode::F(1), _) => ui.show_help = true,
-            (KeyCode::Char('?'), false) if ui.composer.text.is_empty() => ui.show_help = true,
-            (KeyCode::Left, _) => ui.composer.move_left(),
-            (KeyCode::Right, _) => ui.composer.move_right(),
-            (KeyCode::Backspace, _) => ui.composer.backspace(),
-            (KeyCode::Delete, _) => {
-                ui.composer.move_right();
-                ui.composer.backspace();
-            }
-            (KeyCode::Char('u'), true) => ui.composer.kill_line(),
-            (KeyCode::Char(c), false) => ui.composer.insert(&c.to_string()),
-            _ => {}
         }
     }
 
@@ -2261,6 +2548,115 @@ mod tests {
     }
 
     #[test]
+    fn pasted_text_is_flattened_bounded_and_control_free() {
+        let (flat, truncated) = sanitize_paste("first\r\nsecond\tthird\u{7}", 100);
+        assert_eq!(flat, "first second    third");
+        assert!(!truncated);
+        let (cut, truncated) = sanitize_paste("abcdef", 3);
+        assert_eq!(cut, "abc");
+        assert!(truncated);
+        // Never split a UTF-8 character when truncating.
+        let (utf, _) = sanitize_paste("éé", 3);
+        assert_eq!(utf, "é");
+    }
+
+    #[test]
+    fn paste_edits_the_composer_instead_of_submitting() {
+        let mut ui = test_ui();
+        ui.composer.text = "ab".into();
+        ui.composer.cursor = 1;
+        paste_into(&mut ui, "X\nY");
+        assert_eq!(ui.composer.text, "aX Yb");
+        assert_eq!(ui.composer.cursor, 4);
+        assert!(ui.run.is_none(), "a paste must never start a flow");
+        assert!(ui.trail.last().unwrap().contains("pasted 3 char"));
+    }
+
+    #[test]
+    fn fuzzy_palette_finds_subsequences() {
+        assert!(palette_matches("mdl")
+            .iter()
+            .any(|i| COMMANDS[*i].name == "model"));
+        assert!(palette_matches("st")
+            .iter()
+            .any(|i| COMMANDS[*i].name == "status"));
+        assert!(palette_matches("zzz").is_empty());
+    }
+
+    #[test]
+    fn narrow_terminals_render_without_panicking() {
+        for (w, h) in [(54u16, 18u16), (40, 14), (28, 10)] {
+            let mut ui = test_ui();
+            ui.push(Kind::User, "assess the target");
+            let backend = TestBackend::new(w, h);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal.draw(|f| draw(&mut ui, f)).unwrap();
+            let text: String = terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|c| c.symbol())
+                .collect();
+            assert!(text.contains("LANTERN"), "{w}x{h}: {text:?}");
+            assert!(text.contains("ask") || text.contains("message"), "{w}x{h}");
+            if std::env::var_os("LANTERN_UI_DUMP").is_some() && w == 40 {
+                for y in 0..h {
+                    let row: String = (0..w)
+                        .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                        .collect();
+                    println!("{row}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn help_scrolls_on_short_terminals() {
+        let mut ui = test_ui();
+        ui.show_help = true;
+        ui.help_scroll = usize::MAX / 2;
+        let backend = TestBackend::new(36, 12);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| draw(&mut ui, f)).unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(text.contains("help"));
+    }
+
+    #[test]
+    fn a_narrow_palette_is_full_width_and_scrolls() {
+        let mut ui = test_ui();
+        ui.composer.insert("/");
+        ui.palette_sel = COMMANDS.len() - 1;
+        let backend = TestBackend::new(40, 18);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| draw(&mut ui, f)).unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(text.contains("/quit"), "{text:?}");
+        assert!(text.contains("18/18"), "compact window counter: {text:?}");
+        if std::env::var_os("LANTERN_UI_DUMP").is_some() {
+            for y in 0..18u16 {
+                let row: String = (0..40u16)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect();
+                println!("{row}");
+            }
+        }
+    }
+
+    #[test]
     fn palette_window_keeps_the_selection_visible() {
         assert_eq!(palette_window(0, 18, 10), (0, 10));
         assert_eq!(palette_window(9, 18, 10), (0, 10));
@@ -2317,6 +2713,7 @@ mod tests {
                         width: 100,
                         height: 4,
                     },
+                    false,
                 );
             })
             .unwrap();
