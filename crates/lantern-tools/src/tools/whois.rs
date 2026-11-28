@@ -12,23 +12,42 @@ const HOPS: usize = 2;
 /// Fields worth extracting from free-form WHOIS text.
 const KEYS: &[(&str, &[&str])] = &[
     ("registrar", &["Registrar:", "registrar:"]),
-    ("organization", &["OrgName:", "org-name:", "Organisation:", "Registrant Organization:"]),
-    ("creation_date", &["Creation Date:", "created:", "Registered on:"]),
-    ("expiry_date", &["Registry Expiry Date:", "expires:", "Expiry date:"]),
+    (
+        "organization",
+        &[
+            "OrgName:",
+            "org-name:",
+            "Organisation:",
+            "Registrant Organization:",
+        ],
+    ),
+    (
+        "creation_date",
+        &["Creation Date:", "created:", "Registered on:"],
+    ),
+    (
+        "expiry_date",
+        &["Registry Expiry Date:", "expires:", "Expiry date:"],
+    ),
     ("updated_date", &["Updated Date:", "last-modified:"]),
     ("name_servers", &["Name Server:", "nserver:"]),
     ("registrant_country", &["Registrant Country:", "country:"]),
-    ("abuse_email", &["OrgAbuseEmail:", "Registrar Abuse Contact Email:"]),
+    (
+        "abuse_email",
+        &["OrgAbuseEmail:", "Registrar Abuse Contact Email:"],
+    ),
     ("status", &["Domain Status:", "state:"]),
 ];
 
 async fn whois_query(server: &str, query: &str) -> anyhow::Result<String> {
     let addr = format!("{server}:43");
-    let mut stream =
-        tokio::time::timeout(Duration::from_secs(8), tokio::net::TcpStream::connect(&addr))
-            .await
-            .map_err(|_| anyhow::anyhow!("timeout connecting to {addr}"))?
-            .map_err(|e| anyhow::anyhow!("connect {addr}: {e}"))?;
+    let mut stream = tokio::time::timeout(
+        Duration::from_secs(8),
+        tokio::net::TcpStream::connect(&addr),
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("timeout connecting to {addr}"))?
+    .map_err(|e| anyhow::anyhow!("connect {addr}: {e}"))?;
 
     let payload = format!("{query}\r\n");
     tokio::time::timeout(Duration::from_secs(5), stream.write_all(payload.as_bytes()))
@@ -145,7 +164,11 @@ impl Tool for Whois {
 
             let is_ip = target.parse::<std::net::IpAddr>().is_ok();
             // IPs need a registry choice; start with ARIN and follow referrals.
-            let seed = if is_ip { "whois.arin.net" } else { "whois.iana.org" };
+            let seed = if is_ip {
+                "whois.arin.net"
+            } else {
+                "whois.iana.org"
+            };
 
             let mut server = seed.to_string();
             let query = target.clone();
@@ -162,12 +185,14 @@ impl Tool for Whois {
                             break;
                         }
                         let next = if is_ip && hops == 0 {
-                            referral(&raw)
-                                .or_else(|| raw.lines().find_map(|l| {
+                            referral(&raw).or_else(|| {
+                                raw.lines().find_map(|l| {
                                     let ll = l.to_ascii_lowercase();
-                                    ll.strip_prefix("referralserver:")
-                                        .map(|v| v.trim().trim_start_matches("whois://").to_string())
-                                }))
+                                    ll.strip_prefix("referralserver:").map(|v| {
+                                        v.trim().trim_start_matches("whois://").to_string()
+                                    })
+                                })
+                            })
                         } else {
                             referral(&raw)
                         };
@@ -213,12 +238,15 @@ impl Tool for Whois {
             );
 
             let artifact = ctx.write_artifact("whois.txt", raw.as_bytes())?;
-            Ok(ToolOutput::ok(summary, json!({
-                "target": target,
-                "fields": fields,
-                "servers": trail,
-                "bytes": raw.len(),
-            }))
+            Ok(ToolOutput::ok(
+                summary,
+                json!({
+                    "target": target,
+                    "fields": fields,
+                    "servers": trail,
+                    "bytes": raw.len(),
+                }),
+            )
             .with_artifacts(vec![artifact]))
         })
     }

@@ -80,8 +80,15 @@ mod tests {
         let client = reqwest::Client::new();
         let resp = client.get(format!("http://{addr}/")).send().await.unwrap();
         let (data, truncated) = read_capped_body(resp, 1_024).await;
-        assert!(truncated, "a 2 MB body against a 1 KB cap must report truncation");
-        assert!(data.len() <= 1_024, "must never buffer past the cap: got {}", data.len());
+        assert!(
+            truncated,
+            "a 2 MB body against a 1 KB cap must report truncation"
+        );
+        assert!(
+            data.len() <= 1_024,
+            "must never buffer past the cap: got {}",
+            data.len()
+        );
     }
 
     #[tokio::test]
@@ -94,7 +101,9 @@ mod tests {
             let mut req = [0u8; 1024];
             let _ = sock.read(&mut req).await;
             let _ = sock
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello")
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello",
+                )
                 .await;
             let _ = sock.shutdown().await;
         });

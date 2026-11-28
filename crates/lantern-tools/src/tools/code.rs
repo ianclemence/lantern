@@ -167,12 +167,7 @@ mod tests {
     /// closed rather than run unprotected, and on such hosts the honest
     /// behaviour to assert is that refusal.
     fn have_sandbox(ctx: &ToolCtx) -> bool {
-        exec::resolve_binary(
-            "bwrap",
-            &ctx.config.restricted_path,
-            &ctx.config.allowlist,
-        )
-        .is_ok()
+        exec::resolve_binary("bwrap", &ctx.config.restricted_path, &ctx.config.allowlist).is_ok()
     }
 
     #[tokio::test]
@@ -220,7 +215,10 @@ mod tests {
             .expect("run");
         assert!(!out.ok, "a connection must not succeed: {}", out.summary);
         assert!(
-            out.data["stderr"].as_str().unwrap_or_default().contains("rror"),
+            out.data["stderr"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("rror"),
             "stderr: {}",
             out.data["stderr"]
         );
@@ -244,7 +242,10 @@ mod tests {
         let err = CodeRun.execute(json!({}), &ctx).await.unwrap_err();
         assert!(err.to_string().contains("code"), "got: {err}");
 
-        let err = CodeRun.execute(json!({"code": "   "}), &ctx).await.unwrap_err();
+        let err = CodeRun
+            .execute(json!({"code": "   "}), &ctx)
+            .await
+            .unwrap_err();
         assert!(err.to_string().contains("empty"), "got: {err}");
 
         let err = CodeRun

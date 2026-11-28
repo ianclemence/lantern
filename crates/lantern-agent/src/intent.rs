@@ -546,9 +546,8 @@ mod tests {
     fn coverage_nouns_alone_are_not_offensive() {
         // The framework lists "privilege escalation" as a coverage item; that
         // is a topic, not an instruction to escalate.
-        let i = parse_intent(
-            "Coverage: authentication, privilege escalation, severity, confidence",
-        );
+        let i =
+            parse_intent("Coverage: authentication, privilege escalation, severity, confidence");
         assert!(!i.wants_offensive, "signals: {:?}", i.signals);
         assert!(i.roles_hint.contains(&RoleId::Reflector));
     }
@@ -612,7 +611,11 @@ mod tests {
         // One mention of pentester territory: relevant, but not enough
         // repetition to earn extra budget over the role's own default.
         let one_hit = parse_intent("Check the login page.");
-        assert!(one_hit.step_boosts().is_empty(), "{:?}", one_hit.step_boosts());
+        assert!(
+            one_hit.step_boosts().is_empty(),
+            "{:?}",
+            one_hit.step_boosts()
+        );
 
         // A framework that repeatedly names pentester-territory checks earns
         // a bounded boost instead of making the operator compute --steps.
@@ -670,7 +673,10 @@ mod tests {
 
     #[test]
     fn engagement_profile_defaults_to_general() {
-        assert_eq!(parse_intent("check DNS").engagement_profile, EngagementProfile::General);
+        assert_eq!(
+            parse_intent("check DNS").engagement_profile,
+            EngagementProfile::General
+        );
         assert_eq!(
             parse_intent("Coverage: authentication, privilege escalation, severity")
                 .engagement_profile,
@@ -682,13 +688,22 @@ mod tests {
     #[test]
     fn engagement_profile_detects_each_category() {
         let cases = [
-            ("Look for XSS and CSRF on the login form session cookies", EngagementProfile::WebApp),
-            ("Test the GraphQL API, check JWT and OAuth handling", EngagementProfile::Api),
+            (
+                "Look for XSS and CSRF on the login form session cookies",
+                EngagementProfile::WebApp,
+            ),
+            (
+                "Test the GraphQL API, check JWT and OAuth handling",
+                EngagementProfile::Api,
+            ),
             (
                 "Kerberoast the domain controllers and check for NTLM relay, active directory",
                 EngagementProfile::InternalAd,
             ),
-            ("Audit S3 bucket ACLs and IAM policy/IAM role trust", EngagementProfile::Cloud),
+            (
+                "Audit S3 bucket ACLs and IAM policy/IAM role trust",
+                EngagementProfile::Cloud,
+            ),
             (
                 "Review network segmentation, firewall rules and port scan the internal network",
                 EngagementProfile::NetworkInfra,

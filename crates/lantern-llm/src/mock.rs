@@ -3,9 +3,7 @@
 //! The agent loop must be verifiable without spending API credits: this provider
 //! replays a fixed sequence of replies (text, tool calls, or failures).
 
-use crate::provider::{
-    BoxFuture, ChatProvider, ChatReply, Message, Role, ToolCall, Usage,
-};
+use crate::provider::{BoxFuture, ChatProvider, ChatReply, Message, Role, ToolCall, Usage};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -69,7 +67,10 @@ impl ChatProvider for MockProvider {
         &self.name
     }
 
-    fn chat<'a>(&'a self, request: crate::provider::ChatRequest) -> BoxFuture<'a, anyhow::Result<ChatReply>> {
+    fn chat<'a>(
+        &'a self,
+        request: crate::provider::ChatRequest,
+    ) -> BoxFuture<'a, anyhow::Result<ChatReply>> {
         Box::pin(async move {
             self.calls.fetch_add(1, Ordering::Relaxed);
             let next = {
@@ -135,17 +136,29 @@ mod tests {
     #[tokio::test]
     async fn replays_script_then_falls_back() {
         let p = MockProvider::with_script(vec![
-            Scripted::ToolCall { name: "dns".into(), arguments: "{\"host\":\"x\"}".into() },
+            Scripted::ToolCall {
+                name: "dns".into(),
+                arguments: "{\"host\":\"x\"}".into(),
+            },
             Scripted::Text("done".into()),
         ]);
-        let r1 = p.chat(ChatRequest::new(vec![Message::user("go")])).await.unwrap();
+        let r1 = p
+            .chat(ChatRequest::new(vec![Message::user("go")]))
+            .await
+            .unwrap();
         assert!(r1.has_tool_calls());
         assert_eq!(r1.message.tool_calls[0].name, "dns");
 
-        let r2 = p.chat(ChatRequest::new(vec![Message::user("go")])).await.unwrap();
+        let r2 = p
+            .chat(ChatRequest::new(vec![Message::user("go")]))
+            .await
+            .unwrap();
         assert_eq!(r2.text(), "done");
 
-        let r3 = p.chat(ChatRequest::new(vec![Message::user("go")])).await.unwrap();
+        let r3 = p
+            .chat(ChatRequest::new(vec![Message::user("go")]))
+            .await
+            .unwrap();
         assert_eq!(r3.text(), "{}");
         assert_eq!(p.call_count(), 3);
     }

@@ -49,7 +49,11 @@ impl FsStat {
                     std::io::Error::last_os_error(),
                 ));
             }
-            let frsize = if st.f_frsize != 0 { st.f_frsize } else { st.f_bsize } as u64;
+            let frsize = if st.f_frsize != 0 {
+                st.f_frsize
+            } else {
+                st.f_bsize
+            } as u64;
             Ok(FsStat {
                 total_bytes: st.f_blocks as u64 * frsize,
                 free_bytes: st.f_bavail as u64 * frsize,
@@ -57,7 +61,8 @@ impl FsStat {
         }
     }
 
-    /// Fraction of the filesystem that must never be touched (default 20%).
+    /// Fraction of the filesystem that must never be touched (default 0%, i.e.
+    /// disabled unless `LANTERN_DISK_FLOOR_PERCENT` says otherwise).
     pub fn floor_bytes(&self, percent: u8) -> u64 {
         self.total_bytes * u64::from(percent) / 100
     }
@@ -74,7 +79,9 @@ pub fn dir_size(path: &Path) -> u64 {
     let mut total = 0u64;
     let mut stack = vec![path.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
         for entry in entries.flatten() {
             let Ok(ft) = entry.file_type() else { continue };
             if ft.is_dir() {
@@ -141,7 +148,10 @@ impl Budget {
     pub fn reserve(&self, bytes: u64) -> Result<Reservation<'_>> {
         self.can_write(bytes)?;
         self.reserved.fetch_add(bytes, Ordering::Relaxed);
-        Ok(Reservation { budget: self, bytes })
+        Ok(Reservation {
+            budget: self,
+            bytes,
+        })
     }
 
     pub fn commit(&self, bytes: u64) {
@@ -173,7 +183,9 @@ impl Reservation<'_> {
 
 impl Drop for Reservation<'_> {
     fn drop(&mut self) {
-        self.budget.reserved.fetch_sub(self.bytes, Ordering::Relaxed);
+        self.budget
+            .reserved
+            .fetch_sub(self.bytes, Ordering::Relaxed);
     }
 }
 
@@ -188,7 +200,8 @@ mod tests {
         assert!(st.total_bytes > 1_000_000_000, "29 GB volume expected");
         let floor = st.floor_bytes(20);
         assert!(floor > 0);
-        // The host must always keep >=20% free, so usable() is free minus floor.
+        // usable() is free minus the floor, so a configured 20% floor keeps
+        // that much back from what callers may consume.
         assert_eq!(st.usable_bytes(20), st.free_bytes.saturating_sub(floor));
     }
 

@@ -206,7 +206,10 @@ mod tests {
     #[test]
     fn target_check_passes_when_they_agree() {
         assert!(target_warning("shop.example.com", &["shop.example.com".into()]).is_none());
-        assert!(target_warning("x", &[]).is_none(), "no contract, no warning");
+        assert!(
+            target_warning("x", &[]).is_none(),
+            "no contract, no warning"
+        );
         // A URL flag against a bare contract host is the same place.
         assert!(target_warning(
             "https://shop.example.com/login",

@@ -3,24 +3,26 @@
 //! an allowlisted host binary.
 
 pub mod api_schema;
+pub mod ask;
 pub mod cloud_posture;
+pub mod code;
 pub mod container_expose;
-pub mod dirb;
 pub mod delegate;
+pub mod dirb;
 pub mod dns;
 pub mod graphql_introspect;
-pub mod secret_scan;
-pub mod subdomains;
-pub mod waf_fingerprint;
-pub mod ask;
-pub mod code;
 pub mod host;
 pub mod http_probe;
 pub mod knowledge;
 pub mod plan;
 pub mod port_scan;
 pub mod search;
+pub mod secret_scan;
+pub mod skills;
+pub mod subdomains;
 pub mod tls_inspect;
+pub mod triage;
+pub mod waf_fingerprint;
 pub mod whois;
 pub mod wordlist;
 
@@ -43,10 +45,7 @@ pub fn opt_str_field(input: &serde_json::Value, key: &str) -> Option<String> {
 }
 
 pub fn opt_u64(input: &serde_json::Value, key: &str, default: u64) -> u64 {
-    input
-        .get(key)
-        .and_then(|v| v.as_u64())
-        .unwrap_or(default)
+    input.get(key).and_then(|v| v.as_u64()).unwrap_or(default)
 }
 
 /// Unique temp data root per test (process id + test thread name), so parallel
@@ -57,10 +56,7 @@ pub(crate) fn test_root(prefix: &str) -> std::path::PathBuf {
         .name()
         .unwrap_or("main")
         .replace("::", "_");
-    std::env::temp_dir().join(format!(
-        "lantern-{prefix}-{}-{thread}",
-        std::process::id()
-    ))
+    std::env::temp_dir().join(format!("lantern-{prefix}-{}-{thread}", std::process::id()))
 }
 
 /// Shared test fixture: per-process temp data root, full scope, read-only tools.

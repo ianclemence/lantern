@@ -29,6 +29,10 @@ pub struct Prefs {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
+    /// `off|minimal|low|medium|high|xhigh|max`. Absent leaves the provider
+    /// default in place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 fn resolve_dir(overridden: Option<OsString>) -> PathBuf {
@@ -38,7 +42,9 @@ fn resolve_dir(overridden: Option<OsString>) -> PathBuf {
     if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
         return PathBuf::from(xdg).join("lantern");
     }
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
     home.join(".config").join("lantern")
 }
 
@@ -78,7 +84,9 @@ pub fn apply(config: &mut Config) {
 }
 
 fn env_set(key: &str) -> bool {
-    std::env::var_os(key).map(|v| !v.is_empty()).unwrap_or(false)
+    std::env::var_os(key)
+        .map(|v| !v.is_empty())
+        .unwrap_or(false)
 }
 
 fn env_get(key: &str) -> Option<String> {
@@ -97,13 +105,15 @@ pub(crate) fn merge(
     env_get: impl Fn(&str) -> Option<String>,
 ) {
     let set = |k: &str| -> Option<String> {
-        if env_set(k) {
-            env_get(k)
-        } else {
-            None
-        }
-        .filter(|v| !v.trim().is_empty())
+        if env_set(k) { env_get(k) } else { None }.filter(|v| !v.trim().is_empty())
     };
+
+    if set("LANTERN_EFFORT").is_none() {
+        config.llm.effort = prefs
+            .effort
+            .clone()
+            .filter(|s| lantern_llm::provider::Effort::parse(s).is_some());
+    }
 
     config.llm.provider = set("LANTERN_LLM_PROVIDER")
         .or_else(|| prefs.provider.clone().filter(|s| !s.is_empty()))
@@ -222,12 +232,7 @@ pub(crate) fn has_key_in(
 
 /// Write the non-secret half. Returns the path it wrote.
 pub fn save_prefs(provider: &str, model: &str, base_url: &str) -> anyhow::Result<PathBuf> {
-    save_prefs_in(
-        &dir(),
-        provider,
-        model,
-        base_url,
-    )
+    save_prefs_in(&dir(), provider, model, base_url)
 }
 
 pub fn save_prefs_in(
@@ -236,15 +241,35 @@ pub fn save_prefs_in(
     model: &str,
     base_url: &str,
 ) -> anyhow::Result<PathBuf> {
-    std::fs::create_dir_all(dir)
-        .with_context(|| format!("creating {}", dir.display()))?;
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let path = dir.join("config.json");
-    let body = serde_json::to_string_pretty(&serde_json::json!({
+    let existing = read_json::<Prefs>(&path).unwrap_or_default();
+    let mut body = serde_json::json!({
         "provider": provider,
         "model": model,
         "base_url": base_url,
-    }))
-    .context("encoding config.json")?;
+    });
+    if let Some(effort) = existing.effort.filter(|e| !e.is_empty()) {
+        body["effort"] = serde_json::Value::String(effort);
+    }
+    let body = serde_json::to_string_pretty(&body).context("encoding config.json")?;
+    write_file(&path, body.as_bytes())?;
+    Ok(path)
+}
+
+/// Persist a reasoning-effort preference, preserving provider/model/endpoint.
+pub fn save_effort(effort: Option<&str>) -> anyhow::Result<PathBuf> {
+    save_effort_in(&dir(), effort)
+}
+
+pub fn save_effort_in(dir: &Path, effort: Option<&str>) -> anyhow::Result<PathBuf> {
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    let path = dir.join("config.json");
+    let mut prefs = read_json::<Prefs>(&path).unwrap_or_default();
+    prefs.effort = effort
+        .map(|e| e.trim().to_ascii_lowercase())
+        .filter(|e| !e.is_empty());
+    let body = serde_json::to_string_pretty(&prefs).context("encoding config.json")?;
     write_file(&path, body.as_bytes())?;
     Ok(path)
 }
@@ -255,8 +280,7 @@ pub fn save_key(env_name: &str, key: &str) -> anyhow::Result<PathBuf> {
 }
 
 pub fn save_key_in(dir: &Path, env_name: &str, key: &str) -> anyhow::Result<PathBuf> {
-    std::fs::create_dir_all(dir)
-        .with_context(|| format!("creating {}", dir.display()))?;
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let path = dir.join("credentials");
     let mut creds = read_json::<serde_json::Value>(&path).unwrap_or(serde_json::Value::Null);
     if !creds.is_object() {
@@ -334,6 +358,7 @@ mod tests {
                 timeout_secs: 90,
                 max_output_tokens: 2_000,
                 temperature: 0.2,
+                effort: None,
             },
             embed: EmbedConfig {
                 mode: EmbedMode::Disabled,
@@ -341,15 +366,14 @@ mod tests {
                 model: String::new(),
                 dims: 768,
             },
+            memory_consolidate: true,
+            memory_min_priority: 60,
         }
     }
 
     fn tmp(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "lantern-prefs-{}-{}",
-            std::process::id(),
-            name
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("lantern-prefs-{}-{}", std::process::id(), name));
         let _ = std::fs::remove_dir_all(&dir);
         dir
     }
@@ -368,7 +392,13 @@ mod tests {
     #[test]
     fn nothing_configured_keeps_the_deepseek_defaults() {
         let mut c = config();
-        merge(&mut c, &Prefs::default(), &serde_json::Value::Null, no_env, nothing);
+        merge(
+            &mut c,
+            &Prefs::default(),
+            &serde_json::Value::Null,
+            no_env,
+            nothing,
+        );
         assert_eq!(c.llm.provider, "deepseek");
         assert_eq!(c.llm.base_url, "https://api.deepseek.com");
         assert_eq!(c.llm.model, "deepseek-flash");
@@ -382,11 +412,15 @@ mod tests {
             provider: Some("openai".into()),
             model: Some("gpt-4o-mini".into()),
             base_url: Some("https://api.openai.com/v1/".into()),
+            effort: None,
         };
         merge(&mut c, &prefs, &serde_json::Value::Null, no_env, nothing);
         assert_eq!(c.llm.provider, "openai");
         assert_eq!(c.llm.model, "gpt-4o-mini");
-        assert_eq!(c.llm.base_url, "https://api.openai.com/v1", "trailing slash trimmed");
+        assert_eq!(
+            c.llm.base_url, "https://api.openai.com/v1",
+            "trailing slash trimmed"
+        );
     }
 
     #[test]
@@ -399,7 +433,10 @@ mod tests {
         let creds = serde_json::json!({"MISTRAL_API_KEY": "sk-from-file"});
         merge(&mut c, &prefs, &creds, no_env, nothing);
         assert_eq!(c.llm.provider, "mistral");
-        assert_eq!(c.llm.model, "mistral-small-latest", "preset default fills the gap");
+        assert_eq!(
+            c.llm.model, "mistral-small-latest",
+            "preset default fills the gap"
+        );
         assert_eq!(c.llm.api_key, "sk-from-file");
     }
 
@@ -411,13 +448,9 @@ mod tests {
             ..Prefs::default()
         };
         let creds = serde_json::json!({"MISTRAL_API_KEY": "sk-from-file"});
-        merge(
-            &mut c,
-            &prefs,
-            &creds,
-            no_env,
-            |k| (k == "MISTRAL_API_KEY").then(|| "sk-from-env".to_string()),
-        );
+        merge(&mut c, &prefs, &creds, no_env, |k| {
+            (k == "MISTRAL_API_KEY").then(|| "sk-from-env".to_string())
+        });
         assert_eq!(c.llm.api_key, "sk-from-env");
     }
 
@@ -430,13 +463,9 @@ mod tests {
             provider: Some("openai".into()),
             ..Prefs::default()
         };
-        merge(
-            &mut c,
-            &prefs,
-            &serde_json::Value::Null,
-            no_env,
-            |k| (k == "DEEPSEEK_API_KEY").then(|| "sk-deepseek".to_string()),
-        );
+        merge(&mut c, &prefs, &serde_json::Value::Null, no_env, |k| {
+            (k == "DEEPSEEK_API_KEY").then(|| "sk-deepseek".to_string())
+        });
         assert_eq!(c.llm.provider, "openai");
         assert_eq!(c.llm.api_key, "", "a foreign key must not be sent");
     }
@@ -448,6 +477,7 @@ mod tests {
             provider: Some("openai".into()),
             model: Some("gpt-4o".into()),
             base_url: Some("https://api.openai.com/v1".into()),
+            effort: None,
         };
         merge(
             &mut c,
@@ -478,6 +508,7 @@ mod tests {
             provider: Some("deepseek".into()),
             model: Some("deepseek-reasoner".into()),
             base_url: None,
+            effort: None,
         };
         merge(
             &mut c,
@@ -487,7 +518,10 @@ mod tests {
             |k| (k == "LANTERN_LLM_PROVIDER").then(|| "xai".into()),
         );
         assert_eq!(c.llm.provider, "xai");
-        assert_eq!(c.llm.model, "grok-4", "the preset default, not another provider's model");
+        assert_eq!(
+            c.llm.model, "grok-4",
+            "the preset default, not another provider's model"
+        );
         assert_eq!(c.llm.base_url, "https://api.x.ai/v1");
     }
 
@@ -505,7 +539,10 @@ mod tests {
             nothing,
         );
         assert_eq!(c.llm.provider, "typo");
-        assert_eq!(c.llm.base_url, "", "the client says what is missing instead");
+        assert_eq!(
+            c.llm.base_url, "",
+            "the client says what is missing instead"
+        );
         assert_eq!(c.llm.model, "");
     }
 
@@ -519,7 +556,10 @@ mod tests {
         let key_path = save_key_in(&dir, "OPENAI_API_KEY", "sk-secret").expect("key written");
         assert_eq!(key_path, dir.join("credentials"));
         let mode = std::fs::metadata(&key_path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600, "the key file must not be group or world readable");
+        assert_eq!(
+            mode, 0o600,
+            "the key file must not be group or world readable"
+        );
 
         // Reading back: provider, model, endpoint, and a key under its variable.
         let prefs: Prefs = read_json(&path).unwrap();
@@ -529,6 +569,7 @@ mod tests {
                 provider: Some("openai".into()),
                 model: Some("gpt-4o-mini".into()),
                 base_url: Some("https://api.openai.com/v1".into()),
+                effort: None,
             }
         );
         let creds: serde_json::Value = read_json(&key_path).unwrap();
@@ -549,7 +590,10 @@ mod tests {
     fn missing_files_read_as_empty_and_configured_is_false() {
         let dir = tmp("missing");
         assert!(read_json::<Prefs>(&dir.join("config.json")).is_none());
-        assert_eq!(read_json::<serde_json::Value>(&dir.join("credentials")), None);
+        assert_eq!(
+            read_json::<serde_json::Value>(&dir.join("credentials")),
+            None
+        );
         assert!(!dir.join("config.json").exists());
     }
 
@@ -591,7 +635,11 @@ mod tests {
         assert!(has_key_in("ollama", nothing, &serde_json::Value::Null));
         assert!(has_key_in("openai", nothing, &creds));
         assert!(!has_key_in("groq", nothing, &creds));
-        assert!(has_key_in("groq", |k| (k == "GROQ_API_KEY").then(|| "gsk".into()), &creds));
+        assert!(has_key_in(
+            "groq",
+            |k| (k == "GROQ_API_KEY").then(|| "gsk".into()),
+            &creds
+        ));
         assert!(!has_key_in("typo", nothing, &creds));
     }
 }

@@ -115,7 +115,9 @@ impl Tool for WafFingerprint {
             let resp = match ctx.http.get(&url).send().await {
                 Ok(r) => r,
                 Err(e) => {
-                    return Ok(ToolOutput::failed(format!("waf_fingerprint: request failed: {e}")))
+                    return Ok(ToolOutput::failed(format!(
+                        "waf_fingerprint: request failed: {e}"
+                    )))
                 }
             };
             let status = resp.status().as_u16();
@@ -198,7 +200,11 @@ mod tests {
     fn signature_tables_have_no_empty_entries() {
         for (vendor, hdr, _) in HEADER_SIGNATURES {
             assert!(!vendor.is_empty() && !hdr.is_empty());
-            assert_eq!(*hdr, hdr.to_ascii_lowercase(), "header names must be pre-lowercased");
+            assert_eq!(
+                *hdr,
+                hdr.to_ascii_lowercase(),
+                "header names must be pre-lowercased"
+            );
         }
         for (vendor, needle) in COOKIE_SIGNATURES {
             assert!(!vendor.is_empty() && !needle.is_empty());

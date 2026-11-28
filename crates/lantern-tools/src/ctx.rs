@@ -102,11 +102,7 @@ impl ToolCtx {
     /// the normalized scope string, which is exactly what the runtime uses, so
     /// anything a tool stores lands where role prompts read it back.
     pub fn memory(&self) -> crate::memory::Memory {
-        crate::memory::Memory::new(
-            self.db.clone(),
-            self.scope.render(),
-            self.embedder.clone(),
-        )
+        crate::memory::Memory::new(self.db.clone(), self.scope.render(), self.embedder.clone())
     }
 
     /// Refuse any target outside the flow's declared scope.
@@ -117,11 +113,11 @@ impl ToolCtx {
 
     /// Per-flow artifact directory (always under the data root).
     pub fn artifact_dir(&self) -> PathBuf {
-        let dir = self.config.paths.artifacts().join(
-            self.flow_id
-                .clone()
-                .unwrap_or_else(|| "_adhoc".to_string()),
-        );
+        let dir = self
+            .config
+            .paths
+            .artifacts()
+            .join(self.flow_id.clone().unwrap_or_else(|| "_adhoc".to_string()));
         let _ = std::fs::create_dir_all(&dir);
         dir
     }
@@ -142,8 +138,7 @@ impl ToolCtx {
         }
 
         let reservation = self.budget.reserve(bytes.len() as u64)?;
-        std::fs::write(&path, bytes)
-            .with_context(|| format!("writing {}", path.display()))?;
+        std::fs::write(&path, bytes).with_context(|| format!("writing {}", path.display()))?;
         reservation.commit(bytes.len() as u64);
 
         let expires = timeutil::now() + (self.config.artifact_retention_days as i64) * 86_400;

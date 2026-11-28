@@ -92,8 +92,11 @@ impl Registry {
             Arc::new(crate::tools::http_probe::HttpProbe),
             Arc::new(crate::tools::tls_inspect::TlsInspect),
             Arc::new(crate::tools::whois::Whois),
+            Arc::new(crate::tools::triage::TriageFinding),
             Arc::new(crate::tools::dirb::DirBrute),
             Arc::new(crate::tools::search::WebSearch),
+            Arc::new(crate::tools::skills::SkillList),
+            Arc::new(crate::tools::skills::SkillLoad),
             Arc::new(crate::tools::knowledge::MemorySearch),
             Arc::new(crate::tools::knowledge::MemoryStore),
             Arc::new(crate::tools::ask::AskOperator),
@@ -110,9 +113,7 @@ impl Registry {
             .collect();
 
         for h in &host {
-            tools.push(Arc::new(crate::tools::host::HostTool {
-                entry: h.clone(),
-            }));
+            tools.push(Arc::new(crate::tools::host::HostTool { entry: h.clone() }));
         }
 
         Ok(Self {
@@ -252,8 +253,11 @@ mod tests {
             "http_probe",
             "tls_inspect",
             "whois",
+            "triage_finding",
             "dir_bruteforce",
             "web_search",
+            "skill_list",
+            "skill_load",
             "memory_search",
             "memory_store",
             "ask_operator",
@@ -263,7 +267,10 @@ mod tests {
             let t = reg.get(name).unwrap_or_else(|| panic!("missing {name}"));
             assert!(!t.name().is_empty());
             assert!(!t.description().is_empty());
-            assert!(t.parameters().is_object(), "{name} params must be an object");
+            assert!(
+                t.parameters().is_object(),
+                "{name} params must be an object"
+            );
         }
         // Sorted, deduped, model-facing defs exist.
         let defs = reg.defs();
@@ -281,8 +288,13 @@ mod tests {
         let all = reg.defs();
         let scoped = reg.defs_for(&["port_scan", "dns_lookup"]);
         assert_eq!(scoped.len(), 2);
-        assert!(scoped.iter().all(|d| d.name == "port_scan" || d.name == "dns_lookup"));
-        assert!(scoped.len() < all.len(), "a focused set must be smaller than the full registry");
+        assert!(scoped
+            .iter()
+            .all(|d| d.name == "port_scan" || d.name == "dns_lookup"));
+        assert!(
+            scoped.len() < all.len(),
+            "a focused set must be smaller than the full registry"
+        );
 
         // Empty focus falls back to everything (no caller currently passes
         // this, but it must fail open to "see everything" rather than
@@ -325,10 +337,7 @@ mod tests {
     #[tokio::test]
     async fn unknown_tool_lists_alternatives() {
         let (reg, ctx) = make(false, "");
-        let err = reg
-            .execute("nope", json!({}), &ctx)
-            .await
-            .unwrap_err();
+        let err = reg.execute("nope", json!({}), &ctx).await.unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains("unknown tool"), "{msg}");
         assert!(msg.contains("port_scan"), "should list what exists: {msg}");

@@ -139,6 +139,14 @@ pub fn system(
         s.push('\n');
     }
 
+    // Progressive disclosure: the index is cheap and tells the model which
+    // methodologies exist; the body only enters the context when the model
+    // decides the task needs it.
+    if role.focus.contains(&"skill_load") {
+        s.push_str("\nAVAILABLE SKILLS (use `skill_load` to read one before you rely on it):\n");
+        s.push_str(&lantern_skills::index());
+    }
+
     if role.emits_findings {
         s.push('\n');
         s.push_str(FINDINGS_CONTRACT);
@@ -219,7 +227,10 @@ pub fn plan_objective(target: &str, scope: &str) -> String {
 /// Objective handed to every downstream role.
 pub fn role_objective(role: RoleId, target: &str, plan: &str, memory: &str) -> String {
     let mut s = format!("Overall plan for this assessment:\n{plan}\n");
-    s.push_str(&format!("\nYour assignment as {role}: {}\n", crate::roles::role(role).mission));
+    s.push_str(&format!(
+        "\nYour assignment as {role}: {}\n",
+        crate::roles::role(role).mission
+    ));
     s.push_str(&format!("\nWork on target: {target}\n"));
     if !memory.is_empty() {
         s.push_str("\nRelevant prior observations (from earlier roles):\n");
@@ -241,23 +252,44 @@ mod tests {
     #[test]
     fn system_prompt_carries_the_guards() {
         let r = role(RoleId::Researcher);
-        let p = system(r, "example.com", "example.com, 93.184.216.0/24", false, EngagementProfile::General);
+        let p = system(
+            r,
+            "example.com",
+            "example.com, 93.184.216.0/24",
+            false,
+            EngagementProfile::General,
+        );
         assert!(p.contains("no shell"), "must state there is no shell");
         assert!(p.contains("SCOPE"));
-        assert!(p.contains("DISABLED"), "passive role must say active testing is off");
+        assert!(
+            p.contains("DISABLED"),
+            "passive role must say active testing is off"
+        );
         assert!(p.contains("findings"), "structured role gets the contract");
     }
 
     #[test]
     fn offensive_mode_is_explicit() {
-        let p = system(role(RoleId::Pentester), "10.0.0.5", "10.0.0.0/24", true, EngagementProfile::General);
+        let p = system(
+            role(RoleId::Pentester),
+            "10.0.0.5",
+            "10.0.0.0/24",
+            true,
+            EngagementProfile::General,
+        );
         assert!(p.contains("enabled by the operator"));
         assert!(!p.contains("DISABLED"));
     }
 
     #[test]
     fn non_structured_roles_have_no_contract() {
-        let p = system(role(RoleId::Planner), "t", "t", false, EngagementProfile::General);
+        let p = system(
+            role(RoleId::Planner),
+            "t",
+            "t",
+            false,
+            EngagementProfile::General,
+        );
         assert!(!p.contains("FINAL OUTPUT CONTRACT"));
     }
 
@@ -267,13 +299,25 @@ mod tests {
         // profile (`lantern run`, a short instruction): byte-for-byte the
         // same prompt as before this addendum existed.
         assert_eq!(engagement_addendum(EngagementProfile::General), "");
-        let p = system(role(RoleId::Researcher), "t", "t", false, EngagementProfile::General);
+        let p = system(
+            role(RoleId::Researcher),
+            "t",
+            "t",
+            false,
+            EngagementProfile::General,
+        );
         assert!(!p.contains("ENGAGEMENT PROFILE"));
     }
 
     #[test]
     fn a_detected_profile_adds_its_addendum_and_names_a_real_gap() {
-        let p = system(role(RoleId::Pentester), "t", "t", false, EngagementProfile::InternalAd);
+        let p = system(
+            role(RoleId::Pentester),
+            "t",
+            "t",
+            false,
+            EngagementProfile::InternalAd,
+        );
         assert!(p.contains("ENGAGEMENT PROFILE: internal / Active Directory"));
         assert!(p.contains("ATT&CK"));
         // The honesty half: a claim this build cannot back up must be named,
@@ -297,7 +341,12 @@ mod tests {
 
     #[test]
     fn objectives_mention_the_target_and_plan() {
-        let o = role_objective(RoleId::Researcher, "example.com", "1. recon", "- dns.example.com 768");
+        let o = role_objective(
+            RoleId::Researcher,
+            "example.com",
+            "1. recon",
+            "- dns.example.com 768",
+        );
         assert!(o.contains("example.com"));
         assert!(o.contains("1. recon"));
         assert!(o.contains("prior observations"));

@@ -63,7 +63,11 @@ pub const PROVIDERS: &[Provider] = &[
         base_url: "https://api.anthropic.com",
         key_env: Some("ANTHROPIC_API_KEY"),
         default_model: "claude-sonnet-4-5",
-        models: &["claude-sonnet-4-5", "claude-haiku-4-5", "claude-3-5-haiku-latest"],
+        models: &[
+            "claude-sonnet-4-5",
+            "claude-haiku-4-5",
+            "claude-3-5-haiku-latest",
+        ],
     },
     Provider {
         id: "gemini",
@@ -103,7 +107,11 @@ pub const PROVIDERS: &[Provider] = &[
         base_url: "https://api.mistral.ai/v1",
         key_env: Some("MISTRAL_API_KEY"),
         default_model: "mistral-small-latest",
-        models: &["mistral-small-latest", "mistral-large-latest", "open-mistral-nemo"],
+        models: &[
+            "mistral-small-latest",
+            "mistral-large-latest",
+            "open-mistral-nemo",
+        ],
     },
     Provider {
         id: "xai",
@@ -113,6 +121,75 @@ pub const PROVIDERS: &[Provider] = &[
         key_env: Some("XAI_API_KEY"),
         default_model: "grok-4",
         models: &["grok-4", "grok-3-mini"],
+    },
+    Provider {
+        id: "qwen",
+        name: "Qwen (DashScope)",
+        wire: Wire::OpenAi,
+        base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        key_env: Some("DASHSCOPE_API_KEY"),
+        default_model: "qwen3.8-max",
+        models: &[
+            "qwen3.8-max",
+            "qwen3.7-plus",
+            "qwen3.8-flash",
+            "qwen3.5-omni-plus",
+        ],
+    },
+    Provider {
+        id: "moonshot",
+        name: "Moonshot (Kimi)",
+        wire: Wire::OpenAi,
+        base_url: "https://api.moonshot.cn/v1",
+        key_env: Some("MOONSHOT_API_KEY"),
+        default_model: "kimi-k3",
+        models: &["kimi-k3", "kimi-k2.7-code", "kimi-k2.6"],
+    },
+    Provider {
+        id: "zhipu",
+        name: "Zhipu (GLM)",
+        wire: Wire::OpenAi,
+        base_url: "https://open.bigmodel.cn/api/paas/v4",
+        key_env: Some("ZHIPU_API_KEY"),
+        default_model: "glm-5.3",
+        models: &[
+            "glm-5.3",
+            "glm-5.3-flash",
+            "glm-5.2",
+            "glm-4.7",
+            "glm-4.7-flash",
+        ],
+    },
+    Provider {
+        id: "nvidia",
+        name: "NVIDIA NIM",
+        wire: Wire::OpenAi,
+        base_url: "https://integrate.api.nvidia.com/v1",
+        key_env: Some("NVIDIA_API_KEY"),
+        default_model: "deepseek-ai/deepseek-v4-flash",
+        models: &[
+            "deepseek-ai/deepseek-v4-flash",
+            "meta/llama-3.3-70b-instruct",
+            "qwen/qwq-32b",
+        ],
+    },
+    Provider {
+        id: "shengsuanyun",
+        name: "Shengsuanyun router",
+        wire: Wire::OpenAi,
+        base_url: "https://router.shengsuanyun.com/api/v1",
+        key_env: Some("SHENGSUANYUN_API_KEY"),
+        default_model: "",
+        models: &[],
+    },
+    Provider {
+        id: "vllm",
+        name: "vLLM (self-hosted)",
+        wire: Wire::OpenAi,
+        base_url: "",
+        key_env: None,
+        default_model: "",
+        models: &[],
     },
     Provider {
         id: "ollama",
@@ -179,7 +256,9 @@ mod tests {
     fn every_endpoint_is_absolute_or_deliberately_empty() {
         for p in PROVIDERS {
             assert!(
-                p.base_url.is_empty() || p.base_url.starts_with("http://") || p.base_url.starts_with("https://"),
+                p.base_url.is_empty()
+                    || p.base_url.starts_with("http://")
+                    || p.base_url.starts_with("https://"),
                 "{}: bad base URL {}",
                 p.id,
                 p.base_url
@@ -212,8 +291,8 @@ mod tests {
                     p.id
                 ),
                 None => assert!(
-                    matches!(p.id, "ollama" | "custom"),
-                    "only the local and custom presets are keyless"
+                    matches!(p.id, "ollama" | "custom" | "vllm"),
+                    "only the local and self-hosted presets are keyless"
                 ),
             }
         }

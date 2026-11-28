@@ -22,6 +22,11 @@ pub struct LlmConfig {
     pub timeout_secs: u64,
     pub max_output_tokens: u32,
     pub temperature: f32,
+    /// Normalized reasoning effort (`off|minimal|low|medium|high|xhigh|max`).
+    /// `None` leaves the provider's default in place. Parsed into
+    /// `lantern_llm::provider::Effort` at the agent boundary so `core` does
+    /// not depend on the model client.
+    pub effort: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,6 +108,7 @@ pub struct Config {
     /// Hard cap on the log directory.
     pub log_cap_bytes: u64,
     /// Percentage of the filesystem that must always remain free.
+    /// Defaults to `0`: the floor is disabled and nothing is reserved.
     pub floor_percent: u8,
     /// Concurrent agent tasks (device sized: 3 on an 8 GB host).
     pub concurrency: usize,
@@ -151,6 +157,12 @@ pub struct Config {
     pub user_agent: String,
     pub llm: LlmConfig,
     pub embed: EmbedConfig,
+    /// Consolidate the L0 observation stream into durable L1/L2/L3 memory at
+    /// the end of a live flow. One extra model call per flow; disable with
+    /// `LANTERN_MEMORY_CONSOLIDATE=0`.
+    pub memory_consolidate: bool,
+    /// Extracted atoms below this priority are dropped rather than stored.
+    pub memory_min_priority: i64,
 }
 
 fn env_str(key: &str) -> Option<String> {
@@ -264,7 +276,9 @@ impl Config {
         let profile = DeviceProfile::detect(&paths.root);
         let concurrency = match env_str("LANTERN_CONCURRENCY") {
             Some(v) => v.parse::<usize>().unwrap_or(3).clamp(1, 8),
-            None => profile.recommended_concurrency(ram_per_task_bytes).clamp(1, 8),
+            None => profile
+                .recommended_concurrency(ram_per_task_bytes)
+                .clamp(1, 8),
         };
         let child_as_bytes = match env_str("LANTERN_CHILD_MEM_MB") {
             Some(v) => v.parse::<u64>().unwrap_or(512) * 1024 * 1024,
@@ -274,13 +288,16 @@ impl Config {
         // variable counts. An unknown id means the operator named something
         // this build has no table for, so every default stays empty and the
         // client reports which value is missing rather than guessing.
-        let llm_provider =
-            env_str("LANTERN_LLM_PROVIDER").unwrap_or_else(|| providers::DEFAULT_PROVIDER.to_string());
+        let llm_provider = env_str("LANTERN_LLM_PROVIDER")
+            .unwrap_or_else(|| providers::DEFAULT_PROVIDER.to_string());
         let preset = providers::by_id(&llm_provider);
         let llm_base = env_str("LANTERN_LLM_BASE_URL")
             .unwrap_or_else(|| preset.map(|p| p.base_url.to_string()).unwrap_or_default());
-        let llm_model = env_str("LANTERN_LLM_MODEL")
-            .unwrap_or_else(|| preset.map(|p| p.default_model.to_string()).unwrap_or_default());
+        let llm_model = env_str("LANTERN_LLM_MODEL").unwrap_or_else(|| {
+            preset
+                .map(|p| p.default_model.to_string())
+                .unwrap_or_default()
+        });
         let llm_key = preset
             .and_then(|p| p.key_env)
             .and_then(env_str)
@@ -310,7 +327,7 @@ impl Config {
             nuclei_templates,
             data_cap_bytes: env_u64("LANTERN_DATA_CAP_MB", 1_280) * 1024 * 1024,
             log_cap_bytes: env_u64("LANTERN_LOG_CAP_MB", 200) * 1024 * 1024,
-            floor_percent: env_u64("LANTERN_DISK_FLOOR_PERCENT", 20).min(50) as u8,
+            floor_percent: env_u64("LANTERN_DISK_FLOOR_PERCENT", 0).min(50) as u8,
             concurrency,
             task_timeout_secs: env_u64("LANTERN_TASK_TIMEOUT_SECS", 120),
             max_output_bytes: env_u64("LANTERN_MAX_OUTPUT_BYTES", 2 * 1024 * 1024),
@@ -347,8 +364,11 @@ impl Config {
                 temperature: env_str("LANTERN_LLM_TEMPERATURE")
                     .and_then(|v| v.parse().ok())
                     .unwrap_or(0.2),
+                effort: env_str("LANTERN_EFFORT"),
             },
             embed,
+            memory_consolidate: env_bool("LANTERN_MEMORY_CONSOLIDATE", true),
+            memory_min_priority: env_u64("LANTERN_MEMORY_MIN_PRIORITY", 60).min(100) as i64,
         })
     }
 
@@ -384,7 +404,7 @@ mod tests {
     #[test]
     fn loads_with_device_defaults() {
         let c = Config::load().unwrap();
-        assert_eq!(c.floor_percent, 20);
+        assert_eq!(c.floor_percent, 0);
         assert_eq!(c.data_cap_bytes, 1280 * 1024 * 1024);
         assert_eq!(c.log_cap_bytes, 200 * 1024 * 1024);
         assert!((1..=8).contains(&c.concurrency));
@@ -399,7 +419,10 @@ mod tests {
         let c = Config::load().unwrap();
         assert!(c.user_agent.starts_with("lantern/"), "{}", c.user_agent);
 
-        std::env::set_var("LANTERN_USER_AGENT", "Mozilla/5.0 (compatible; engagement-123)");
+        std::env::set_var(
+            "LANTERN_USER_AGENT",
+            "Mozilla/5.0 (compatible; engagement-123)",
+        );
         let c = Config::load().unwrap();
         std::env::remove_var("LANTERN_USER_AGENT");
         assert_eq!(c.user_agent, "Mozilla/5.0 (compatible; engagement-123)");
@@ -412,9 +435,23 @@ mod tests {
         assert_eq!(
             a,
             vec![
-                "nmap", "sqlmap", "nikto", "hydra", "tcpdump", "nuclei", "msfconsole", "john",
-                "bwrap", "testssl.sh", "gobuster", "amass", "GetUserSPNs.py", "GetNPUsers.py",
-                "crackmapexec", "bloodhound-python", "kube-hunter"
+                "nmap",
+                "sqlmap",
+                "nikto",
+                "hydra",
+                "tcpdump",
+                "nuclei",
+                "msfconsole",
+                "john",
+                "bwrap",
+                "testssl.sh",
+                "gobuster",
+                "amass",
+                "GetUserSPNs.py",
+                "GetNPUsers.py",
+                "crackmapexec",
+                "bloodhound-python",
+                "kube-hunter"
             ]
         );
         assert!(a.iter().all(|b| !b.contains('/') && !b.contains(' ')));
@@ -427,19 +464,31 @@ mod tests {
         assert!(!c.nuclei_templates.starts_with(&c.paths.root));
         assert!(c.nuclei_templates.ends_with("nuclei-templates"));
         // The restricted PATH must reach both provisioning locations.
-        assert!(c.restricted_path.contains(&c.tools_dir.display().to_string()));
+        assert!(c
+            .restricted_path
+            .contains(&c.tools_dir.display().to_string()));
     }
 
     #[test]
     fn child_mem_default_scales_with_ram_and_is_bounded() {
         let small = DeviceProfile {
-            mem: crate::device::MemInfo { total_bytes: 1 * 1024 * 1024 * 1024, ..Default::default() },
+            mem: crate::device::MemInfo {
+                total_bytes: 1 * 1024 * 1024 * 1024,
+                ..Default::default()
+            },
             ..Default::default()
         };
-        assert_eq!(default_child_mem_bytes(&small), 256 * 1024 * 1024, "floored, not an eighth of 1 GiB");
+        assert_eq!(
+            default_child_mem_bytes(&small),
+            256 * 1024 * 1024,
+            "floored, not an eighth of 1 GiB"
+        );
 
         let eight_gib = DeviceProfile {
-            mem: crate::device::MemInfo { total_bytes: 8 * 1024 * 1024 * 1024, ..Default::default() },
+            mem: crate::device::MemInfo {
+                total_bytes: 8 * 1024 * 1024 * 1024,
+                ..Default::default()
+            },
             ..Default::default()
         };
         assert_eq!(
@@ -449,10 +498,17 @@ mod tests {
         );
 
         let huge = DeviceProfile {
-            mem: crate::device::MemInfo { total_bytes: 256 * 1024 * 1024 * 1024, ..Default::default() },
+            mem: crate::device::MemInfo {
+                total_bytes: 256 * 1024 * 1024 * 1024,
+                ..Default::default()
+            },
             ..Default::default()
         };
-        assert_eq!(default_child_mem_bytes(&huge), 2048 * 1024 * 1024, "capped, not a 16 GiB child limit");
+        assert_eq!(
+            default_child_mem_bytes(&huge),
+            2048 * 1024 * 1024,
+            "capped, not a 16 GiB child limit"
+        );
     }
 
     // `LANTERN_CONCURRENCY`/`LANTERN_CHILD_MEM_MB` are now read conditionally

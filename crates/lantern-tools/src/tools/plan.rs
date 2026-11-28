@@ -191,7 +191,10 @@ mod tests {
         let err = PlanPatch.execute(json!({}), &ctx).await.unwrap_err();
         assert!(err.to_string().contains("add"), "got: {err}");
 
-        let err = PlanPatch.execute(json!({"drop": 9}), &ctx).await.unwrap_err();
+        let err = PlanPatch
+            .execute(json!({"drop": 9}), &ctx)
+            .await
+            .unwrap_err();
         assert!(err.to_string().contains("1 step"), "got: {err}");
 
         let err = PlanPatch

@@ -25,8 +25,7 @@ pub fn name_matches(name: &str, sans: &[String], subject_cn: Option<&str>) -> bo
             // Wildcard matches exactly one label, and not the apex itself.
             let name_labels: Vec<&str> = name.split('.').collect();
             let suffix_labels: Vec<&str> = suffix.split('.').collect();
-            if name_labels.len() == suffix_labels.len() + 1
-                && name.ends_with(&format!(".{suffix}"))
+            if name_labels.len() == suffix_labels.len() + 1 && name.ends_with(&format!(".{suffix}"))
             {
                 return true;
             }
@@ -126,17 +125,17 @@ impl Tool for TlsInspect {
                     _ => None,
                 })
                 .flat_map(|san| {
-                    san.general_names
-                        .iter()
-                        .filter_map(|n| match n {
-                            x509_parser::extensions::GeneralName::DNSName(d) => {
-                                Some(d.to_string())
-                            }
-                            x509_parser::extensions::GeneralName::IPAddress(ip) => {
-                                Some(format!("{}", ip.iter().map(|b| b.to_string()).collect::<Vec<_>>().join(".")))
-                            }
-                            _ => None,
-                        })
+                    san.general_names.iter().filter_map(|n| match n {
+                        x509_parser::extensions::GeneralName::DNSName(d) => Some(d.to_string()),
+                        x509_parser::extensions::GeneralName::IPAddress(ip) => Some(format!(
+                            "{}",
+                            ip.iter()
+                                .map(|b| b.to_string())
+                                .collect::<Vec<_>>()
+                                .join(".")
+                        )),
+                        _ => None,
+                    })
                 })
                 .collect();
 
@@ -158,7 +157,8 @@ impl Tool for TlsInspect {
             let serial = parsed.raw_serial_as_string();
 
             let days_left = expires_in_days;
-            let summary = format!(
+            let summary =
+                format!(
                 "TLS {servername}:{port} - {} issued by {} ({}), expires in {days_left} day(s){}{}",
                 if expired { "EXPIRED cert" } else { "valid cert" },
                 short(&issuer),
@@ -218,7 +218,10 @@ mod tests {
         let sans = vec!["*.example.com".to_string(), "example.com".to_string()];
         assert!(name_matches("api.example.com", &sans, None));
         assert!(name_matches("EXAMPLE.COM", &sans, None));
-        assert!(name_matches("a.b.example.com", &sans, None) == false, "two labels");
+        assert!(
+            name_matches("a.b.example.com", &sans, None) == false,
+            "two labels"
+        );
         assert!(!name_matches("example.org", &sans, None));
         assert!(name_matches("other.test", &[], Some("other.test")));
     }

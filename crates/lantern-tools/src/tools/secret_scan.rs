@@ -31,21 +31,54 @@ const MAX_TEXT_BYTES: usize = 200_000;
 /// worth a human or coder-role second look, not a verified live secret.
 const SIGNATURES: &[(&str, &str)] = &[
     ("AWS Access Key ID", r"\b(AKIA|ASIA)[0-9A-Z]{16}\b"),
-    ("AWS Secret Access Key (heuristic)", r#"(?i)aws_secret_access_key\s*[:=]\s*["']?([A-Za-z0-9/+=]{40})["']?"#),
+    (
+        "AWS Secret Access Key (heuristic)",
+        r#"(?i)aws_secret_access_key\s*[:=]\s*["']?([A-Za-z0-9/+=]{40})["']?"#,
+    ),
     ("GCP API Key", r"\bAIza[0-9A-Za-z_\-]{35}\b"),
     ("Slack Token", r"\bxox[abprs]-[0-9A-Za-z-]{10,48}\b"),
-    ("Slack Webhook", r"https://hooks\.slack\.com/services/T[0-9A-Z]+/B[0-9A-Z]+/[0-9A-Za-z]+"),
+    (
+        "Slack Webhook",
+        r"https://hooks\.slack\.com/services/T[0-9A-Z]+/B[0-9A-Z]+/[0-9A-Za-z]+",
+    ),
     ("Stripe Live Secret Key", r"\bsk_live_[0-9A-Za-z]{24,}\b"),
-    ("Stripe Live Publishable Key", r"\bpk_live_[0-9A-Za-z]{24,}\b"),
-    ("GitHub Personal Access Token", r"\bgh[pousr]_[0-9A-Za-z]{36,}\b"),
-    ("GitHub Fine-Grained PAT", r"\bgithub_pat_[0-9A-Za-z_]{22,}\b"),
-    ("Google OAuth Client Secret (heuristic)", r#"(?i)client_secret\s*[:=]\s*["']?(GOCSPX-[0-9A-Za-z_-]{20,})["']?"#),
-    ("Generic Bearer Token", r"(?i)bearer\s+[A-Za-z0-9\-._~+/]{20,}=*"),
-    ("JSON Web Token", r"\beyJ[0-9A-Za-z_-]{10,}\.[0-9A-Za-z_-]{10,}\.[0-9A-Za-z_-]{10,}\b"),
-    ("Private Key Block", r"-----BEGIN (RSA|EC|OPENSSH|DSA|PGP)? ?PRIVATE KEY-----"),
-    ("Generic API Key Assignment (heuristic)", r#"(?i)\b(api[_-]?key|secret[_-]?key|access[_-]?token)\b\s*[:=]\s*["']([0-9A-Za-z_\-]{20,})["']"#),
+    (
+        "Stripe Live Publishable Key",
+        r"\bpk_live_[0-9A-Za-z]{24,}\b",
+    ),
+    (
+        "GitHub Personal Access Token",
+        r"\bgh[pousr]_[0-9A-Za-z]{36,}\b",
+    ),
+    (
+        "GitHub Fine-Grained PAT",
+        r"\bgithub_pat_[0-9A-Za-z_]{22,}\b",
+    ),
+    (
+        "Google OAuth Client Secret (heuristic)",
+        r#"(?i)client_secret\s*[:=]\s*["']?(GOCSPX-[0-9A-Za-z_-]{20,})["']?"#,
+    ),
+    (
+        "Generic Bearer Token",
+        r"(?i)bearer\s+[A-Za-z0-9\-._~+/]{20,}=*",
+    ),
+    (
+        "JSON Web Token",
+        r"\beyJ[0-9A-Za-z_-]{10,}\.[0-9A-Za-z_-]{10,}\.[0-9A-Za-z_-]{10,}\b",
+    ),
+    (
+        "Private Key Block",
+        r"-----BEGIN (RSA|EC|OPENSSH|DSA|PGP)? ?PRIVATE KEY-----",
+    ),
+    (
+        "Generic API Key Assignment (heuristic)",
+        r#"(?i)\b(api[_-]?key|secret[_-]?key|access[_-]?token)\b\s*[:=]\s*["']([0-9A-Za-z_\-]{20,})["']"#,
+    ),
     ("Twilio API Key", r"\bSK[0-9a-fA-F]{32}\b"),
-    ("SendGrid API Key", r"\bSG\.[0-9A-Za-z_-]{22}\.[0-9A-Za-z_-]{43}\b"),
+    (
+        "SendGrid API Key",
+        r"\bSG\.[0-9A-Za-z_-]{22}\.[0-9A-Za-z_-]{43}\b",
+    ),
     ("npm Access Token", r"\bnpm_[0-9A-Za-z]{36}\b"),
 ];
 
@@ -57,7 +90,8 @@ fn compiled() -> &'static [(&'static str, Regex)] {
             .map(|(kind, pat)| {
                 (
                     *kind,
-                    Regex::new(pat).unwrap_or_else(|e| panic!("bad secret_scan pattern {kind}: {e}")),
+                    Regex::new(pat)
+                        .unwrap_or_else(|e| panic!("bad secret_scan pattern {kind}: {e}")),
                 )
             })
             .collect()
@@ -143,7 +177,11 @@ impl Tool for SecretScan {
             let summary = if findings.is_empty() {
                 format!(
                     "secret_scan: no credential-shaped strings found{}",
-                    if source.is_empty() { String::new() } else { format!(" in {source}") }
+                    if source.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" in {source}")
+                    }
                 )
             } else {
                 let kinds: Vec<&str> = {
@@ -158,7 +196,11 @@ impl Tool for SecretScan {
                 format!(
                     "secret_scan: {} possible secret(s){} - {}",
                     findings.len(),
-                    if source.is_empty() { String::new() } else { format!(" in {source}") },
+                    if source.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" in {source}")
+                    },
                     kinds.join(", ")
                 )
             };
@@ -186,21 +228,30 @@ mod tests {
     async fn finds_an_aws_key_and_masks_it() {
         let ctx = test_ctx();
         let text = "const cfg = { key: 'AKIAABCDEFGHIJKLMNOP', region: 'us-east-1' };";
-        let out = SecretScan.execute(json!({"text": text}), &ctx).await.unwrap();
+        let out = SecretScan
+            .execute(json!({"text": text}), &ctx)
+            .await
+            .unwrap();
         assert!(!out.ok, "a found secret marks the result for attention");
         let findings = out.data["findings"].as_array().unwrap();
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0]["kind"], "AWS Access Key ID");
         let masked = findings[0]["masked"].as_str().unwrap();
         assert!(masked.starts_with("AKIA"));
-        assert!(!masked.contains("ABCDEFGHIJKLMNOP"), "full key must never appear: {masked}");
+        assert!(
+            !masked.contains("ABCDEFGHIJKLMNOP"),
+            "full key must never appear: {masked}"
+        );
     }
 
     #[tokio::test]
     async fn clean_text_reports_nothing() {
         let ctx = test_ctx();
         let out = SecretScan
-            .execute(json!({"text": "<html><body>hello world</body></html>"}), &ctx)
+            .execute(
+                json!({"text": "<html><body>hello world</body></html>"}),
+                &ctx,
+            )
             .await
             .unwrap();
         assert!(out.ok);
@@ -212,7 +263,10 @@ mod tests {
         let ctx = test_ctx();
         let text = "-----BEGIN RSA PRIVATE KEY-----\nMIIB...\n-----END RSA PRIVATE KEY-----\n\
                      token=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U";
-        let out = SecretScan.execute(json!({"text": text}), &ctx).await.unwrap();
+        let out = SecretScan
+            .execute(json!({"text": text}), &ctx)
+            .await
+            .unwrap();
         let kinds: Vec<&str> = out.data["findings"]
             .as_array()
             .unwrap()
@@ -227,7 +281,10 @@ mod tests {
     async fn oversized_text_is_rejected_before_scanning() {
         let ctx = test_ctx();
         let huge = "a".repeat(MAX_TEXT_BYTES + 1);
-        let err = SecretScan.execute(json!({"text": huge}), &ctx).await.unwrap_err();
+        let err = SecretScan
+            .execute(json!({"text": huge}), &ctx)
+            .await
+            .unwrap_err();
         assert!(err.to_string().contains("cap"), "{err}");
     }
 

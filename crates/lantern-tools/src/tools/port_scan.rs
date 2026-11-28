@@ -18,9 +18,9 @@ use tokio::task::JoinSet;
 pub const DEFAULT_PORTS: &[u16] = &[
     21, 22, 23, 25, 53, 80, 81, 88, 110, 111, 135, 139, 143, 389, 443, 445, 465, 587, 631, 873,
     993, 995, 1080, 1433, 1521, 2049, 2082, 2083, 2086, 2087, 2095, 2096, 2181, 2375, 2376, 3000,
-    3128, 3306, 3389, 4000, 4190, 4369, 4443, 4444, 4567, 5000, 5001, 5432, 5601, 5672, 5900,
-    5984, 6000, 6379, 6666, 7001, 8000, 8001, 8008, 8080, 8081, 8088, 8090, 8443, 8500, 8888,
-    9000, 9001, 9090, 9092, 9200, 9300, 9418, 9443, 9999, 10000, 11211, 15672, 27017, 50000,
+    3128, 3306, 3389, 4000, 4190, 4369, 4443, 4444, 4567, 5000, 5001, 5432, 5601, 5672, 5900, 5984,
+    6000, 6379, 6666, 7001, 8000, 8001, 8008, 8080, 8081, 8088, 8090, 8443, 8500, 8888, 9000, 9001,
+    9090, 9092, 9200, 9300, 9418, 9443, 9999, 10000, 11211, 15672, 27017, 50000,
 ];
 
 const SERVICE_MAP: &[(u16, &str)] = &[
@@ -96,8 +96,14 @@ pub fn parse_ports(spec: Option<&str>, limit: usize) -> anyhow::Result<Vec<u16>>
     let mut ports: Vec<u16> = Vec::new();
     for part in spec.split(',').map(|p| p.trim()).filter(|p| !p.is_empty()) {
         if let Some((a, b)) = part.split_once('-') {
-            let start: u16 = a.trim().parse().map_err(|_| anyhow::anyhow!("invalid port `{part}`"))?;
-            let end: u16 = b.trim().parse().map_err(|_| anyhow::anyhow!("invalid port `{part}`"))?;
+            let start: u16 = a
+                .trim()
+                .parse()
+                .map_err(|_| anyhow::anyhow!("invalid port `{part}`"))?;
+            let end: u16 = b
+                .trim()
+                .parse()
+                .map_err(|_| anyhow::anyhow!("invalid port `{part}`"))?;
             if start == 0 || end == 0 || start > end {
                 anyhow::bail!("invalid port range `{part}`");
             }
@@ -136,16 +142,19 @@ async fn probe(ip: IpAddr, port: u16, timeout: Duration) -> bool {
 }
 
 async fn banner(ip: IpAddr, port: u16) -> Option<String> {
-    let mut stream = tokio::time::timeout(Duration::from_millis(600), TcpStream::connect((ip, port)))
-        .await
-        .ok()
-        .and_then(|r| r.ok())?;
+    let mut stream =
+        tokio::time::timeout(Duration::from_millis(600), TcpStream::connect((ip, port)))
+            .await
+            .ok()
+            .and_then(|r| r.ok())?;
     let mut buf = [0u8; 256];
     // Some services speak first; HTTP services need a nudge.
     let n = match tokio::time::timeout(Duration::from_millis(400), stream.read(&mut buf)).await {
         Ok(Ok(n)) if n > 0 => Some(n),
         _ => {
-            let _ = stream.write_all(b"HEAD / HTTP/1.0\r\nHost: lantern\r\n\r\n").await;
+            let _ = stream
+                .write_all(b"HEAD / HTTP/1.0\r\nHost: lantern\r\n\r\n")
+                .await;
             match tokio::time::timeout(Duration::from_millis(500), stream.read(&mut buf)).await {
                 Ok(Ok(n)) if n > 0 => Some(n),
                 _ => None,
@@ -153,7 +162,11 @@ async fn banner(ip: IpAddr, port: u16) -> Option<String> {
         }
     }?;
     let text = String::from_utf8_lossy(&buf[..n]).trim().to_string();
-    let text: String = text.chars().filter(|c| !c.is_control() || *c == '\n').take(160).collect();
+    let text: String = text
+        .chars()
+        .filter(|c| !c.is_control() || *c == '\n')
+        .take(160)
+        .collect();
     if text.trim().is_empty() {
         None
     } else {

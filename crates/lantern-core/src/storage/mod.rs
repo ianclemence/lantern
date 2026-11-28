@@ -46,12 +46,36 @@ impl Db {
                 // fresh at version 2 and then, through some upgrade path,
                 // re-entered this branch; ALTER TABLE has no `IF NOT EXISTS`
                 // for columns, so tolerate "duplicate column name".
-                if let Err(e) = conn.execute_batch("ALTER TABLE commands ADD COLUMN resolved_ips TEXT;")
+                if let Err(e) =
+                    conn.execute_batch("ALTER TABLE commands ADD COLUMN resolved_ips TEXT;")
                 {
                     if !e.to_string().contains("duplicate column name") {
                         return Err(e.into());
                     }
                 }
+            }
+            if version >= 1 && version < 4 {
+                // Layered memory (L0/L1/L2/L3). The new tables come from the
+                // DDL below; the existing L1 table only needs its new columns.
+                // Each ALTER is guarded because a fresh v4 database created by
+                // a previous run of this same build already has them.
+                for column in [
+                    "ALTER TABLE memory ADD COLUMN priority INTEGER NOT NULL DEFAULT 50;",
+                    "ALTER TABLE memory ADD COLUMN scene TEXT NOT NULL DEFAULT '';",
+                    "ALTER TABLE memory ADD COLUMN source_ids TEXT NOT NULL DEFAULT '';",
+                    "ALTER TABLE memory ADD COLUMN metadata TEXT NOT NULL DEFAULT '{}';",
+                    "ALTER TABLE memory ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0;",
+                    "ALTER TABLE memory ADD COLUMN version INTEGER NOT NULL DEFAULT 0;",
+                ] {
+                    if let Err(e) = conn.execute_batch(column) {
+                        if !e.to_string().contains("duplicate column name") {
+                            return Err(e.into());
+                        }
+                    }
+                }
+                conn.execute_batch(
+                    "UPDATE memory SET updated_at = created_at WHERE updated_at = 0;",
+                )?;
             }
             conn.execute_batch(schema::DDL)?;
             conn.execute_batch(&format!("PRAGMA user_version={}", schema::SCHEMA_VERSION))?;
@@ -83,18 +107,12 @@ impl Db {
 
     pub fn file_size(&self) -> u64 {
         self.with_ok(|_| 0).unwrap_or(0);
-        std::fs::metadata(self.path())
-            .map(|m| m.len())
-            .unwrap_or(0)
+        std::fs::metadata(self.path()).map(|m| m.len()).unwrap_or(0)
     }
 
     pub fn path(&self) -> std::path::PathBuf {
-        self.with_ok(|c| {
-            c.path()
-                .map(std::path::PathBuf::from)
-                .unwrap_or_default()
-        })
-        .unwrap_or_default()
+        self.with_ok(|c| c.path().map(std::path::PathBuf::from).unwrap_or_default())
+            .unwrap_or_default()
     }
 
     /// Reclaim free pages in place (cheap) rather than rewriting the file.
@@ -187,10 +205,7 @@ mod tests {
 
     #[test]
     fn opens_and_migrates() {
-        let dir = std::env::temp_dir().join(format!(
-            "lantern-db-{}-migrate",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("lantern-db-{}-migrate", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let db = Db::open(&dir.join("t.db")).unwrap();
         assert!(db.integrity_ok().unwrap());

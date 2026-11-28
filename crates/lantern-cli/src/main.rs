@@ -4,10 +4,13 @@ mod ask;
 mod chat;
 mod daemon;
 mod doctor;
+mod extras;
+mod hunt;
 mod misc;
 mod prefs;
 mod run;
 mod setup;
+mod update;
 mod wizard;
 
 use anyhow::Context as _;
@@ -37,7 +40,7 @@ struct Cli {
     verbose: u8,
 
     #[command(subcommand)]
-    cmd: Cmd,
+    cmd: Option<Cmd>,
 }
 
 #[derive(Subcommand)]
@@ -162,6 +165,175 @@ enum Cmd {
         #[arg(long, default_value_t = 30)]
         interval: u64,
     },
+    /// Deploy the latest published release over this install, verified
+    /// against the key this binary trusts
+    Update {
+        /// Only report the installed and available versions
+        #[arg(long)]
+        check: bool,
+        /// Print the changelog bundled with this build and exit
+        #[arg(long)]
+        notes: bool,
+        /// Show what would be installed without touching the binary
+        #[arg(long)]
+        dry_run: bool,
+        /// Install even when this install is not older than the release
+        #[arg(long)]
+        force: bool,
+        /// Deploy a specific tag (e.g. v0.1.7) instead of the latest release
+        #[arg(long)]
+        version: Option<String>,
+    },
+    /// Print build, provider and storage detail
+    Version,
+    /// One-screen readiness, budget and activity rollup
+    Status,
+    /// Prove the running binary matches its signed release asset
+    Verify,
+    /// Run a focused hunt for one vulnerability class (or `auto`)
+    Hunt {
+        /// Vulnerability class, e.g. sqli, ssrf, idor, auth-bypass, llm-ai, or `auto`
+        class: String,
+        #[arg(long)]
+        target: String,
+        #[arg(long)]
+        scope: String,
+        #[arg(long)]
+        offensive: bool,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        steps: Option<usize>,
+    },
+    /// Apply the seven-question gate to a candidate finding (JSON file or stdin)
+    Triage {
+        #[arg(long)]
+        file: Option<PathBuf>,
+    },
+    /// Rank an attack-surface inventory (JSON file)
+    Surface {
+        #[arg(long)]
+        file: PathBuf,
+    },
+    /// Show what a recon snapshot added or removed
+    Diff {
+        #[arg(long)]
+        old: PathBuf,
+        #[arg(long)]
+        new: PathBuf,
+    },
+    /// Map one asset/URL to the playbook classes worth testing
+    Classify { asset: String },
+    /// Inspect or switch the model, and set reasoning effort
+    Model {
+        #[command(subcommand)]
+        action: Option<ModelCmd>,
+    },
+    /// Inspect, search or consolidate layered memory
+    Memory {
+        #[command(subcommand)]
+        action: MemoryCmd,
+    },
+    /// List or read the built-in skills
+    Skills {
+        #[command(subcommand)]
+        action: SkillsCmd,
+    },
+    /// Validate audit artifacts produced by the security-audit skill
+    Audit {
+        #[command(subcommand)]
+        action: AuditCmd,
+    },
+    /// Export or import flows, findings and memory as one document
+    State {
+        #[command(subcommand)]
+        action: StateCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum ModelCmd {
+    /// Discover the models each configured provider actually serves
+    List {
+        /// Only this provider id
+        provider: Option<String>,
+        /// Ignore the six-hour cache
+        #[arg(long)]
+        refresh: bool,
+    },
+    /// Switch to provider:model (or a model on the current provider)
+    Use { target: String },
+    /// Show or set the reasoning effort
+    Effort {
+        /// off|minimal|low|medium|high|xhigh|max, or `default`
+        level: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum MemoryCmd {
+    /// Most recently updated memories
+    List {
+        #[arg(long, default_value_t = 20)]
+        limit: i64,
+    },
+    /// Keyword + vector search
+    Search {
+        query: String,
+        /// Memory namespace (default: `global`)
+        #[arg(long, default_value = "global")]
+        scope: String,
+        #[arg(long, default_value_t = 10)]
+        limit: i64,
+    },
+    /// Counts by layer and kind
+    Stats,
+    /// Distil new L0 observations into L1/L2/L3 (needs a model key)
+    Consolidate {
+        /// Scope/namespace to consolidate
+        scope: String,
+    },
+    /// Remove every memory layer in one scope
+    Forget {
+        scope: String,
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum SkillsCmd {
+    /// Every built-in skill and its files
+    List,
+    /// Print one skill (SKILL.md by default)
+    Show {
+        name: String,
+        #[arg(long)]
+        file: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum AuditCmd {
+    /// Validate findings.json against the report schema
+    ValidateFindings { file: PathBuf },
+    /// Validate coverage-ledger.json identity and state invariants
+    ValidateLedger { file: PathBuf },
+}
+
+#[derive(Subcommand)]
+enum StateCmd {
+    /// Write flows, findings, events and memory as JSON
+    Export {
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Merge a state document into this data root
+    Import {
+        file: PathBuf,
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -199,7 +371,63 @@ async fn main() {
     }
 }
 
+const HELP: &str = concat!(
+    "Lantern - native security assessment agent\n\n",
+    "Usage: lantern [command] [args]\n\n",
+    "Assess\n",
+    "  run         Run an assessment flow against an in-scope target\n",
+    "  ask         Instruct the assessment in natural language\n",
+    "  chat        Conversational terminal (the default with no command)\n",
+    "  tools       List every tool this build can use\n",
+    "  skills      Built-in methodologies (list, show)\n",
+    "  hunt        Focused hunt for one vulnerability class\n",
+    "  triage      Apply the seven-question gate to a candidate\n",
+    "  surface     Rank an attack-surface inventory\n",
+    "  diff        What a recon snapshot added or removed\n",
+    "  classify    Map an asset to the playbooks worth testing\n",
+    "\nConfigure\n",
+    "  setup       Provision every host tool this build expects\n",
+    "  model       View/switch the model and set reasoning effort\n",
+    "  doctor      Verify the device, budget and every integration\n",
+    "\nObserve\n",
+    "  status      One-screen readiness, budget and activity rollup\n",
+    "  verify      Prove the running binary matches its signed release\n",
+    "  flows       List recorded flows\n",
+    "  report      Render a stored report\n",
+    "  memory      Inspect, search or consolidate layered memory\n",
+    "  audit       Validate audit artifacts (findings, coverage ledger)\n",
+    "\nData\n",
+    "  state       Export or import flows, findings and memory\n",
+    "  gc          Compress, prune and vacuum\n",
+    "  delete      Permanently remove a flow\n",
+    "\nRun unattended\n",
+    "  queue       Schedule, list or remove daemon jobs\n",
+    "  daemon      Poll the queue and run jobs\n",
+    "\nDeploy\n",
+    "  update      Deploy a verified release (--check, --notes, --dry-run)\n",
+    "\nOther\n",
+    "  version     Show build, provider and storage detail\n",
+    "  help        Show this help (also: lantern <command> --help)\n",
+);
+
+fn wants_top_level_help(args: &[String]) -> bool {
+    matches!(
+        args.get(1).map(String::as_str),
+        Some("help") | Some("--help") | Some("-h")
+    )
+}
+
+fn print_help() {
+    println!("Lantern {}", env!("CARGO_PKG_VERSION"));
+    print!("{HELP}");
+}
+
 async fn real_main() -> anyhow::Result<()> {
+    let argv: Vec<String> = std::env::args().collect();
+    if wants_top_level_help(&argv) {
+        print_help();
+        return Ok(());
+    }
     let cli = Cli::parse();
     match cli.verbose {
         0 => {}
@@ -214,9 +442,132 @@ async fn real_main() -> anyhow::Result<()> {
     // Keeps the guard alive for the whole run: stderr + size-capped file log.
     let _log = lantern_core::logging::init(&config).context("initialising logging")?;
 
-    match cli.cmd {
+    let Some(command) = cli.cmd else {
+        // Kaya-style: no command opens the conversational terminal.
+        return chat::run(
+            config,
+            chat::Args {
+                target: None,
+                scope: None,
+                roles: None,
+                offensive: false,
+                dry_run: false,
+                steps: None,
+            },
+        )
+        .await;
+    };
+    match command {
         Cmd::Doctor => doctor::run(&config).await?,
         Cmd::Gc => misc::gc(&config)?,
+        // Updating replaces the binary on disk; it takes no configuration
+        // and no target, so it sits outside the assessment commands.
+        Cmd::Update {
+            check,
+            notes,
+            dry_run,
+            force,
+            version,
+        } => {
+            update::run(update::Args {
+                check,
+                notes,
+                dry_run,
+                force,
+                version,
+            })
+            .await?
+        }
+        Cmd::Version => extras::version(&config)?,
+        Cmd::Status => extras::status(&config)?,
+        Cmd::Verify => update::verify_install().await?,
+        Cmd::Hunt {
+            class,
+            target,
+            scope,
+            offensive,
+            dry_run,
+            steps,
+        } => {
+            hunt::hunt(
+                config.clone(),
+                &class,
+                &target,
+                &scope,
+                offensive,
+                steps,
+                dry_run,
+            )
+            .await?
+        }
+        Cmd::Triage { file } => hunt::run_triage(file.as_deref())?,
+        Cmd::Surface { file } => {
+            let text = std::fs::read_to_string(&file)
+                .with_context(|| format!("reading {}", file.display()))?;
+            let value: serde_json::Value =
+                serde_json::from_str(&text).context("parsing the surface inventory as JSON")?;
+            hunt::print_rank(&value)?;
+        }
+        Cmd::Diff { old, new } => {
+            let old: serde_json::Value = serde_json::from_str(
+                &std::fs::read_to_string(&old)
+                    .with_context(|| format!("reading {}", old.display()))?,
+            )
+            .context("parsing the old snapshot")?;
+            let new: serde_json::Value = serde_json::from_str(
+                &std::fs::read_to_string(&new)
+                    .with_context(|| format!("reading {}", new.display()))?,
+            )
+            .context("parsing the new snapshot")?;
+            let (added, removed) = hunt::diff(&old, &new)?;
+            println!("added ({}):", added.len());
+            for a in &added {
+                println!("  + {a}");
+            }
+            println!("removed ({}):", removed.len());
+            for r in &removed {
+                println!("  - {r}");
+            }
+        }
+        Cmd::Classify { asset } => {
+            let classes = hunt::classify(&asset);
+            println!("{}", classes.join(", "));
+            println!(
+                "playbook: offensive-testing / {}",
+                hunt::class_file(&classes[0])
+            );
+        }
+        Cmd::Model { action } => match action {
+            None => extras::model_show(&config)?,
+            Some(ModelCmd::List { provider, refresh }) => {
+                extras::model_list(&config, provider.as_deref(), refresh).await?
+            }
+            Some(ModelCmd::Use { target }) => extras::model_use(&config, &target)?,
+            Some(ModelCmd::Effort { level }) => extras::model_effort(&config, level.as_deref())?,
+        },
+        Cmd::Memory { action } => match action {
+            MemoryCmd::List { limit } => extras::memory_list(&config, limit)?,
+            MemoryCmd::Search {
+                query,
+                scope,
+                limit,
+            } => extras::memory_search(&config, &query, &scope, limit)?,
+            MemoryCmd::Stats => extras::memory_stats(&config)?,
+            MemoryCmd::Consolidate { scope } => extras::memory_consolidate(&config, &scope).await?,
+            MemoryCmd::Forget { scope, yes } => extras::memory_forget(&config, &scope, yes)?,
+        },
+        Cmd::Skills { action } => match action {
+            SkillsCmd::List => extras::skills_list()?,
+            SkillsCmd::Show { name, file } => extras::skills_show(&name, file.as_deref())?,
+        },
+        Cmd::Audit { action } => match action {
+            AuditCmd::ValidateFindings { file } => extras::audit_validate("findings", &file)?,
+            AuditCmd::ValidateLedger { file } => extras::audit_validate("ledger", &file)?,
+        },
+        Cmd::State { action } => match action {
+            StateCmd::Export { out } => extras::state_export(&config, out)?,
+            StateCmd::Import { file, yes } => extras::state_import(&config, &file, yes)?,
+        },
         cmd => {
             match cmd {
                 Cmd::Run {
@@ -304,17 +655,41 @@ async fn real_main() -> anyhow::Result<()> {
                 }
                 Cmd::Flows { limit } => misc::flows(&config, limit)?,
                 Cmd::Report { flow_id, out } => misc::report(&config, &flow_id, out)?,
-                Cmd::Delete { flow_id, yes } => println!("{}", misc::delete_flow(&config, &flow_id, yes)?),
+                Cmd::Delete { flow_id, yes } => {
+                    println!("{}", misc::delete_flow(&config, &flow_id, yes)?)
+                }
                 Cmd::Tools => misc::tools(&config)?,
                 Cmd::Queue { action } => match action {
-                    QueueCmd::Add { target, scope, roles, offensive, dry_run, steps } => {
+                    QueueCmd::Add {
+                        target,
+                        scope,
+                        roles,
+                        offensive,
+                        dry_run,
+                        steps,
+                    } => {
                         daemon::queue_add(&config, target, scope, roles, offensive, dry_run, steps)?
                     }
                     QueueCmd::List { status } => daemon::queue_list(&config, status)?,
                     QueueCmd::Remove { id } => daemon::queue_remove(&config, id)?,
                 },
                 Cmd::Daemon { interval } => daemon::run_daemon(config, interval).await?,
-                Cmd::Doctor | Cmd::Gc => unreachable!("handled above"),
+                Cmd::Doctor
+                | Cmd::Gc
+                | Cmd::Update { .. }
+                | Cmd::Version
+                | Cmd::Status
+                | Cmd::Verify
+                | Cmd::Hunt { .. }
+                | Cmd::Triage { .. }
+                | Cmd::Surface { .. }
+                | Cmd::Diff { .. }
+                | Cmd::Classify { .. }
+                | Cmd::Model { .. }
+                | Cmd::Memory { .. }
+                | Cmd::Skills { .. }
+                | Cmd::Audit { .. }
+                | Cmd::State { .. } => unreachable!("handled above"),
             }
         }
     }

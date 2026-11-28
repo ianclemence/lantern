@@ -27,7 +27,9 @@ impl Embedder for NoEmbedder {
         0
     }
     fn embed<'a>(&'a self, _text: &'a str) -> BoxFuture<'a, anyhow::Result<Vec<f32>>> {
-        Box::pin(async { anyhow::bail!("semantic memory disabled: no embedding backend configured") })
+        Box::pin(async {
+            anyhow::bail!("semantic memory disabled: no embedding backend configured")
+        })
     }
 }
 
@@ -142,11 +144,9 @@ impl Embedder for OllamaEmbedder {
 /// the client only talks to the network when it is actually used.
 pub fn embedder_from(cfg: &lantern_core::config::EmbedConfig) -> std::sync::Arc<dyn Embedder> {
     match cfg.mode {
-        lantern_core::config::EmbedMode::Ollama => std::sync::Arc::new(OllamaEmbedder::new(
-            &cfg.url,
-            &cfg.model,
-            cfg.dims,
-        )),
+        lantern_core::config::EmbedMode::Ollama => {
+            std::sync::Arc::new(OllamaEmbedder::new(&cfg.url, &cfg.model, cfg.dims))
+        }
         lantern_core::config::EmbedMode::Disabled => std::sync::Arc::new(NoEmbedder),
     }
 }
@@ -158,7 +158,11 @@ mod tests {
     #[tokio::test]
     async fn probe_reports_missing_model() {
         // Point at a closed port: must be None, never a panic.
-        assert!(OllamaEmbedder::probe("http://127.0.0.1:1", "nomic-embed-text").await.is_none());
+        assert!(
+            OllamaEmbedder::probe("http://127.0.0.1:1", "nomic-embed-text")
+                .await
+                .is_none()
+        );
     }
 
     #[tokio::test]

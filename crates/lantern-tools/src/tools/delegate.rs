@@ -108,7 +108,12 @@ mod tests {
     #[test]
     fn schema_requires_objective_and_tools() {
         let p = DelegateTask.parameters();
-        let required: Vec<&str> = p["required"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+        let required: Vec<&str> = p["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
         assert!(required.contains(&"objective"));
         assert!(required.contains(&"tools"));
     }

@@ -13,7 +13,10 @@ use std::time::Duration;
 pub struct ContainerExposeCheck;
 
 fn valid_host(s: &str) -> bool {
-    !s.is_empty() && s.len() <= 253 && s.chars().all(|c| c.is_ascii_alphanumeric() || ".-:".contains(c))
+    !s.is_empty()
+        && s.len() <= 253
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || ".-:".contains(c))
 }
 
 impl Tool for ContainerExposeCheck {
@@ -57,12 +60,12 @@ impl Tool for ContainerExposeCheck {
                     let url = format!("http://{host}:{port}/version");
                     let resp = match ctx.http.get(&url).send().await {
                         Ok(r) => r,
-                        Err(e) => {
-                            return Ok(ToolOutput::ok(
-                                format!("container_expose_check: docker {host}:{port} - unreachable ({e})"),
-                                json!({"service": "docker", "host": host, "port": port, "exposed": false}),
-                            ))
-                        }
+                        Err(e) => return Ok(ToolOutput::ok(
+                            format!(
+                                "container_expose_check: docker {host}:{port} - unreachable ({e})"
+                            ),
+                            json!({"service": "docker", "host": host, "port": port, "exposed": false}),
+                        )),
                     };
                     let status = resp.status();
                     let (text, _) = crate::fetch::read_capped_text(resp, 32 * 1024).await;
@@ -101,12 +104,12 @@ impl Tool for ContainerExposeCheck {
                         .map_err(|e| anyhow::anyhow!("building tls-tolerant client: {e}"))?;
                     let resp = match client.get(&url).send().await {
                         Ok(r) => r,
-                        Err(e) => {
-                            return Ok(ToolOutput::ok(
-                                format!("container_expose_check: kubelet {host}:{port} - unreachable ({e})"),
-                                json!({"service": "kubelet", "host": host, "port": port, "exposed": false}),
-                            ))
-                        }
+                        Err(e) => return Ok(ToolOutput::ok(
+                            format!(
+                                "container_expose_check: kubelet {host}:{port} - unreachable ({e})"
+                            ),
+                            json!({"service": "kubelet", "host": host, "port": port, "exposed": false}),
+                        )),
                     };
                     let status = resp.status();
                     let (text, _) = crate::fetch::read_capped_text(resp, 64 * 1024).await;
@@ -145,7 +148,10 @@ mod tests {
     #[tokio::test]
     async fn refuses_out_of_scope() {
         let err = ContainerExposeCheck
-            .execute(json!({"service": "docker", "host": "evil.example.org"}), &super::super::test_ctx())
+            .execute(
+                json!({"service": "docker", "host": "evil.example.org"}),
+                &super::super::test_ctx(),
+            )
             .await
             .unwrap_err();
         assert!(err.to_string().contains("scope"), "got: {err}");
@@ -154,7 +160,10 @@ mod tests {
     #[tokio::test]
     async fn rejects_unknown_service() {
         let err = ContainerExposeCheck
-            .execute(json!({"service": "swarm", "host": "127.0.0.1"}), &super::super::test_ctx())
+            .execute(
+                json!({"service": "swarm", "host": "127.0.0.1"}),
+                &super::super::test_ctx(),
+            )
             .await
             .unwrap_err();
         assert!(err.to_string().contains("docker or kubelet"), "got: {err}");

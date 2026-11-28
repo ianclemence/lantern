@@ -45,10 +45,7 @@ pub fn percent_decode(s: &str) -> String {
 pub fn unwrap_ddg(href: &str) -> String {
     if let Some(idx) = href.find("uddg=") {
         let rest = &href[idx + 5..];
-        let end = rest
-            .find('&')
-            .map(|i| &rest[..i])
-            .unwrap_or(rest);
+        let end = rest.find('&').map(|i| &rest[..i]).unwrap_or(rest);
         return percent_decode(end);
     }
     percent_decode(href)
@@ -113,7 +110,10 @@ async fn tavily_search(
     // external response this process must not buffer without bound.
     let (text, _truncated) = crate::fetch::read_capped_text(resp, 4 * 1024 * 1024).await;
     if !status.is_success() {
-        anyhow::bail!("search api http {status}: {}", &text.chars().take(200).collect::<String>());
+        anyhow::bail!(
+            "search api http {status}: {}",
+            &text.chars().take(200).collect::<String>()
+        );
     }
     let parsed: serde_json::Value = serde_json::from_str(&text)?;
     Ok(parsed
@@ -133,7 +133,10 @@ async fn tavily_search(
         .unwrap_or_default())
 }
 
-async fn ddg_search(client: &reqwest::Client, query: &str) -> anyhow::Result<Vec<serde_json::Value>> {
+async fn ddg_search(
+    client: &reqwest::Client,
+    query: &str,
+) -> anyhow::Result<Vec<serde_json::Value>> {
     let url = format!("https://html.duckduckgo.com/html/?q={}", encode(query));
     let resp = client
         .get(&url)
@@ -289,7 +292,9 @@ async fn nvd_search(
             let hay = format!(
                 "{} {}",
                 r.get("title").and_then(|v| v.as_str()).unwrap_or_default(),
-                r.get("snippet").and_then(|v| v.as_str()).unwrap_or_default()
+                r.get("snippet")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
             )
             .to_ascii_lowercase();
             tokens.iter().any(|t| hay.contains(t.as_str()))
@@ -313,10 +318,14 @@ async fn web_search(
             Ok(r) => Ok(("tavily", r)),
             Err(e) => {
                 tracing::warn!(error = %e, "search api failed, falling back to ddg");
-                ddg_search(&ctx.http, query).await.map(|r| ("duckduckgo", r))
+                ddg_search(&ctx.http, query)
+                    .await
+                    .map(|r| ("duckduckgo", r))
             }
         },
-        _ => ddg_search(&ctx.http, query).await.map(|r| ("duckduckgo", r)),
+        _ => ddg_search(&ctx.http, query)
+            .await
+            .map(|r| ("duckduckgo", r)),
     }
 }
 
@@ -361,7 +370,8 @@ impl Tool for WebSearch {
             if query.len() > 300 {
                 anyhow::bail!("query too long (max 300 chars)");
             }
-            let max = super::opt_u64(&input, "max_results", MAX_RESULTS as u64).clamp(1, 20) as usize;
+            let max =
+                super::opt_u64(&input, "max_results", MAX_RESULTS as u64).clamp(1, 20) as usize;
             let mode = super::opt_str_field(&input, "mode")
                 .map(|m| m.to_ascii_lowercase())
                 .unwrap_or_else(|| "general".to_string());
@@ -463,7 +473,10 @@ mod tests {
         assert_eq!(r.len(), 2);
         assert_eq!(r[0]["url"], "https://example.com/");
         assert_eq!(r[0]["title"], "Example Domain");
-        assert_eq!(r[0]["snippet"], "This domain is for use in illustrative examples.");
+        assert_eq!(
+            r[0]["snippet"],
+            "This domain is for use in illustrative examples."
+        );
         assert_eq!(r[1]["url"], "https://other.test/x");
     }
 
@@ -515,7 +528,10 @@ mod tests {
         // Severity sorts first, whatever order the catalogue answered in.
         assert_eq!(rows[0]["title"], "CVE-2021-44228 (cvss 10)");
         assert_eq!(rows[0]["score"], 10.0);
-        assert_eq!(rows[0]["url"], "https://nvd.nist.gov/vuln/detail/CVE-2021-44228");
+        assert_eq!(
+            rows[0]["url"],
+            "https://nvd.nist.gov/vuln/detail/CVE-2021-44228"
+        );
         assert!(rows[0]["snippet"].as_str().unwrap().contains("Log4j2"));
         // No metrics at all: the id alone is still a usable title.
         assert_eq!(rows[1]["title"], "CVE-2014-0160");
@@ -538,10 +554,17 @@ mod tests {
             .await
             .expect("search");
         assert!(out.ok, "{}", out.summary);
-        let provider = out.data["provider"].as_str().unwrap_or_default().to_string();
+        let provider = out.data["provider"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
         assert!(provider.contains("nvd"), "provider: {provider}");
         let rows = out.data["results"].as_array().cloned().unwrap_or_default();
-        assert!(!rows.is_empty(), "expected CVEs for log4j: {:?}", out.summary);
+        assert!(
+            !rows.is_empty(),
+            "expected CVEs for log4j: {:?}",
+            out.summary
+        );
         println!("{} | mode {}", out.summary, out.data["mode"]);
     }
 }

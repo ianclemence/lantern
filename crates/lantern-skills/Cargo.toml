@@ -1,0 +1,11 @@
+[package]
+name = "lantern-skills"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Built-in skills and audit-artifact validators for lantern"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

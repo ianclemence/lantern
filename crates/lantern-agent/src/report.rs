@@ -23,7 +23,12 @@ pub fn build(db: &Db, flow_id: &str) -> anyhow::Result<String> {
         .ok_or_else(|| anyhow::anyhow!("no such flow: {flow_id}"))?;
 
     let mut findings = db.findings_for_flow(flow_id)?;
-    findings.sort_by_key(|f| (severity_order(&f.severity), -f.confidence.unwrap_or(0.0) as i64));
+    findings.sort_by_key(|f| {
+        (
+            severity_order(&f.severity),
+            -f.confidence.unwrap_or(0.0) as i64,
+        )
+    });
 
     let tasks = db.tasks_for_flow(flow_id)?;
     let commands = db.commands_for_flow(flow_id)?;
@@ -44,10 +49,7 @@ pub fn build(db: &Db, flow_id: &str) -> anyhow::Result<String> {
         "- Started: {}\n",
         timeutil::rfc3339(flow.created_at)
     ));
-    s.push_str(&format!(
-        "- Generated: {}\n\n",
-        timeutil::rfc3339_now()
-    ));
+    s.push_str(&format!("- Generated: {}\n\n", timeutil::rfc3339_now()));
 
     let active = flow
         .options
@@ -90,7 +92,11 @@ pub fn build(db: &Db, flow_id: &str) -> anyhow::Result<String> {
             ", {} in / {} out tokens{}",
             lantern_core::grouped(counter("input_tokens")),
             lantern_core::grouped(counter("output_tokens")),
-            if scripted { " (scripted - estimate)" } else { "" }
+            if scripted {
+                " (scripted - estimate)"
+            } else {
+                ""
+            }
         )
     } else {
         String::new()
@@ -225,12 +231,7 @@ pub fn build(db: &Db, flow_id: &str) -> anyhow::Result<String> {
     if !artifacts.is_empty() {
         s.push_str("## Artifacts\n\n");
         for a in &artifacts {
-            s.push_str(&format!(
-                "- `{}` ({} bytes, {})\n",
-                a.path,
-                a.bytes,
-                a.kind
-            ));
+            s.push_str(&format!("- `{}` ({} bytes, {})\n", a.path, a.bytes, a.kind));
         }
         s.push('\n');
     }

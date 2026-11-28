@@ -55,11 +55,7 @@ impl Tool for MemorySearch {
             let summary = if rows.is_empty() {
                 "memory: nothing matched".to_string()
             } else {
-                format!(
-                    "memory: {} row(s)\n{}",
-                    rows.len(),
-                    Memory::render(&rows)
-                )
+                format!("memory: {} row(s)\n{}", rows.len(), Memory::render(&rows))
             };
             let data = json!({
                 "query": &query,
@@ -160,7 +156,10 @@ mod tests {
     async fn store_then_search_inside_one_flow() {
         let ctx = test_ctx();
         let stored = MemoryStore
-            .execute(json!({"text": "port 8080 runs an old Tomcat", "kind": "recon"}), &ctx)
+            .execute(
+                json!({"text": "port 8080 runs an old Tomcat", "kind": "recon"}),
+                &ctx,
+            )
             .await
             .expect("store");
         assert!(stored.ok, "{}", stored.summary);
@@ -178,7 +177,10 @@ mod tests {
     async fn guides_land_in_the_shared_namespace() {
         let ctx = test_ctx();
         let stored = MemoryStore
-            .execute(json!({"text": "nikto: set the Host header before the scan", "kind": "guide"}), &ctx)
+            .execute(
+                json!({"text": "nikto: set the Host header before the scan", "kind": "guide"}),
+                &ctx,
+            )
             .await
             .expect("store");
         assert_eq!(stored.data["scope"], "global");

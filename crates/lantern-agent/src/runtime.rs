@@ -29,11 +29,18 @@ pub enum ProgressEvent {
     PlanStarted,
     RoleStarted(RoleId),
     ToolCalled(String),
-    RoleFinished { role: RoleId, steps: usize, error: bool },
+    RoleFinished {
+        role: RoleId,
+        steps: usize,
+        error: bool,
+    },
     /// A role's `delegate_task` call passed validation and is about to run
     /// its own bounded sub-loop. `objective` is clipped for display -
     /// terminals don't want a 3,000-character line.
-    DelegateStarted { parent: RoleId, objective: String },
+    DelegateStarted {
+        parent: RoleId,
+        objective: String,
+    },
     /// A tool call made *inside* a delegated sub-task, not by the parent
     /// role directly - kept distinct from `ToolCalled` so a renderer can
     /// nest/indent it under the `DelegateStarted` it belongs to, the way
@@ -41,7 +48,10 @@ pub enum ProgressEvent {
     /// own tool-call list with no indication of where it actually came from.
     DelegatedToolCalled(String),
     /// The delegated sub-task returned (successfully or not).
-    DelegateFinished { steps: usize, error: bool },
+    DelegateFinished {
+        steps: usize,
+        error: bool,
+    },
 }
 
 /// Where progress events go. `None` means nobody is watching.
@@ -202,9 +212,10 @@ pub async fn run_flow(agent: &AgentCtx, opts: FlowOptions) -> anyhow::Result<Flo
         anyhow::bail!("empty target");
     }
     let scope = agent.scope.render();
-    agent.scope.require(&target).with_context(|| {
-        format!("target `{target}` is outside the declared scope `{scope}`")
-    })?;
+    agent
+        .scope
+        .require(&target)
+        .with_context(|| format!("target `{target}` is outside the declared scope `{scope}`"))?;
 
     let flow_id = lantern_core::ids::new_flow();
     let order: Vec<RoleId> = if opts.roles.is_empty() {
@@ -271,6 +282,25 @@ pub async fn run_flow(agent: &AgentCtx, opts: FlowOptions) -> anyhow::Result<Flo
                 &format!("flow failed: {e:#}"),
                 None,
             )?;
+        }
+    }
+    // Consolidate only a live, successful flow: a dry run produced no real
+    // observations, and a failed one may have left a partial narrative. This
+    // is best-effort - it must never turn a finished assessment into an error.
+    if outcome.is_ok() && !agent.dry_run && agent.config.memory_consolidate {
+        match crate::memory_extract::consolidate(agent, &scope, &flow_id).await {
+            Ok(report) => {
+                if report.atoms_stored > 0 || report.scenes > 0 {
+                    tracing::info!(
+                        atoms = report.atoms_stored,
+                        scenes = report.scenes,
+                        "memory consolidated"
+                    );
+                }
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "memory consolidation failed; the flow is still complete")
+            }
         }
     }
     outcome
@@ -363,15 +393,7 @@ async fn run_inner(
                     objective = format!("OPERATOR DIRECTIVE:\n{brief}\n\n{objective}");
                 }
                 run_role(
-                    agent,
-                    flow_id,
-                    target,
-                    scope,
-                    opts,
-                    &tool_ctx,
-                    &memory,
-                    *id,
-                    objective,
+                    agent, flow_id, target, scope, opts, &tool_ctx, &memory, *id, objective,
                 )
                 .await
             }
@@ -439,9 +461,15 @@ async fn run_inner(
     // say what actually happened.
     agent.db.set_flow_status(
         flow_id,
-        if aborted(opts) { "aborted" } else { "completed" },
+        if aborted(opts) {
+            "aborted"
+        } else {
+            "completed"
+        },
     )?;
-    agent.db.set_flow_stats(flow_id, steps, tool_ctx.tool_call_count())?;
+    agent
+        .db
+        .set_flow_stats(flow_id, steps, tool_ctx.tool_call_count())?;
     agent.db.set_flow_footprint(
         flow_id,
         &json!({
@@ -569,9 +597,8 @@ async fn run_role(
         Some(n) => boosted_default.min(n.max(1)),
         None => boosted_default,
     };
-    let budget = Duration::from_secs(
-        max_steps as u64 * (agent.config.llm.timeout_secs.saturating_add(60)),
-    );
+    let budget =
+        Duration::from_secs(max_steps as u64 * (agent.config.llm.timeout_secs.saturating_add(60)));
 
     let looped = tokio::time::timeout(
         budget,
@@ -584,10 +611,7 @@ async fn run_role(
     match looped {
         Err(_) => {
             let msg = format!("role exceeded its {}s time budget", budget.as_secs());
-            agent
-                .db
-                .task_finished(task, "error", None, Some(&msg))
-                .ok();
+            agent.db.task_finished(task, "error", None, Some(&msg)).ok();
             anyhow::bail!(msg);
         }
         Ok(Err(e)) => {
@@ -690,6 +714,7 @@ async fn role_loop(
             };
             for line in lines {
                 memory.remember("operator", &line).await;
+                memory.record_l0(tool_ctx.flow_id.as_deref(), "operator", &line);
                 window.push(Message::user(format!("OPERATOR (live steering): {line}")));
             }
         }
@@ -755,6 +780,11 @@ async fn role_loop(
                         if out.summary.len() > 40 {
                             memory.remember("tool", &out.summary).await;
                         }
+                        memory.record_l0(
+                            tool_ctx.flow_id.as_deref(),
+                            "tool",
+                            &format!("{}: {}", call.name, out.summary),
+                        );
                         combined
                     }
                     Err(e) => format!("TOOL ERROR: {e:#}"),
@@ -771,7 +801,9 @@ async fn role_loop(
                     window.apply_summary(reply.text().to_string());
                     agent.counters.summarization();
                 }
-                Err(e) => tracing::warn!(error = %e, "summarization failed; keeping the transcript"),
+                Err(e) => {
+                    tracing::warn!(error = %e, "summarization failed; keeping the transcript")
+                }
             }
         }
         agent.counters.context(window.tokens());
@@ -784,6 +816,7 @@ async fn role_loop(
         }
     }
 
+    memory.record_l0(tool_ctx.flow_id.as_deref(), meta.id.as_str(), &text);
     Ok((text, steps))
 }
 
@@ -809,7 +842,10 @@ async fn run_delegate_task(
         _ => return "TOOL ERROR: delegate_task needs a non-empty `objective`".into(),
     };
     let requested: Vec<String> = match args.get("tools").and_then(|v| v.as_array()) {
-        Some(a) => a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect(),
+        Some(a) => a
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect(),
         None => return "TOOL ERROR: delegate_task needs a `tools` array".into(),
     };
     if requested.is_empty() {
@@ -880,7 +916,13 @@ async fn run_delegate_task(
     match result {
         Ok((text, spent)) => {
             *delegate_budget = delegate_budget.saturating_sub(spent);
-            emit(opts, ProgressEvent::DelegateFinished { steps: spent, error: false });
+            emit(
+                opts,
+                ProgressEvent::DelegateFinished {
+                    steps: spent,
+                    error: false,
+                },
+            );
             tool_ctx.event(
                 "info",
                 "tool",
@@ -890,7 +932,13 @@ async fn run_delegate_task(
             format!("DELEGATED SUB-TASK RESULT ({spent} step(s) spent):\n{text}")
         }
         Err(e) => {
-            emit(opts, ProgressEvent::DelegateFinished { steps: 0, error: true });
+            emit(
+                opts,
+                ProgressEvent::DelegateFinished {
+                    steps: 0,
+                    error: true,
+                },
+            );
             tool_ctx.event(
                 "warn",
                 "tool",
@@ -988,6 +1036,7 @@ async fn delegated_loop(
                     if out.summary.len() > 40 {
                         memory.remember("delegated-tool", &out.summary).await;
                     }
+                    memory.record_l0(tool_ctx.flow_id.as_deref(), "delegated-tool", &out.summary);
                     combined
                 }
                 Err(e) => format!("TOOL ERROR: {e:#}"),
@@ -996,7 +1045,9 @@ async fn delegated_loop(
         }
     }
 
-    Ok((lantern_core::text_clip(&text, 1_500), steps))
+    let clipped = lantern_core::text_clip(&text, 1_500);
+    memory.record_l0(tool_ctx.flow_id.as_deref(), "delegated", &clipped);
+    Ok((clipped, steps))
 }
 
 /// Review every finding for evidence quality and severity accuracy. Never
@@ -1068,8 +1119,7 @@ fn findings_json(found: &[lantern_core::storage::models::Finding]) -> String {
             })
         })
         .collect();
-    serde_json::to_string_pretty(&serde_json::Value::Array(arr))
-        .unwrap_or_else(|_| "[]".into())
+    serde_json::to_string_pretty(&serde_json::Value::Array(arr)).unwrap_or_else(|_| "[]".into())
 }
 
 #[cfg(test)]
@@ -1124,8 +1174,11 @@ mod tests {
             findings_reply(),
             findings_reply(),
         ]);
-        let opts = FlowOptions::new("127.0.0.1", "127.0.0.1, localhost")
-            .roles(vec![RoleId::Researcher, RoleId::Coder, RoleId::Pentester]);
+        let opts = FlowOptions::new("127.0.0.1", "127.0.0.1, localhost").roles(vec![
+            RoleId::Researcher,
+            RoleId::Coder,
+            RoleId::Pentester,
+        ]);
         let out = run_flow(&agent, opts).await.expect("flow runs");
 
         assert!(out.findings >= 1, "at least one finding: {out:?}");
@@ -1136,12 +1189,18 @@ mod tests {
         // The report describes a finished flow: final status, the counters the
         // run measured and what it spent - not what the rows held before the
         // last role returned.
-        assert!(body.contains("Status: completed"), "not still running: {body}");
+        assert!(
+            body.contains("Status: completed"),
+            "not still running: {body}"
+        );
         assert!(
             body.contains(&format!("{} model step(s)", out.steps)),
             "quoted step counter: {body}"
         );
-        assert!(body.contains("Context peaked at"), "spend is recorded: {body}");
+        assert!(
+            body.contains("Context peaked at"),
+            "spend is recorded: {body}"
+        );
         assert!(body.contains("tokens"), "token line: {body}");
 
         let flow = agent.db.get_flow(&out.flow_id).unwrap().unwrap();
@@ -1158,8 +1217,8 @@ mod tests {
             },
             findings_reply(),
         ]);
-        let opts = FlowOptions::new("127.0.0.1", "127.0.0.1, localhost")
-            .roles(vec![RoleId::Researcher]);
+        let opts =
+            FlowOptions::new("127.0.0.1", "127.0.0.1, localhost").roles(vec![RoleId::Researcher]);
         let out = run_flow(&agent, opts).await.expect("flow runs");
 
         assert!(
@@ -1170,7 +1229,8 @@ mod tests {
         // The default plan has five steps: the amendment lands as the sixth,
         // and the whole list is renumbered rather than appended to blindly.
         assert!(
-            out.plan.ends_with("6. crack the captured hash with host_john"),
+            out.plan
+                .ends_with("6. crack the captured hash with host_john"),
             "{}",
             out.plan
         );
@@ -1207,8 +1267,8 @@ mod tests {
     #[tokio::test]
     async fn a_directive_is_stored_and_names_the_flow_options() {
         let agent = scripted(vec![findings_reply()]);
-        let mut opts = FlowOptions::new("127.0.0.1", "127.0.0.1, localhost")
-            .roles(vec![RoleId::Researcher]);
+        let mut opts =
+            FlowOptions::new("127.0.0.1", "127.0.0.1, localhost").roles(vec![RoleId::Researcher]);
         opts.directive = Some("MISSION: check TLS\nTARGETS: 127.0.0.1".into());
         let out = run_flow(&agent, opts).await.expect("flow runs");
 
@@ -1260,8 +1320,8 @@ mod tests {
             },
             findings_reply(),
         ]);
-        let mut opts = FlowOptions::new("127.0.0.1", "127.0.0.1, localhost")
-            .roles(vec![RoleId::Researcher]);
+        let mut opts =
+            FlowOptions::new("127.0.0.1", "127.0.0.1, localhost").roles(vec![RoleId::Researcher]);
         opts.progress = Some(std::sync::Arc::new(move |ev| {
             sink_sink.lock().unwrap().push(format!("{ev:?}"));
         }));
@@ -1283,15 +1343,20 @@ mod tests {
         let agent = scripted(vec![
             Scripted::ToolCall {
                 name: "delegate_task".into(),
-                arguments: r#"{"objective":"resolve example.com","tools":["dns_lookup"],"max_steps":2}"#.into(),
+                arguments:
+                    r#"{"objective":"resolve example.com","tools":["dns_lookup"],"max_steps":2}"#
+                        .into(),
             },
             Scripted::Text("sub-task done: A record found".into()),
             findings_reply(),
         ]);
-        let opts = FlowOptions::new("127.0.0.1", "127.0.0.1, localhost")
-            .roles(vec![RoleId::Researcher]);
+        let opts =
+            FlowOptions::new("127.0.0.1", "127.0.0.1, localhost").roles(vec![RoleId::Researcher]);
         let out = run_flow(&agent, opts).await.expect("flow runs");
-        assert!(out.findings >= 1, "the role still reaches its own findings: {out:?}");
+        assert!(
+            out.findings >= 1,
+            "the role still reaches its own findings: {out:?}"
+        );
 
         // A delegation skips Registry::execute, which is also where every
         // other tool call's audit event gets written - so this is the one
@@ -1300,11 +1365,15 @@ mod tests {
         // that a delegation happened and how it ended.
         let events = agent.db.events_for_flow(&out.flow_id).unwrap();
         assert!(
-            events.iter().any(|e| e.message.starts_with("delegate_task: researcher ->")),
+            events
+                .iter()
+                .any(|e| e.message.starts_with("delegate_task: researcher ->")),
             "no start event for the delegation: {events:?}"
         );
         assert!(
-            events.iter().any(|e| e.message.contains("sub-task finished in 1 step")),
+            events
+                .iter()
+                .any(|e| e.message.contains("sub-task finished in 1 step")),
             "no finish event for the delegation: {events:?}"
         );
     }
@@ -1332,7 +1401,11 @@ mod tests {
         .await;
         assert!(body.contains("TOOL ERROR"), "{body}");
         assert!(body.contains("host_msfconsole"), "{body}");
-        assert_eq!(budget, lantern_tools::tools::delegate::TOTAL_STEP_BUDGET, "a refused call spends nothing");
+        assert_eq!(
+            budget,
+            lantern_tools::tools::delegate::TOTAL_STEP_BUDGET,
+            "a refused call spends nothing"
+        );
     }
 
     #[tokio::test]
@@ -1357,7 +1430,10 @@ mod tests {
         )
         .await;
         assert!(body.contains("TOOL ERROR"), "{body}");
-        assert!(body.to_lowercase().contains("cannot be delegated"), "{body}");
+        assert!(
+            body.to_lowercase().contains("cannot be delegated"),
+            "{body}"
+        );
     }
 
     #[tokio::test]
@@ -1369,20 +1445,34 @@ mod tests {
 
         let mut budget = lantern_tools::tools::delegate::TOTAL_STEP_BUDGET;
         let body = run_delegate_task(
-            &agent, RoleId::Researcher, "127.0.0.1", "127.0.0.1",
-            role(RoleId::Researcher).focus, &tool_ctx, &memory, &opts,
+            &agent,
+            RoleId::Researcher,
+            "127.0.0.1",
+            "127.0.0.1",
+            role(RoleId::Researcher).focus,
+            &tool_ctx,
+            &memory,
+            &opts,
             serde_json::json!({"objective": "  ", "tools": ["dns_lookup"]}),
             &mut budget,
-        ).await;
+        )
+        .await;
         assert!(body.contains("objective"), "{body}");
 
         let mut budget = lantern_tools::tools::delegate::TOTAL_STEP_BUDGET;
         let body = run_delegate_task(
-            &agent, RoleId::Researcher, "127.0.0.1", "127.0.0.1",
-            role(RoleId::Researcher).focus, &tool_ctx, &memory, &opts,
+            &agent,
+            RoleId::Researcher,
+            "127.0.0.1",
+            "127.0.0.1",
+            role(RoleId::Researcher).focus,
+            &tool_ctx,
+            &memory,
+            &opts,
             serde_json::json!({"objective": "find things", "tools": []}),
             &mut budget,
-        ).await;
+        )
+        .await;
         assert!(body.contains("TOOL ERROR"), "{body}");
     }
 
@@ -1395,11 +1485,18 @@ mod tests {
         let mut budget = 0usize; // already exhausted by earlier (hypothetical) calls
 
         let body = run_delegate_task(
-            &agent, RoleId::Researcher, "127.0.0.1", "127.0.0.1",
-            role(RoleId::Researcher).focus, &tool_ctx, &memory, &opts,
+            &agent,
+            RoleId::Researcher,
+            "127.0.0.1",
+            "127.0.0.1",
+            role(RoleId::Researcher).focus,
+            &tool_ctx,
+            &memory,
+            &opts,
             serde_json::json!({"objective": "find things", "tools": ["dns_lookup"]}),
             &mut budget,
-        ).await;
+        )
+        .await;
         assert!(body.contains("budget exhausted"), "{body}");
     }
 }

@@ -77,7 +77,11 @@ impl Tool for HttpProbe {
         Box::pin(async move {
             let raw = super::str_field(&input, "url")?;
             let path = super::opt_str_field(&input, "path").unwrap_or_else(|| "/".into());
-            let path = if path.starts_with('/') { path } else { format!("/{path}") };
+            let path = if path.starts_with('/') {
+                path
+            } else {
+                format!("/{path}")
+            };
             let method = super::opt_str_field(&input, "method")
                 .map(|m| m.to_ascii_uppercase())
                 .filter(|m| m == "GET" || m == "HEAD")
@@ -99,11 +103,11 @@ impl Tool for HttpProbe {
             let started = Instant::now();
             let req = ctx
                 .http
-                .request(
-                    reqwest::Method::from_bytes(method.as_bytes())?,
-                    &url,
+                .request(reqwest::Method::from_bytes(method.as_bytes())?, &url)
+                .header(
+                    "Accept",
+                    "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
                 )
-                .header("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8")
                 .header("Accept-Language", "en-US,en;q=0.8");
 
             let resp = match req.send().await {
@@ -145,7 +149,9 @@ impl Tool for HttpProbe {
                 .iter()
                 .filter(|c| {
                     let lc = c.to_ascii_lowercase();
-                    lc.starts_with("jsessionid") || !lc.contains("secure") || !lc.contains("httponly")
+                    lc.starts_with("jsessionid")
+                        || !lc.contains("secure")
+                        || !lc.contains("httponly")
                 })
                 .cloned()
                 .collect();
@@ -175,7 +181,9 @@ impl Tool for HttpProbe {
 
             let mut tech: Vec<String> = Vec::new();
             for (sig, name) in SIGNATURES {
-                if body.to_ascii_lowercase().contains(&sig.to_ascii_lowercase())
+                if body
+                    .to_ascii_lowercase()
+                    .contains(&sig.to_ascii_lowercase())
                     || header_str("server")
                         .map(|s| s.to_ascii_lowercase().contains(&sig.to_ascii_lowercase()))
                         .unwrap_or(false)
@@ -272,18 +280,23 @@ mod tests {
         assert!(out.ok, "{}", out.summary);
         assert_eq!(out.data["status"], 200);
         assert_eq!(out.data["title"], "Lantern Probe");
-        assert!(out.data["security_headers_missing"]
-            .as_array()
-            .unwrap()
-            .len()
-            >= 4);
+        assert!(
+            out.data["security_headers_missing"]
+                .as_array()
+                .unwrap()
+                .len()
+                >= 4
+        );
         assert_eq!(out.data["insecure_cookies"], 1);
     }
 
     #[tokio::test]
     async fn refuses_out_of_scope() {
         let err = HttpProbe
-            .execute(json!({"url": "https://example.org/"}), &super::super::test_ctx())
+            .execute(
+                json!({"url": "https://example.org/"}),
+                &super::super::test_ctx(),
+            )
             .await
             .unwrap_err();
         assert!(err.to_string().contains("scope"), "got: {err}");

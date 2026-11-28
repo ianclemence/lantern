@@ -132,7 +132,8 @@ pub fn host_tools() -> Vec<HostToolEntry> {
 fn valid_ad_domain(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 253
-        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
 }
 
 /// AD account name: conservative charset, blocks every character that could
@@ -140,14 +141,17 @@ fn valid_ad_domain(s: &str) -> bool {
 fn valid_ad_account(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 256
-        && !s.chars().any(|c| matches!(c, ';' | '|' | '`' | '$' | '\n' | '\r' | '\\' | '"' | '\''))
+        && !s
+            .chars()
+            .any(|c| matches!(c, ';' | '|' | '`' | '$' | '\n' | '\r' | '\\' | '"' | '\''))
 }
 
 /// A domain controller target: IP, hostname, or `[v6]`, nothing else.
 fn valid_dc_target(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 128
-        && s.chars().all(|c| c.is_ascii_alphanumeric() || ".-:[]".contains(c))
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || ".-:[]".contains(c))
 }
 
 /// Free-text secret (password): no control characters, bounded length. Still
@@ -220,10 +224,9 @@ fn split_host_port(auth: &str) -> (String, Option<u16>) {
         );
     }
     match auth.rsplit_once(':') {
-        Some((h, p)) if !h.contains(':') && p.chars().all(|c| c.is_ascii_digit()) => (
-            h.to_string(),
-            p.parse().ok(),
-        ),
+        Some((h, p)) if !h.contains(':') && p.chars().all(|c| c.is_ascii_digit()) => {
+            (h.to_string(), p.parse().ok())
+        }
         _ => (auth.to_string(), None),
     }
 }
@@ -234,11 +237,7 @@ pub struct HostTool {
 }
 
 impl HostTool {
-    fn build_args(
-        &self,
-        input: &serde_json::Value,
-        ctx: &ToolCtx,
-    ) -> anyhow::Result<Vec<String>> {
+    fn build_args(&self, input: &serde_json::Value, ctx: &ToolCtx) -> anyhow::Result<Vec<String>> {
         match self.entry.binary {
             "nmap" => {
                 let host = super::str_field(input, "host")?;
@@ -251,7 +250,9 @@ impl HostTool {
                     "-".into(),
                 ];
                 if let Some(ports) = super::opt_str_field(input, "ports") {
-                    if !ports.chars().all(|c| c.is_ascii_digit() || c == ',' || c == '-' || c == ' ')
+                    if !ports
+                        .chars()
+                        .all(|c| c.is_ascii_digit() || c == ',' || c == '-' || c == ' ')
                     {
                         anyhow::bail!("invalid `ports` for nmap");
                     }
@@ -300,9 +301,14 @@ impl HostTool {
                     count.to_string(),
                     "-w".into(),
                 ];
-                let out = super::opt_str_field(input, "output").unwrap_or_else(|| "capture.pcap".into());
+                let out =
+                    super::opt_str_field(input, "output").unwrap_or_else(|| "capture.pcap".into());
                 let out = out.trim_matches(|c: char| c == '/' || c == '.').to_string();
-                args.push(if out.is_empty() { "capture.pcap".into() } else { out });
+                args.push(if out.is_empty() {
+                    "capture.pcap".into()
+                } else {
+                    out
+                });
                 if let Some(f) = super::opt_str_field(input, "filter") {
                     if f.len() > 200
                         || !f
@@ -359,7 +365,10 @@ impl HostTool {
             "hydra" => {
                 let host = super::str_field(input, "host")?;
                 let service = super::str_field(input, "service")?;
-                if !service.chars().all(|c| c.is_ascii_lowercase() || c == '-' || c == '_') {
+                if !service
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c == '-' || c == '_')
+                {
                     anyhow::bail!("invalid service name");
                 }
                 let mut args = vec![
@@ -432,9 +441,9 @@ impl HostTool {
                 }
                 if let Some(tags) = super::opt_str_field(input, "tags") {
                     if tags.len() > 120
-                        || !tags
-                            .chars()
-                            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == ',' || c == '-')
+                        || !tags.chars().all(|c| {
+                            c.is_ascii_lowercase() || c.is_ascii_digit() || c == ',' || c == '-'
+                        })
                     {
                         anyhow::bail!("invalid tags");
                     }
@@ -460,8 +469,7 @@ impl HostTool {
                 {
                     anyhow::bail!("invalid host for msfconsole");
                 }
-                let action =
-                    super::opt_str_field(input, "action").unwrap_or_else(|| "run".into());
+                let action = super::opt_str_field(input, "action").unwrap_or_else(|| "run".into());
                 if action != "run" && action != "check" {
                     anyhow::bail!("action must be `run` or `check`");
                 }
@@ -542,7 +550,9 @@ impl HostTool {
                         if !path.starts_with(&ctx.config.tools_dir)
                             && !path.starts_with(&ctx.config.paths.root)
                         {
-                            anyhow::bail!("wordlist must live under the tools dir or the data root");
+                            anyhow::bail!(
+                                "wordlist must live under the tools dir or the data root"
+                            );
                         }
                         path
                     }
@@ -569,7 +579,8 @@ impl HostTool {
                     "10s".into(),
                 ];
                 if let Some(ext) = super::opt_str_field(input, "extensions") {
-                    if ext.len() > 64 || !ext.chars().all(|c| c.is_ascii_alphanumeric() || c == ',') {
+                    if ext.len() > 64 || !ext.chars().all(|c| c.is_ascii_alphanumeric() || c == ',')
+                    {
                         anyhow::bail!("invalid extensions list");
                     }
                     args.push("-x".into());
@@ -595,7 +606,11 @@ impl HostTool {
                     "-timeout".into(),
                     timeout_min.to_string(),
                 ];
-                if input.get("brute").and_then(|v| v.as_bool()).unwrap_or(false) {
+                if input
+                    .get("brute")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+                {
                     // Active wordlist-based brute forcing on top of active
                     // resolution: more traffic against the target's and
                     // resolvers' infrastructure, opt-in beyond the --offensive
@@ -800,7 +815,12 @@ impl HostTool {
                 if !valid_dc_target(&host) && !is_bare_cidr(&host) {
                     anyhow::bail!("invalid host for kube-hunter");
                 }
-                Ok(vec!["--remote".into(), host, "--report".into(), "json".into()])
+                Ok(vec![
+                    "--remote".into(),
+                    host,
+                    "--report".into(),
+                    "json".into(),
+                ])
             }
             other => anyhow::bail!("no argument builder for `{other}`"),
         }
@@ -853,7 +873,11 @@ impl HostTool {
             }
         };
         crack.push(format!("--wordlist={}", wordlist.display()));
-        if input.get("rules").and_then(|v| v.as_bool()).unwrap_or(false) {
+        if input
+            .get("rules")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+        {
             crack.push("--rules".into());
         }
         crack.push(format!("--max-run-time={max_run_secs}"));
@@ -981,10 +1005,8 @@ impl HostTool {
                 if total == 0 {
                     "nuclei: finished, no template matched".into()
                 } else {
-                    let detail: Vec<String> = by_sev
-                        .iter()
-                        .map(|(s, n)| format!("{s}: {n}"))
-                        .collect();
+                    let detail: Vec<String> =
+                        by_sev.iter().map(|(s, n)| format!("{s}: {n}")).collect();
                     format!("nuclei: {total} finding(s) ({})", detail.join(", "))
                 }
             }
@@ -995,7 +1017,8 @@ impl HostTool {
                     .count();
                 if sessions > 0 {
                     format!("msfconsole: {sessions} session(s) opened")
-                } else if text.contains("Completed") || text.to_ascii_lowercase().contains("checked")
+                } else if text.contains("Completed")
+                    || text.to_ascii_lowercase().contains("checked")
                 {
                     "msfconsole: module finished without a session".into()
                 } else {
@@ -1049,7 +1072,9 @@ impl HostTool {
                 // Default (non-JSON) output: one discovered FQDN per line.
                 let names: Vec<&str> = lines
                     .iter()
-                    .filter(|l| l.contains('.') && !l.trim().is_empty() && !l.starts_with(['[', ' ']))
+                    .filter(|l| {
+                        l.contains('.') && !l.trim().is_empty() && !l.starts_with(['[', ' '])
+                    })
                     .copied()
                     .collect();
                 if names.is_empty() {
@@ -1076,7 +1101,10 @@ impl HostTool {
             }
             "crackmapexec" => {
                 let hits = lines.iter().filter(|l| l.contains("[+]")).count();
-                format!("crackmapexec: {hits} successful check(s) (exit {:?})", out.exit_code)
+                format!(
+                    "crackmapexec: {hits} successful check(s) (exit {:?})",
+                    out.exit_code
+                )
             }
             "bloodhound-python" => {
                 if text.contains(".zip") || text.to_ascii_lowercase().contains("done") {
@@ -1163,7 +1191,12 @@ impl HostTool {
         };
 
         let elapsed = started.elapsed().as_millis() as u64;
-        let log = format!("$ john {}\n$ john {}\n{}", crack.join(" "), show.join(" "), text);
+        let log = format!(
+            "$ john {}\n$ john {}\n{}",
+            crack.join(" "),
+            show.join(" "),
+            text
+        );
         let log_artifact = ctx.write_artifact("john.log", log.as_bytes()).ok();
 
         let out_json = json!({
@@ -1177,7 +1210,10 @@ impl HostTool {
             "output": lantern_core::text_clip(&text, 6_000),
         });
         let mut o = ToolOutput::new(
-            format!("{summary} (john exit {:?} in {elapsed} ms)", crack_out.exit_code),
+            format!(
+                "{summary} (john exit {:?} in {elapsed} ms)",
+                crack_out.exit_code
+            ),
             out_json,
             crack_out.success(),
         );
@@ -1207,7 +1243,10 @@ fn validate_hashes(raw: &str) -> anyhow::Result<String> {
         if l.len() > 512 {
             anyhow::bail!("hash line too long (max 512 characters)");
         }
-        if !l.chars().all(|c| c.is_ascii_alphanumeric() || "$*/:+.,=@-".contains(c)) {
+        if !l
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "$*/:+.,=@-".contains(c))
+        {
             anyhow::bail!("hash line contains an unsupported character");
         }
         out.push_str(l);
@@ -1485,9 +1524,11 @@ impl Tool for HostTool {
                 match crate::tools::dns::resolve_addresses(&scope_target).await {
                     Ok(ips) => {
                         resolved_ips = ips.iter().map(|ip| ip.to_string()).collect();
-                        let scope_has_networks = ctx.scope.entries().iter().any(|e| {
-                            matches!(e, lantern_core::scope::ScopeEntry::Net { .. })
-                        });
+                        let scope_has_networks = ctx
+                            .scope
+                            .entries()
+                            .iter()
+                            .any(|e| matches!(e, lantern_core::scope::ScopeEntry::Net { .. }));
                         if scope_has_networks && !ips.is_empty() {
                             let any_in_scope =
                                 ips.iter().any(|ip| ctx.scope.allows(&ip.to_string()));
@@ -1587,13 +1628,18 @@ mod tests {
     use super::*;
 
     fn entry(binary: &str) -> HostToolEntry {
-        host_tools().into_iter().find(|e| e.binary == binary).unwrap()
+        host_tools()
+            .into_iter()
+            .find(|e| e.binary == binary)
+            .unwrap()
     }
 
     #[test]
     fn nikto_scans_to_the_screen_and_stops_itself() {
         let ctx = super::super::test_ctx();
-        let tool = HostTool { entry: entry("nikto") };
+        let tool = HostTool {
+            entry: entry("nikto"),
+        };
         let args = tool
             .build_args(&json!({"host": "10.0.0.1", "port": 443}), &ctx)
             .unwrap();
@@ -1636,7 +1682,9 @@ mod tests {
     #[test]
     fn getuserspns_builds_a_single_domain_user_pass_argument() {
         let ctx = super::super::test_ctx();
-        let t = HostTool { entry: entry("GetUserSPNs.py") };
+        let t = HostTool {
+            entry: entry("GetUserSPNs.py"),
+        };
         let args = t
             .build_args(
                 &json!({"domain": "corp.local", "username": "svc", "password": "s3cr3t", "dc_ip": "10.0.0.5"}),
@@ -1658,20 +1706,33 @@ mod tests {
         assert!(args.contains(&"-hashes".to_string()));
 
         assert!(t
-            .build_args(&json!({"domain": "corp.local; rm -rf /", "username": "svc",
-                                "password": "x", "dc_ip": "10.0.0.5"}), &ctx)
+            .build_args(
+                &json!({"domain": "corp.local; rm -rf /", "username": "svc",
+                                "password": "x", "dc_ip": "10.0.0.5"}),
+                &ctx
+            )
             .is_err());
-        assert!(t
-            .build_args(&json!({"domain": "corp.local", "username": "svc", "dc_ip": "10.0.0.5"}), &ctx)
-            .is_err(), "needs password or hashes");
+        assert!(
+            t.build_args(
+                &json!({"domain": "corp.local", "username": "svc", "dc_ip": "10.0.0.5"}),
+                &ctx
+            )
+            .is_err(),
+            "needs password or hashes"
+        );
     }
 
     #[test]
     fn getnpusers_supports_single_user_or_a_usersfile() {
         let ctx = super::super::test_ctx();
-        let t = HostTool { entry: entry("GetNPUsers.py") };
+        let t = HostTool {
+            entry: entry("GetNPUsers.py"),
+        };
         let args = t
-            .build_args(&json!({"domain": "corp.local", "username": "jdoe", "dc_ip": "10.0.0.5"}), &ctx)
+            .build_args(
+                &json!({"domain": "corp.local", "username": "jdoe", "dc_ip": "10.0.0.5"}),
+                &ctx,
+            )
             .unwrap();
         assert_eq!(args[0], "corp.local/jdoe");
         assert!(args.contains(&"-no-pass".to_string()));
@@ -1684,9 +1745,11 @@ mod tests {
             .unwrap();
         assert!(args.contains(&"-usersfile".to_string()));
 
-        assert!(t
-            .build_args(&json!({"domain": "corp.local", "dc_ip": "10.0.0.5"}), &ctx)
-            .is_err(), "needs username or usersfile");
+        assert!(
+            t.build_args(&json!({"domain": "corp.local", "dc_ip": "10.0.0.5"}), &ctx)
+                .is_err(),
+            "needs username or usersfile"
+        );
         assert!(t
             .build_args(
                 &json!({"domain": "corp.local", "usersfile": "/nonexistent-file", "dc_ip": "10.0.0.5"}),
@@ -1698,7 +1761,9 @@ mod tests {
     #[test]
     fn crackmapexec_never_accepts_a_code_execution_flag() {
         let ctx = super::super::test_ctx();
-        let t = HostTool { entry: entry("crackmapexec") };
+        let t = HostTool {
+            entry: entry("crackmapexec"),
+        };
         let args = t
             .build_args(
                 &json!({"protocol": "smb", "target": "10.0.0.5", "username": "u", "password": "p",
@@ -1719,13 +1784,17 @@ mod tests {
                 "{bad} must be rejected"
             );
         }
-        assert!(t.build_args(&json!({"protocol": "ftp", "target": "10.0.0.5"}), &ctx).is_err());
+        assert!(t
+            .build_args(&json!({"protocol": "ftp", "target": "10.0.0.5"}), &ctx)
+            .is_err());
     }
 
     #[test]
     fn bloodhound_python_requires_credentials_and_validates_collection_method() {
         let ctx = super::super::test_ctx();
-        let t = HostTool { entry: entry("bloodhound-python") };
+        let t = HostTool {
+            entry: entry("bloodhound-python"),
+        };
         let args = t
             .build_args(
                 &json!({"domain": "corp.local", "username": "u", "password": "p", "dc_ip": "10.0.0.5"}),
@@ -1751,13 +1820,17 @@ mod tests {
         ));
         assert!(valid_ntlm_hash_pair("31d6cfe0d16ae931b73c59d7e0c089c0"));
         assert!(!valid_ntlm_hash_pair("not-a-hash"));
-        assert!(!valid_ntlm_hash_pair("31d6cfe0d16ae931b73c59d7e0c089c0:short"));
+        assert!(!valid_ntlm_hash_pair(
+            "31d6cfe0d16ae931b73c59d7e0c089c0:short"
+        ));
     }
 
     #[test]
     fn testssl_builds_host_and_port() {
         let ctx = super::super::test_ctx();
-        let t = HostTool { entry: entry("testssl.sh") };
+        let t = HostTool {
+            entry: entry("testssl.sh"),
+        };
         let args = t.build_args(&json!({"host": "example.com"}), &ctx).unwrap();
         assert!(args.contains(&"--warnings".to_string()));
         assert!(args.last().unwrap() == "example.com");
@@ -1767,23 +1840,43 @@ mod tests {
             .unwrap();
         assert_eq!(args.last().unwrap(), "example.com:8443");
 
-        assert!(t.build_args(&json!({"host": "example.com", "port": 70_000}), &ctx).is_err());
+        assert!(t
+            .build_args(&json!({"host": "example.com", "port": 70_000}), &ctx)
+            .is_err());
     }
 
     #[test]
     fn gobuster_defaults_to_the_bundled_wordlist_and_validates_the_url() {
         let ctx = super::super::test_ctx();
-        let g = HostTool { entry: entry("gobuster") };
-        let args = g.build_args(&json!({"url": "https://example.com"}), &ctx).unwrap();
+        let g = HostTool {
+            entry: entry("gobuster"),
+        };
+        let args = g
+            .build_args(&json!({"url": "https://example.com"}), &ctx)
+            .unwrap();
         assert_eq!(args[0], "dir");
         assert!(args.contains(&"-w".to_string()));
         let wl_idx = args.iter().position(|a| a == "-w").unwrap() + 1;
-        assert!(args[wl_idx].ends_with("gobuster-wordlist.txt"), "{:?}", args[wl_idx]);
-        assert!(std::path::Path::new(&args[wl_idx]).exists(), "wordlist must actually be written");
+        assert!(
+            args[wl_idx].ends_with("gobuster-wordlist.txt"),
+            "{:?}",
+            args[wl_idx]
+        );
+        assert!(
+            std::path::Path::new(&args[wl_idx]).exists(),
+            "wordlist must actually be written"
+        );
 
-        assert!(g.build_args(&json!({"url": "ftp://example.com"}), &ctx).is_err(), "scheme");
+        assert!(
+            g.build_args(&json!({"url": "ftp://example.com"}), &ctx)
+                .is_err(),
+            "scheme"
+        );
         assert!(g
-            .build_args(&json!({"url": "https://example.com", "extensions": "php;rm -rf"}), &ctx)
+            .build_args(
+                &json!({"url": "https://example.com", "extensions": "php;rm -rf"}),
+                &ctx
+            )
             .is_err());
 
         let args = g
@@ -1796,33 +1889,46 @@ mod tests {
     #[test]
     fn amass_validates_domain_and_gates_brute_force_behind_an_explicit_flag() {
         let ctx = super::super::test_ctx();
-        let a = HostTool { entry: entry("amass") };
+        let a = HostTool {
+            entry: entry("amass"),
+        };
         let args = a.build_args(&json!({"host": "example.com"}), &ctx).unwrap();
         assert_eq!(args, vec!["enum", "-d", "example.com", "-timeout", "5"]);
         assert!(!args.contains(&"-brute".to_string()));
 
         let args = a
-            .build_args(&json!({"host": "example.com", "brute": true, "timeout_minutes": 999}), &ctx)
+            .build_args(
+                &json!({"host": "example.com", "brute": true, "timeout_minutes": 999}),
+                &ctx,
+            )
             .unwrap();
         assert!(args.contains(&"-brute".to_string()));
         let t_idx = args.iter().position(|a| a == "-timeout").unwrap() + 1;
         assert_eq!(args[t_idx], "30", "timeout_minutes must clamp to the max");
 
-        assert!(a.build_args(&json!({"host": "example.com; rm -rf /"}), &ctx).is_err());
+        assert!(a
+            .build_args(&json!({"host": "example.com; rm -rf /"}), &ctx)
+            .is_err());
     }
 
     #[test]
     fn argument_builders_never_emit_shell_metacharacters() {
         let ctx = super::super::test_ctx();
-        let sqlmap = HostTool { entry: entry("sqlmap") };
+        let sqlmap = HostTool {
+            entry: entry("sqlmap"),
+        };
         let args = sqlmap
             .build_args(&json!({"url": "http://10.0.0.1/a?id=1", "level": 3}), &ctx)
             .unwrap();
         assert!(args.contains(&"--level".to_string()));
         assert!(args.contains(&"3".to_string()));
-        assert!(args.iter().all(|a| !a.contains(';') && !a.contains('|') && !a.contains('`')));
+        assert!(args
+            .iter()
+            .all(|a| !a.contains(';') && !a.contains('|') && !a.contains('`')));
 
-        let nmap = HostTool { entry: entry("nmap") };
+        let nmap = HostTool {
+            entry: entry("nmap"),
+        };
         let args = nmap
             .build_args(&json!({"host": "10.0.0.1", "ports": "1-100"}), &ctx)
             .unwrap();
@@ -1843,10 +1949,16 @@ mod tests {
     #[test]
     fn tcpdump_iface_is_validated() {
         let ctx = super::super::test_ctx();
-        let t = HostTool { entry: entry("tcpdump") };
+        let t = HostTool {
+            entry: entry("tcpdump"),
+        };
         assert!(t.build_args(&json!({"iface": "wlan0"}), &ctx).is_ok());
-        assert!(t.build_args(&json!({"iface": "not; rm -rf /"}), &ctx).is_err());
-        assert!(t.build_args(&json!({"iface": "doesnotexist0"}), &ctx).is_err());
+        assert!(t
+            .build_args(&json!({"iface": "not; rm -rf /"}), &ctx)
+            .is_err());
+        assert!(t
+            .build_args(&json!({"iface": "doesnotexist0"}), &ctx)
+            .is_err());
     }
 
     #[test]
@@ -1879,10 +1991,10 @@ mod tests {
         // 10.0.0.0/8 through just because the network's base address
         // ("10.0.0.0") legitimately sits inside the declared /24.
         let mut ctx = super::super::test_ctx();
-        ctx.scope = std::sync::Arc::new(
-            lantern_core::scope::Scope::parse("10.0.0.0/24").unwrap(),
-        );
-        let m = HostTool { entry: entry("msfconsole") };
+        ctx.scope = std::sync::Arc::new(lantern_core::scope::Scope::parse("10.0.0.0/24").unwrap());
+        let m = HostTool {
+            entry: entry("msfconsole"),
+        };
         let err = m
             .execute(
                 json!({"module": "auxiliary/scanner/http/title", "host": "10.0.0.0/8"}),
@@ -1914,9 +2026,15 @@ mod tests {
 
     #[test]
     fn authority_and_port_splitting() {
-        assert_eq!(authority_of("https://user:pass@example.com:8443/x"), "example.com:8443");
+        assert_eq!(
+            authority_of("https://user:pass@example.com:8443/x"),
+            "example.com:8443"
+        );
         assert_eq!(authority_of("http://192.168.0.1/"), "192.168.0.1");
-        assert_eq!(split_host_port("example.com:8443"), ("example.com".into(), Some(8443)));
+        assert_eq!(
+            split_host_port("example.com:8443"),
+            ("example.com".into(), Some(8443))
+        );
         assert_eq!(split_host_port("example.com"), ("example.com".into(), None));
         assert_eq!(split_host_port("[::1]:443"), ("::1".into(), Some(443)));
     }
@@ -1924,47 +2042,87 @@ mod tests {
     #[test]
     fn hydra_requires_input_files() {
         let ctx = super::super::test_ctx();
-        let h = HostTool { entry: entry("hydra") };
-        assert!(h
-            .build_args(&json!({"host": "10.0.0.1", "service": "ssh", "username": "root"}), &ctx)
-            .is_err(), "missing passlist");
-        assert!(h
-            .build_args(&json!({"host": "10.0.0.1", "service": "ssh", "username": "root",
-                                "passlist": "/nonexistent-list"}), &ctx)
-            .is_err(), "file must exist");
-        assert!(h
-            .build_args(&json!({"host": "10.0.0.1", "service": "SSH;rm", "username": "root",
-                                "passlist": "/etc/hostname"}), &ctx)
-            .is_err(), "service charset");
+        let h = HostTool {
+            entry: entry("hydra"),
+        };
+        assert!(
+            h.build_args(
+                &json!({"host": "10.0.0.1", "service": "ssh", "username": "root"}),
+                &ctx
+            )
+            .is_err(),
+            "missing passlist"
+        );
+        assert!(
+            h.build_args(
+                &json!({"host": "10.0.0.1", "service": "ssh", "username": "root",
+                                "passlist": "/nonexistent-list"}),
+                &ctx
+            )
+            .is_err(),
+            "file must exist"
+        );
+        assert!(
+            h.build_args(
+                &json!({"host": "10.0.0.1", "service": "SSH;rm", "username": "root",
+                                "passlist": "/etc/hostname"}),
+                &ctx
+            )
+            .is_err(),
+            "service charset"
+        );
     }
 
     #[test]
     fn nuclei_args_are_fixed_flags_plus_validated_filters() {
         let ctx = super::super::test_ctx();
-        let n = HostTool { entry: entry("nuclei") };
+        let n = HostTool {
+            entry: entry("nuclei"),
+        };
         let args = n
-            .build_args(&json!({"url": "https://example.org/login", "severity": "high"}), &ctx)
+            .build_args(
+                &json!({"url": "https://example.org/login", "severity": "high"}),
+                &ctx,
+            )
             .unwrap();
-        assert!(args.contains(&"-no-interactsh".to_string()), "no third-party callbacks");
+        assert!(
+            args.contains(&"-no-interactsh".to_string()),
+            "no third-party callbacks"
+        );
         assert!(args.contains(&"-jsonl".to_string()));
         assert!(args.contains(&"-severity".to_string()));
         assert!(args.contains(&"high".to_string()));
         // Positional target is the url, one argv element.
         assert!(args.iter().any(|a| a == "https://example.org/login"));
 
-        assert!(n.build_args(&json!({"url": "ftp://x"}), &ctx).is_err(), "scheme");
-        assert!(n
-            .build_args(&json!({"url": "https://example.org", "severity": "urgent"}), &ctx)
-            .is_err(), "severity enum");
-        assert!(n
-            .build_args(&json!({"url": "https://example.org", "tags": "cve, --headless"}), &ctx)
-            .is_err(), "tag charset");
+        assert!(
+            n.build_args(&json!({"url": "ftp://x"}), &ctx).is_err(),
+            "scheme"
+        );
+        assert!(
+            n.build_args(
+                &json!({"url": "https://example.org", "severity": "urgent"}),
+                &ctx
+            )
+            .is_err(),
+            "severity enum"
+        );
+        assert!(
+            n.build_args(
+                &json!({"url": "https://example.org", "tags": "cve, --headless"}),
+                &ctx
+            )
+            .is_err(),
+            "tag charset"
+        );
     }
 
     #[test]
     fn msfconsole_script_is_one_argv_element_and_injection_is_rejected() {
         let ctx = super::super::test_ctx();
-        let m = HostTool { entry: entry("msfconsole") };
+        let m = HostTool {
+            entry: entry("msfconsole"),
+        };
         let args = m
             .build_args(
                 &json!({
@@ -1977,13 +2135,16 @@ mod tests {
                 &ctx,
             )
             .unwrap();
-        assert_eq!(args, vec![
+        assert_eq!(
+            args,
+            vec![
             "-q".to_string(),
             "-x".to_string(),
             "use auxiliary/scanner/http/title; set TARGETURI /wp-login.php; set RHOSTS 10.0.0.5; \
              set RPORT 8080; check; exit"
                 .to_string()
-        ]);
+        ]
+        );
 
         // A value cannot chain a second console command.
         let err = m
@@ -1997,16 +2158,25 @@ mod tests {
         assert!(err.contains("rejected character"), "{err}");
         // Module paths are strict, so no option-string smuggling there either.
         assert!(m
-            .build_args(&json!({"module": "auxiliary/x; run", "host": "10.0.0.5"}), &ctx)
+            .build_args(
+                &json!({"module": "auxiliary/x; run", "host": "10.0.0.5"}),
+                &ctx
+            )
             .is_err());
         assert!(m
-            .build_args(&json!({"module": "auxiliary/scanner/http/title", "host": "10.0.0.5",
-                                "action": "rm -rf"}), &ctx)
+            .build_args(
+                &json!({"module": "auxiliary/scanner/http/title", "host": "10.0.0.5",
+                                "action": "rm -rf"}),
+                &ctx
+            )
             .is_err());
         // RHOSTS is set from the scope-checked `host`, never from free-form options.
         assert!(m
-            .build_args(&json!({"module": "auxiliary/scanner/http/title", "host": "10.0.0.5",
-                                "options": {"RHOSTS": "8.8.8.8"}}), &ctx)
+            .build_args(
+                &json!({"module": "auxiliary/scanner/http/title", "host": "10.0.0.5",
+                                "options": {"RHOSTS": "8.8.8.8"}}),
+                &ctx
+            )
             .is_err());
     }
 
@@ -2014,10 +2184,25 @@ mod tests {
     fn john_hashes_are_validated() {
         assert!(validate_hashes("").is_err());
         assert!(validate_hashes("\n  \n").is_err());
-        assert_eq!(validate_hashes("5f4dcc3b5aa765d61d8327deb882cf99").unwrap().lines().count(), 1);
-        assert!(validate_hashes("$2a$05$abc+/=,.*:123").is_ok(), "bcrypt charset");
-        assert!(validate_hashes("deadbeef\n; rm -rf /").is_err(), "shell metachar");
-        let many = (0..65).map(|i| format!("hash{i}")).collect::<Vec<_>>().join("\n");
+        assert_eq!(
+            validate_hashes("5f4dcc3b5aa765d61d8327deb882cf99")
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+        assert!(
+            validate_hashes("$2a$05$abc+/=,.*:123").is_ok(),
+            "bcrypt charset"
+        );
+        assert!(
+            validate_hashes("deadbeef\n; rm -rf /").is_err(),
+            "shell metachar"
+        );
+        let many = (0..65)
+            .map(|i| format!("hash{i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
         assert!(validate_hashes(&many).is_err(), "batch cap");
         assert!(validate_hashes(&"x".repeat(600)).is_err(), "line cap");
     }
@@ -2025,8 +2210,12 @@ mod tests {
     #[test]
     fn john_plan_uses_local_files_only() {
         let ctx = super::super::test_ctx();
-        let j = HostTool { entry: entry("john") };
-        let hashfile = ctx.write_artifact("h.txt", b"5f4dcc3b5aa765d61d8327deb882cf99\n").unwrap();
+        let j = HostTool {
+            entry: entry("john"),
+        };
+        let hashfile = ctx
+            .write_artifact("h.txt", b"5f4dcc3b5aa765d61d8327deb882cf99\n")
+            .unwrap();
         let wl = ctx.workdir.join("wl.txt");
         std::fs::write(&wl, b"password\n123456\n").unwrap();
 
@@ -2071,7 +2260,10 @@ mod tests {
     #[test]
     fn john_output_parsing_reads_the_cracked_count() {
         assert_eq!(john_cracked("1 password hash cracked, 0 left"), 1);
-        assert_eq!(john_cracked("Loaded 2 password hashes\n3 password hashes cracked, 1 left"), 3);
+        assert_eq!(
+            john_cracked("Loaded 2 password hashes\n3 password hashes cracked, 1 left"),
+            3
+        );
         assert_eq!(john_cracked("Session completed"), 0);
     }
 }
