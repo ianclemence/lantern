@@ -4,6 +4,14 @@ All notable changes to lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.1.10] - 2026-11-28
+
+### Changed
+
+- The reverse-engineering tool's name appears only inside its skill, where its
+  installation and usage belong. README, changelog and the skill index describe
+  it generically.
+
 ## [0.1.9] - 2026-11-28
 
 ### Changed
@@ -94,7 +102,8 @@ entry for the version being released, so the heading format matters:
     with companion material for memory safety, AI/LLM targets, web protocols,
     client-side code, supply chain, cloud/deployment, RPC/messaging, resource
     exhaustion, data isolation, desktop/mobile/local IPC and validation.
-  - `reverse-engineering`: how to use the REA engine for shipped binaries,
+  - `reverse-engineering`: how to use a local reverse-engineering engine for
+    shipped binaries,
     firmware, archives, JavaScript/Electron apps, Android packages and managed
     assemblies, and how to convert its Evidence into lantern findings.
   - `socratic-tutor`: structured operator training with a skill map, spaced

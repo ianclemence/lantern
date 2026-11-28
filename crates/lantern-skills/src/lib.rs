@@ -172,8 +172,8 @@ pub static SKILLS: &[Skill] = &[
     },
     Skill {
         name: "reverse-engineering",
-        description: "Reverse engineer shipped artifacts with the local REA engine; \
-                      convert Evidence into lantern findings.",
+        description: "Reverse engineer shipped artifacts with a local engine; \
+                      convert its evidence into lantern findings.",
         files: &[
             SkillFile {
                 name: "SKILL.md",

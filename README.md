@@ -572,7 +572,7 @@ nothing until it is needed):
   companion material for memory safety, AI/LLM targets, web protocols,
   client-side code, supply chain, cloud/deployment, RPC/messaging, resource
   exhaustion, data isolation, desktop/mobile/local IPC and validation.
-- `reverse-engineering` - how to use the local REA engine on shipped binaries,
+- `reverse-engineering` - how to use a local reverse-engineering engine on shipped binaries,
   firmware, archives, JavaScript/Electron apps, Android packages and managed
   assemblies, and how to convert its Evidence into lantern findings.
 - `offensive-testing` - lantern's own methodology and seven-question gate.
