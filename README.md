@@ -474,9 +474,10 @@ response. Model-provider responses use the same bound, with a larger cap, in
 
 ## Environment variables
 
-Most values have defaults. Provider credentials are required for live runs.
-The precedence order is **environment > configuration files in
-`~/.config/lantern` > preset defaults**.
+Most values have defaults. Hosted providers require a generation key, while
+local and self-hosted providers can run without one. The precedence order is
+**environment > configuration files in `~/.config/lantern` > preset
+defaults**.
 
 | Variable | Default | Purpose |
 |---|---|---|

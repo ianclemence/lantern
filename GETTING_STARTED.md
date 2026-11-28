@@ -16,7 +16,7 @@ running Debian 13; values vary with the host and provider.
 | Toolchain | Rust 1.85+ (`cargo`), OpenSSL headers, `git`, `gcc`/`make` |
 | Network | for the model endpoint and for provisioning during the first setup |
 | `sudo` | optional; without it, setup reports what it would install and continues |
-| A model key | from any supported provider, added during setup |
+| A model key | for hosted providers; local providers such as Ollama do not require one |
 | Authorization | for every system you assess |
 
 Debian/Ubuntu toolchain in one line:
