@@ -8,7 +8,7 @@ use crate::registry::{Tool, ToolOutput};
 use serde_json::json;
 
 /// One skill body is at most a few hundred lines; cap what reaches a prompt.
-const MAX_CHARS: usize = 40_000;
+const MAX_CHARS: usize = 160_000;
 
 pub struct SkillList;
 pub struct SkillLoad;
@@ -19,7 +19,8 @@ impl Tool for SkillList {
     }
 
     fn description(&self) -> &'static str {
-        "List built-in skills and their companion files."
+        "List every built-in skill and command playbook with a one-line purpose. \
+         Use skill_load to read one."
     }
 
     fn parameters(&self) -> serde_json::Value {
@@ -32,7 +33,7 @@ impl Tool for SkillList {
         _ctx: &'a ToolCtx,
     ) -> crate::exec::BoxFutureTool<'a, anyhow::Result<ToolOutput>> {
         Box::pin(async move {
-            let mut summary = String::from("built-in skills:\n");
+            let mut summary = String::from("core skills:\n");
             let mut data = Vec::new();
             for skill in lantern_skills::all() {
                 summary.push_str(&format!("- {}: {}\n", skill.name, skill.description));
@@ -42,8 +43,29 @@ impl Tool for SkillList {
                     "files": skill.files.iter().map(|f| f.name).collect::<Vec<_>>(),
                 }));
             }
-            summary.push_str("\nRead one with skill_load {\"name\": \"security-audit\"}.");
-            Ok(ToolOutput::ok(summary, json!({"skills": data})))
+            summary.push_str("\nported playbooks:\n");
+            for skill in lantern_skills::ported() {
+                summary.push_str(&format!("- {}\n", skill.name));
+                data.push(json!({
+                    "name": skill.name,
+                    "description": skill.description,
+                    "files": skill.files.iter().map(|f| f.name).collect::<Vec<_>>(),
+                }));
+            }
+            summary.push_str(&format!(
+                "\n{} command playbooks: {}",
+                lantern_skills::commands().len(),
+                lantern_skills::commands()
+                    .iter()
+                    .map(|c| c.name)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+            summary.push_str("\nRead one with skill_load {\"name\": \"hunt-sqli\"}.");
+            Ok(ToolOutput::ok(
+                summary,
+                json!({"skills": data, "commands": lantern_skills::commands().len()}),
+            ))
         })
     }
 }
@@ -54,8 +76,8 @@ impl Tool for SkillLoad {
     }
 
     fn description(&self) -> &'static str {
-        "Load a built-in skill's instructions: SKILL.md by default, or a named \
-         companion file. Follow what it says for the rest of the task."
+        "Load a skill's instructions: SKILL.md by default, or a named companion \
+         (e.g. references/secret-patterns.md). Follow it for the rest of the task."
     }
 
     fn parameters(&self) -> serde_json::Value {
@@ -64,11 +86,11 @@ impl Tool for SkillLoad {
             "properties": {
                 "name": {
                     "type": "string",
-                    "description": "skill name from the index, e.g. security-audit"
+                    "description": "skill name from skill_list, e.g. hunt-sqli"
                 },
                 "file": {
                     "type": "string",
-                    "description": "optional companion file name, e.g. HUNTING.md"
+                    "description": "optional companion file name, e.g. references/secret-patterns.md"
                 }
             },
             "required": ["name"]
@@ -83,33 +105,43 @@ impl Tool for SkillLoad {
         Box::pin(async move {
             let name = super::str_field(&input, "name")?;
             let file = super::opt_str_field(&input, "file");
+            // Command playbooks are loadable by their own name.
+            if let Some(command) = lantern_skills::commands()
+                .iter()
+                .find(|c| c.name.eq_ignore_ascii_case(&name))
+            {
+                let text = clip(command.text, MAX_CHARS);
+                return Ok(ToolOutput::ok(
+                    format!("loaded command /{}\n\n{text}", command.name),
+                    json!({"name": command.name, "kind": "command", "text": text}),
+                ));
+            }
             let Some(skill) = lantern_skills::get(&name) else {
-                let names: Vec<_> = lantern_skills::all().iter().map(|s| s.name).collect();
-                anyhow::bail!("unknown skill `{name}`; available: {}", names.join(", "));
+                let mut names: Vec<&str> = lantern_skills::all().iter().map(|s| s.name).collect();
+                names.extend(lantern_skills::ported().iter().map(|s| s.name));
+                anyhow::bail!(
+                    "unknown skill `{name}`; {} available (call skill_list)",
+                    names.len()
+                );
             };
             let file_name = file.as_deref().unwrap_or("SKILL.md");
             let Some(text) = skill.file(file_name) else {
                 anyhow::bail!(
                     "skill `{}` has no file `{file_name}`; available: {}",
-                    skill.name,
-                    skill
-                        .files
-                        .iter()
-                        .map(|f| f.name)
-                        .collect::<Vec<_>>()
-                        .join(", ")
+                    skill.name(),
+                    skill.files().join(", ")
                 );
             };
             let text = clip(text, MAX_CHARS);
             let summary = format!(
                 "loaded skill {} / {} ({} chars)\n\n{text}",
-                skill.name,
+                skill.name(),
                 file_name,
                 text.chars().count()
             );
             Ok(ToolOutput::ok(
                 summary,
-                json!({"name": skill.name, "file": file_name, "text": text}),
+                json!({"name": skill.name(), "file": file_name, "text": text}),
             ))
         })
     }

@@ -156,6 +156,18 @@ lantern classify "https://T/api/v1/orders?id=42"     # classes worth testing
 lantern surface --file surface.json                  # rank an attack surface
 lantern diff --old a.json --new b.json               # recon regression
 lantern triage --file candidate.json                 # seven-question gate
+lantern scope import --file scope.json --name eng    # normalize + persist scope
+lantern engagement init eng --scope "example.com"     # state + evidence folder
+lantern recon eng --manifest surface.json [--live]    # ranked inventory + arsenal
+lantern verify-findings --file findings.json --engagement eng
+lantern draft eng                                    # report.md from the engagement
+lantern metrics eng                                  # coverage and finding metrics
+lantern token-scan FILE                              # redacted credential scan
+lantern chain --file findings.json                   # severity/dependency order
+lantern intel program HANDLE                         # HackerOne structured scope
+lantern intel duplicates "graphql introspection"     # embedded duplicate corpus
+lantern eval                                         # offline evaluation fixtures
+lantern autopilot --target T --scope S               # auto-classified hunt
 lantern audit validate-findings <file>             # report-schema contract
 lantern audit validate-ledger <file>               # coverage-ledger invariants
 lantern state export [--out FILE]                  # flows, findings, events, memory
@@ -564,10 +576,15 @@ nothing until it is needed):
   (https://github.com/morluto/rea) on shipped binaries, firmware, archives,
   JavaScript/Electron apps, Android packages and managed assemblies, and how to
   convert its Evidence into lantern findings.
-- `offensive-testing` - authorised adversary simulation: scope discipline, the
-  seven-question triage gate, and per-class playbooks for web, API and modern
-  stacks, cloud/identity/infrastructure, mobile, AI/agentic systems
-  (prompt injection, tool abuse, RAG and memory poisoning) and reporting.
+- `offensive-testing` - lantern's own methodology and seven-question gate.
+- **85 ported offensive-security playbooks** (`hunt-*`, `bb-methodology`,
+  `bug-bounty`, `security-arsenal`, `web2-recon`, `offensive-osint`,
+  `triage-validation`, `evidence-hygiene`, `report-writing`, `m365-entra-attack`,
+  `okta-attack`, `vmware-vcenter-attack`, `enterprise-vpn-attack`,
+  `apk-redteam-pipeline`, `ios-redteam-pipeline`, `cloud-iam-deep`,
+  `supply-chain-attack-recon`, and the rest), plus their reference files and
+  16 command playbooks. `lantern skills list` shows them all; `lantern skills
+  show hunt-sqli` reads one.
 - `socratic-tutor` - operator training with a skill map, spaced review and a
   final assessment.
 
@@ -591,6 +608,9 @@ of narrating a check it never ran.
 
 ## License
 
-Apache-2.0. Ported skill content and the third-party notices it requires are
-recorded in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md); the notices are
-kept for license compliance and are not part of lantern's own authorship.
+Apache-2.0. The embedded offensive-security skill library, command playbooks,
+report index and evaluation fixtures are ported from **Claude-BugHunter** by
+**Sachin Sharma** (https://github.com/elementalsouls/Claude-BugHunter) under
+**CC BY 4.0**; the required credit and change notice are in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Other ported material and its
+notices are recorded there too.

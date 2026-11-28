@@ -95,3 +95,30 @@ The `reverse-engineering` skill teaches an operator or an MCP-capable agent to
 use REA (https://github.com/morluto/rea, MIT), which is an external tool. REA
 is not bundled, linked, or redistributed with lantern; no REA source code is
 included. Any REA installation carries its own license and third-party notices.
+
+## Offensive-security skill library (ported)
+
+The following content is ported from **Claude-BugHunter** by **Sachin Sharma**
+(https://github.com/elementalsouls/Claude-BugHunter), licensed under
+**Creative Commons Attribution 4.0 International (CC BY 4.0)**.
+
+Ported material: the 85 `skills/` playbooks and their companion reference
+files/scripts, the 16 `commands/` playbooks, the disclosed-report index
+(`cbh/data/skill_index.json`), and the evaluation fixtures
+(`eval/challenges.json`, `eval/fp_cases.json`). The content is embedded under
+`crates/lantern-skills/assets/ported/`.
+
+Changes made for lantern: files are embedded in the binary and served through
+`skill_load`/`lantern skills`; command playbooks are exposed as `lantern
+skills show <command>`; the engagement engine's deterministic concepts are
+reimplemented in Rust (`lantern scope/recon/report/verify-findings/metrics/
+eval/intel`); nothing else about the text was intentionally altered.
+
+License: https://creativecommons.org/licenses/by/4.0/
+Upstream notice: https://github.com/elementalsouls/Claude-BugHunter/blob/main/NOTICE
+
+### CC BY 4.0 summary of obligations
+
+You must give appropriate credit, provide a link to the license, and indicate
+if changes were made. You may do so in any reasonable manner, but not in any
+way that suggests the licensor endorses you or your use.

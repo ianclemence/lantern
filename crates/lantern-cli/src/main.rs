@@ -4,6 +4,7 @@ mod ask;
 mod chat;
 mod daemon;
 mod doctor;
+mod engagement;
 mod extras;
 mod hunt;
 mod misc;
@@ -17,7 +18,7 @@ use anyhow::Context as _;
 use clap::{Parser, Subcommand};
 use lantern_core::config::Config;
 use lantern_core::retention;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
 #[command(
@@ -224,6 +225,66 @@ enum Cmd {
     },
     /// Map one asset/URL to the playbook classes worth testing
     Classify { asset: String },
+    /// Persistent engagement state (init, list, show)
+    Engagement {
+        #[command(subcommand)]
+        action: EngagementCmd,
+    },
+    /// Normalize a scope document into lantern's allowlist
+    Scope {
+        #[command(subcommand)]
+        action: ScopeCmd,
+    },
+    /// Build an attack-surface inventory from a manifest (bounded live probe optional)
+    Recon {
+        /// Engagement name
+        name: String,
+        /// Manifest JSON (array, or {assets:[...]})
+        #[arg(long)]
+        manifest: PathBuf,
+        /// One bounded HTTP GET per URL
+        #[arg(long)]
+        live: bool,
+    },
+    /// Write an engagement report draft from recorded findings
+    Draft { name: String },
+    /// Adversarially verify a findings document against the gate and scope
+    VerifyFindings {
+        #[arg(long)]
+        file: PathBuf,
+        /// Scope to check assets against
+        #[arg(long)]
+        scope: Option<String>,
+        /// Use an engagement's scope and write into its folder
+        #[arg(long)]
+        engagement: Option<String>,
+    },
+    /// Engagement coverage and finding metrics
+    Metrics { name: String },
+    /// Run the offline evaluation fixtures
+    Eval,
+    /// Scan a text file for credential-shaped strings (values redacted)
+    TokenScan { file: PathBuf },
+    /// Order findings into a chain by severity and dependency
+    Chain { file: PathBuf },
+    /// Program scope and local duplicate-pattern search
+    Intel {
+        #[command(subcommand)]
+        action: IntelCmd,
+    },
+    /// Full autopilot hunt (auto-classified) for one target
+    Autopilot {
+        #[arg(long)]
+        target: String,
+        #[arg(long)]
+        scope: String,
+        #[arg(long)]
+        offensive: bool,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        steps: Option<usize>,
+    },
     /// Inspect or switch the model, and set reasoning effort
     Model {
         #[command(subcommand)]
@@ -304,7 +365,11 @@ enum MemoryCmd {
 #[derive(Subcommand)]
 enum SkillsCmd {
     /// Every built-in skill and its files
-    List,
+    List {
+        /// Include companion file names
+        #[arg(long)]
+        files: bool,
+    },
     /// Print one skill (SKILL.md by default)
     Show {
         name: String,
@@ -319,6 +384,41 @@ enum AuditCmd {
     ValidateFindings { file: PathBuf },
     /// Validate coverage-ledger.json identity and state invariants
     ValidateLedger { file: PathBuf },
+}
+
+#[derive(Subcommand)]
+enum EngagementCmd {
+    /// Create an engagement with a scope document or inline scope
+    Init {
+        name: String,
+        /// Scope text: a file path, or an inline list (hosts/CIDRs/domains)
+        #[arg(long)]
+        scope: String,
+    },
+    /// List engagements
+    List,
+    /// Show one engagement's inventory and classes
+    Show { name: String },
+}
+
+#[derive(Subcommand)]
+enum ScopeCmd {
+    /// Import a JSON or text scope document
+    Import {
+        #[arg(long)]
+        file: PathBuf,
+        /// Also create/update this engagement
+        #[arg(long)]
+        name: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum IntelCmd {
+    /// HackerOne structured scope (needs HACKERONE_API_USERNAME/TOKEN)
+    Program { program: String },
+    /// Search the embedded corpus for a duplicate pattern
+    Duplicates { query: String },
 }
 
 #[derive(Subcommand)]
@@ -385,6 +485,17 @@ const HELP: &str = concat!(
     "  surface     Rank an attack-surface inventory\n",
     "  diff        What a recon snapshot added or removed\n",
     "  classify    Map an asset to the playbooks worth testing\n",
+    "  engagement  Persistent state: init, list, show\n",
+    "  scope       Import and normalize a scope document\n",
+    "  recon       Build a ranked attack-surface inventory\n",
+    "  draft       Write a report draft from an engagement\n",
+    "  verify-findings  Adversarial finding verification\n",
+    "  metrics     Coverage and finding metrics\n",
+    "  token-scan  Credential-shaped string scan\n",
+    "  chain       Order findings into a chain\n",
+    "  intel       Program scope and duplicate-pattern search\n",
+    "  eval        Offline evaluation fixtures\n",
+    "  autopilot   Auto-classified full hunt\n",
     "\nConfigure\n",
     "  setup       Provision every host tool this build expects\n",
     "  model       View/switch the model and set reasoning effort\n",
@@ -537,6 +648,60 @@ async fn real_main() -> anyhow::Result<()> {
                 hunt::class_file(&classes[0])
             );
         }
+        Cmd::Engagement { action } => match action {
+            EngagementCmd::Init { name, scope } => {
+                let text = if Path::new(&scope).is_file() {
+                    std::fs::read_to_string(&scope)?
+                } else {
+                    scope
+                };
+                engagement::init(&config, &name, &text)?
+            }
+            EngagementCmd::List => engagement::list(&config)?,
+            EngagementCmd::Show { name } => engagement::show(&config, &name)?,
+        },
+        Cmd::Scope { action } => match action {
+            ScopeCmd::Import { file, name } => {
+                engagement::scope_import(&config, &file, name.as_deref())?
+            }
+        },
+        Cmd::Recon {
+            name,
+            manifest,
+            live,
+        } => engagement::recon(&config, &name, &manifest, live).await?,
+        Cmd::Draft { name } => engagement::report_draft(&config, &name)?,
+        Cmd::VerifyFindings {
+            file,
+            scope,
+            engagement,
+        } => engagement::verify_findings(&config, &file, scope.as_deref(), engagement.as_deref())?,
+        Cmd::Metrics { name } => engagement::metrics(&config, &name)?,
+        Cmd::Eval => engagement::eval()?,
+        Cmd::TokenScan { file } => engagement::token_scan(&file)?,
+        Cmd::Chain { file } => engagement::chain(&file)?,
+        Cmd::Intel { action } => match action {
+            IntelCmd::Program { program } => engagement::intel_program(&program).await?,
+            IntelCmd::Duplicates { query } => engagement::intel_duplicates(&query)?,
+        },
+        Cmd::Autopilot {
+            target,
+            scope,
+            offensive,
+            dry_run,
+            steps,
+        } => {
+            hunt::hunt(
+                config.clone(),
+                "auto",
+                &target,
+                &scope,
+                offensive,
+                steps,
+                dry_run,
+            )
+            .await?
+        }
         Cmd::Model { action } => match action {
             None => extras::model_show(&config)?,
             Some(ModelCmd::List { provider, refresh }) => {
@@ -557,7 +722,7 @@ async fn real_main() -> anyhow::Result<()> {
             MemoryCmd::Forget { scope, yes } => extras::memory_forget(&config, &scope, yes)?,
         },
         Cmd::Skills { action } => match action {
-            SkillsCmd::List => extras::skills_list()?,
+            SkillsCmd::List { files } => extras::skills_list(files)?,
             SkillsCmd::Show { name, file } => extras::skills_show(&name, file.as_deref())?,
         },
         Cmd::Audit { action } => match action {
@@ -685,6 +850,17 @@ async fn real_main() -> anyhow::Result<()> {
                 | Cmd::Surface { .. }
                 | Cmd::Diff { .. }
                 | Cmd::Classify { .. }
+                | Cmd::Engagement { .. }
+                | Cmd::Scope { .. }
+                | Cmd::Recon { .. }
+                | Cmd::Draft { .. }
+                | Cmd::VerifyFindings { .. }
+                | Cmd::Metrics { .. }
+                | Cmd::Eval
+                | Cmd::TokenScan { .. }
+                | Cmd::Chain { .. }
+                | Cmd::Intel { .. }
+                | Cmd::Autopilot { .. }
                 | Cmd::Model { .. }
                 | Cmd::Memory { .. }
                 | Cmd::Skills { .. }

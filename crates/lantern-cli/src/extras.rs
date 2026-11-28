@@ -475,29 +475,50 @@ pub fn memory_forget(config: &Config, scope: &str, yes: bool) -> Result<()> {
 // skills / audit
 // ---------------------------------------------------------------------------
 
-pub fn skills_list() -> Result<()> {
+pub fn skills_list(verbose: bool) -> Result<()> {
+    println!("core:");
     for s in lantern_skills::all() {
-        println!("{}", s.name);
-        println!("  {}", s.description);
-        println!(
-            "  files: {}",
-            s.files
-                .iter()
-                .map(|f| f.name)
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
+        println!("  {:<20} {}", s.name, clip(s.description, 96));
+        if verbose {
+            println!(
+                "  {:<20} files: {}",
+                "",
+                s.files
+                    .iter()
+                    .map(|f| f.name)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
+    }
+    println!("\nported playbooks ({}):", lantern_skills::ported().len());
+    for s in lantern_skills::ported() {
+        println!("  {:<28} {}", s.name, clip(s.description, 88));
+    }
+    println!(
+        "\ncommand playbooks ({}):",
+        lantern_skills::commands().len()
+    );
+    for c in lantern_skills::commands() {
+        println!("  {:<28} {}", c.name, clip(c.description, 80));
     }
     Ok(())
 }
 
 pub fn skills_show(name: &str, file: Option<&str>) -> Result<()> {
+    if let Some(command) = lantern_skills::commands()
+        .iter()
+        .find(|c| c.name.eq_ignore_ascii_case(name))
+    {
+        println!("{}", command.text);
+        return Ok(());
+    }
     let skill = lantern_skills::get(name)
         .with_context(|| format!("unknown skill `{name}` (try `lantern skills list`)"))?;
     let file = file.unwrap_or("SKILL.md");
     let text = skill
         .file(file)
-        .with_context(|| format!("skill `{}` has no file `{file}`", skill.name))?;
+        .with_context(|| format!("skill `{}` has no file `{file}`", skill.name()))?;
     println!("{text}");
     Ok(())
 }

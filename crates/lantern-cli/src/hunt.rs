@@ -78,6 +78,7 @@ pub fn classify(asset: &str) -> Vec<String> {
         "order",
         "invoice",
         "object",
+        "/user/",
         "/users/",
         "/orders/",
         "/accounts/",
@@ -87,6 +88,21 @@ pub fn classify(asset: &str) -> Vec<String> {
     .any(|k| s.contains(k))
     {
         add!("idor");
+    }
+    if s.contains("product") {
+        add!("sqli");
+        add!("idor");
+    }
+    if s.contains("echo") || s.contains("msg=") || s.contains("message=") || s.contains("comment=")
+    {
+        add!("xss");
+    }
+    if s.contains("preview") || s.contains("fetch=") {
+        add!("ssrf");
+    }
+    if s.contains("config") || s.contains("cors") {
+        add!("cors");
+        add!("api-misconfig");
     }
     if s.contains("graphql") {
         add!("graphql");

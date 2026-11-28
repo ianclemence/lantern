@@ -790,7 +790,14 @@ async fn role_loop(
                     Err(e) => format!("TOOL ERROR: {e:#}"),
                 }
             };
-            window.push(Message::tool(&call.id, ContextWindow::clip(&body, 700)));
+            // Skill bodies are meant to be read, not sampled: give them room
+            // in the working set instead of the 700-char tool-result clip.
+            let clip = match call.name.as_str() {
+                "skill_load" => 24_000,
+                "skill_list" => 12_000,
+                _ => 700,
+            };
+            window.push(Message::tool(&call.id, ContextWindow::clip(&body, clip)));
         }
 
         if window.needs_summary() {
@@ -1041,7 +1048,14 @@ async fn delegated_loop(
                 }
                 Err(e) => format!("TOOL ERROR: {e:#}"),
             };
-            window.push(Message::tool(&call.id, ContextWindow::clip(&body, 700)));
+            // Skill bodies are meant to be read, not sampled: give them room
+            // in the working set instead of the 700-char tool-result clip.
+            let clip = match call.name.as_str() {
+                "skill_load" => 24_000,
+                "skill_list" => 12_000,
+                _ => 700,
+            };
+            window.push(Message::tool(&call.id, ContextWindow::clip(&body, clip)));
         }
     }
 
