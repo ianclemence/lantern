@@ -435,11 +435,17 @@ impl Db {
 
     /// `(id, title, asset)` only. Duplicate detection needs no body,
     /// remediation, or evidence, and the full rows are expensive to build.
-    pub fn finding_keys_for_flow(&self, flow_id: &str) -> Result<Vec<(i64, String, String)>> {
+    pub fn finding_keys_for_flow(
+        &self,
+        flow_id: &str,
+    ) -> Result<Vec<(i64, String, String, String)>> {
         self.with(|c| {
-            let mut st =
-                c.prepare("SELECT id, title, asset FROM findings WHERE flow_id = ?1 ORDER BY id")?;
-            let rows = st.query_map(params![flow_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            let mut st = c.prepare(
+                "SELECT id, title, asset, description FROM findings WHERE flow_id = ?1 ORDER BY id",
+            )?;
+            let rows = st.query_map(params![flow_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
         })
     }
