@@ -158,9 +158,8 @@ pub fn status(config: &Config) -> Result<()> {
             .count()
     );
     println!(
-        "skills        {} core + {} ported - `lantern skills list` for the list",
-        lantern_skills::all().len(),
-        lantern_skills::ported().len()
+        "skills        {} built-in - `lantern skills list` for the list",
+        lantern_skills::all().len()
     );
     Ok(())
 }
@@ -478,7 +477,7 @@ pub fn memory_forget(config: &Config, scope: &str, yes: bool) -> Result<()> {
 // ---------------------------------------------------------------------------
 
 pub fn skills_list(verbose: bool) -> Result<()> {
-    println!("core:");
+    println!("built-in skills ({}):", lantern_skills::all().len());
     for s in lantern_skills::all() {
         println!("  {:<20} {}", s.name, clip(s.description, 96));
         if verbose {
@@ -492,10 +491,6 @@ pub fn skills_list(verbose: bool) -> Result<()> {
                     .join(", ")
             );
         }
-    }
-    println!("\nported playbooks ({}):", lantern_skills::ported().len());
-    for s in lantern_skills::ported() {
-        println!("  {:<28} {}", s.name, clip(s.description, 88));
     }
     println!(
         "\ncommand playbooks ({}):",
@@ -520,7 +515,7 @@ pub fn skills_show(name: &str, file: Option<&str>) -> Result<()> {
     let file = file.unwrap_or("SKILL.md");
     let text = skill
         .file(file)
-        .with_context(|| format!("skill `{}` has no file `{file}`", skill.name()))?;
+        .with_context(|| format!("skill `{}` has no file `{file}`", skill.name))?;
     println!("{text}");
     Ok(())
 }
@@ -555,6 +550,18 @@ fn session_open(config: &Config) -> Result<Db> {
     Ok(Db::open(&config.paths.db())?)
 }
 
+/// One session-list row. The id column is 46 characters so a full session id
+/// is never truncated; the title is clipped and the target is the last field.
+fn session_line(s: &lantern_core::storage::models::SessionRow) -> String {
+    format!(
+        "{:<46} {:<20} {:<40} {}",
+        s.id,
+        timeutil::rfc3339(s.updated_at),
+        clip(&s.title, 40),
+        s.target.clone().unwrap_or_else(|| "-".into())
+    )
+}
+
 pub fn session_list(config: &Config, limit: i64) -> Result<()> {
     let db = session_open(config)?;
     let rows = db.list_sessions(limit)?;
@@ -563,13 +570,7 @@ pub fn session_list(config: &Config, limit: i64) -> Result<()> {
         return Ok(());
     }
     for s in rows {
-        println!(
-            "{:<46} {:<20} {:<40} {}",
-            s.id,
-            timeutil::rfc3339(s.updated_at),
-            clip(&s.title, 40),
-            s.target.unwrap_or_else(|| "-".into())
-        );
+        println!("{}", session_line(&s));
     }
     Ok(())
 }
@@ -812,5 +813,41 @@ fn clip(text: &str, max: usize) -> String {
     } else {
         let cut: String = flat.chars().take(max.saturating_sub(1)).collect();
         format!("{cut}…")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lantern_core::storage::models::SessionRow;
+    use proptest::prelude::*;
+
+    proptest! {
+        /// A full 46-character session id survives the list format, and the
+        /// title is clipped rather than pushing the target off the row.
+        #[test]
+        fn session_rows_keep_the_full_id_and_clip_the_title(
+            id in "[A-Za-z0-9_]{1,64}",
+            title in "[A-Za-z0-9 ,.:-]{0,120}",
+            target in "[A-Za-z0-9 .:/-]{0,80}",
+        ) {
+            let row = SessionRow {
+                id,
+                title,
+                created_at: 1_700_000_000,
+                updated_at: 1_700_000_000,
+                target: if target.is_empty() { None } else { Some(target) },
+                scope: None,
+                roles: None,
+                offensive: false,
+                dry_run: false,
+                steps: None,
+                transcript: "[]".into(),
+            };
+            let line = session_line(&row);
+            prop_assert!(line.starts_with(&row.id), "{line:?}");
+            prop_assert!(!line.contains('\n'));
+            assert!(line.chars().count() >= 46);
+        }
     }
 }

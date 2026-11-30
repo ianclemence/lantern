@@ -1,9 +1,8 @@
 # Chat command wiring
 
-How a keystroke becomes an action in `lantern chat`, and how that compares
-with Codex and the installed OpenCode CLI. The goal is that every command has
-one obvious route, Enter does what it says, and deleting a session never
-leaves a surprising placeholder behind.
+How a keystroke becomes an action in `lantern chat`. The goal is that every
+command has one obvious route, Enter does what it says, and deleting a session
+never leaves a surprising placeholder behind.
 
 ## Entry points
 
@@ -41,18 +40,23 @@ Typing `/` opens the palette. The palette is a filter over `COMMANDS` in
 | Key | Action |
 |---|---|
 | Up / Down | Move the selection |
-| Enter | **Run the highlighted command immediately** |
+| Enter | Complete the highlighted command into the composer |
 | Tab | Complete the highlighted command into the composer |
+| Click | Complete the clicked row into the composer |
 | Esc | Dismiss the palette and clear the line |
 
-A command with `needs_args: true` is the one exception to immediate Enter: it
-is completed with a trailing space (`/target `) so the operator can type the
-argument. Running it with no argument can only print a usage notice.
+Completion closes the popup. The **next** Enter sends the completed command.
+A command typed in full by hand is already complete, so Enter dispatches it
+immediately.
 
-A partial name plus an argument is normalized to the selected command before
-dispatch: `/tar example.com` runs `/target example.com`, not an unknown `tar`.
-This is the Codex rule: Enter dispatches, Tab completes. It is covered by
-`enter_runs_the_highlighted_command_and_tab_completes_it`.
+A command with `needs_args: true` is completed with a trailing space
+(`/target `) so the operator can type the argument. Running it with no
+argument can only print a usage notice.
+
+A partial name plus an argument is normalized to the selected command:
+`/tar example.com` becomes `/target example.com`, not an unknown `tar`.
+Covered by `the_palette_completes_then_the_next_enter_sends` and
+`clicking_a_palette_row_completes_it_without_running_it`.
 
 ## Slash commands
 
@@ -118,8 +122,7 @@ does not create a pile of duplicates.
 
 ### Delete current session
 
-Codex deletes the current thread and returns to its command center. Lantern
-does the equivalent:
+Deleting the current session returns to the newest surviving session:
 
 1. delete the row;
 2. switch to the newest surviving session;
@@ -152,32 +155,6 @@ Covered by:
 
 Deleting from the picker calls the same `delete_session` path, so the
 current-session and placeholder rules are identical.
-
-## Codex and OpenCode comparison
-
-### Codex
-
-- Commands are a `SlashCommand` enum with a presentation order, descriptions,
-  inline-argument support, and availability rules.
-- The slash popup's **Enter dispatches** the selected command; **Tab completes**
-  it. A command that needs arguments opens its own argument UI.
-- `/delete` asks for confirmation, deletes the thread, then returns to the
-  command center instead of creating a fresh thread.
-- The composer has explicit submit keys, queue-vs-submit semantics, paste
-  handling, and a separate argument popup.
-
-Lantern now matches the part that caused the visible bugs: Enter dispatches,
-Tab completes, and deleting the current session switches to a real surviving
-session instead of manufacturing an `Untitled` one.
-
-### OpenCode CLI (installed v2.3.2)
-
-- TUI command names found in the installed binary include `/help`, `/new`,
-  `/model`, `/sessions`, `/editor`, and `/exit`.
-- Its CLI exposes `session` management and `--continue` / `--session`, matching
-  the same session-continuity model Lantern uses.
-- The binary is a single compiled artifact, so the comparison here is
-  behavioral rather than source-level.
 
 ## How to add a command
 

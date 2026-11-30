@@ -1,4 +1,4 @@
-//! Deterministic engagement helpers ported into lantern's own vocabulary:
+//! Deterministic engagement helpers adapted into Lantern's own vocabulary:
 //! hypothesis classification, surface ranking, snapshot diffing, the
 //! seven-question triage gate, and a focused `hunt` runner.
 //!

@@ -97,18 +97,18 @@ bundled, linked, or redistributed with Lantern, and no REA source code is
 included. Any REA installation carries its own license and third-party
 notices.
 
-## Offensive-security skill library (ported)
+## Offensive-security skill library (embedded)
 
-The following content is ported from **Claude-BugHunter** by **Sachin Sharma**
+The following content is adapted from **Claude-BugHunter** by **Sachin Sharma**
 (https://github.com/elementalsouls/Claude-BugHunter), licensed under
 **Creative Commons Attribution 4.0 International (CC BY 4.0)**.
 
-Ported material: 84 of the original 85 `skills/` playbooks (the near-duplicate
+Embedded material: 84 of the original 85 `skills/` playbooks (the near-duplicate
 `bb-local-toolkit` was removed) and their companion reference files/scripts,
 the 16 `commands/` playbooks, the disclosed-report index
 (`cbh/data/skill_index.json`), and the evaluation fixtures
 (`eval/challenges.json`, `eval/fp_cases.json`). The content is embedded under
-`crates/lantern-skills/assets/ported/`.
+`crates/lantern-skills/assets/library/`.
 
 Changes made for Lantern: files are embedded in the binary and served through
 `skill_load` and `lantern skills`; command playbooks are exposed through
@@ -126,14 +126,14 @@ Attribution requires appropriate credit, a link to the license, and an
 indication of whether changes were made. It may be provided in any reasonable
 manner, but it must not suggest that the licensor endorses Lantern or its use.
 
-## recon-skills playbooks (ported)
+## recon-skills playbooks (embedded)
 
-Additional playbooks are ported from **recon-skills** by **Hiago Felipe**
+Additional playbooks are adapted from **recon-skills** by **Hiago Felipe**
 (https://github.com/uphiago/recon-skills), licensed under the **MIT License**.
-Ported material: 15 selected `SKILL.md` files and their companion reference
+Embedded material: 15 selected `SKILL.md` files and their companion reference
 files/scripts, plus fuller versions of 13 playbooks that Lantern already
 carried. The content is embedded under
-`crates/lantern-skills/assets/ported/skills/`.
+`crates/lantern-skills/assets/library/skills/`.
 
 Changes made for Lantern: engagement-specific target names and data were
 removed; descriptions were shortened; a `Lantern Tool Mapping` and

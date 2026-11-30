@@ -727,7 +727,7 @@ an index, so a large skill body has no context cost until it is loaded through
   its evidence into Lantern findings.
 - `offensive-testing` contains Lantern's own methodology and seven-question
   gate.
-- **Ported offensive-security library:** 99 playbooks (`hunt-*`,
+- **Built-in offensive-security playbooks:** 99 playbooks (`hunt-*`,
   `bb-methodology`, `bug-bounty`, `security-arsenal`, `web2-recon`,
   `offensive-osint`, `triage-validation`, `evidence-hygiene`,
   `report-writing`, `m365-entra-attack`, `okta-attack`,
@@ -759,6 +759,6 @@ of describing a check it did not perform.
 
 ## License
 
-Apache-2.0. Ported third-party skill content, its licenses, required credits
+Apache-2.0. Embedded third-party skill content, its licenses, required credits
 and change notices are recorded in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

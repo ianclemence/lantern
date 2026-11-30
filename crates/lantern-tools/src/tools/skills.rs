@@ -33,19 +33,10 @@ impl Tool for SkillList {
         _ctx: &'a ToolCtx,
     ) -> crate::exec::BoxFutureTool<'a, anyhow::Result<ToolOutput>> {
         Box::pin(async move {
-            let mut summary = String::from("core skills:\n");
+            let mut summary = format!("built-in skills ({}):\n", lantern_skills::all().len());
             let mut data = Vec::new();
             for skill in lantern_skills::all() {
                 summary.push_str(&format!("- {}: {}\n", skill.name, skill.description));
-                data.push(json!({
-                    "name": skill.name,
-                    "description": skill.description,
-                    "files": skill.files.iter().map(|f| f.name).collect::<Vec<_>>(),
-                }));
-            }
-            summary.push_str("\nported playbooks:\n");
-            for skill in lantern_skills::ported() {
-                summary.push_str(&format!("- {}\n", skill.name));
                 data.push(json!({
                     "name": skill.name,
                     "description": skill.description,
@@ -117,8 +108,7 @@ impl Tool for SkillLoad {
                 ));
             }
             let Some(skill) = lantern_skills::get(&name) else {
-                let mut names: Vec<&str> = lantern_skills::all().iter().map(|s| s.name).collect();
-                names.extend(lantern_skills::ported().iter().map(|s| s.name));
+                let names: Vec<&str> = lantern_skills::all().into_iter().map(|s| s.name).collect();
                 anyhow::bail!(
                     "unknown skill `{name}`; {} available (call skill_list)",
                     names.len()
@@ -128,20 +118,25 @@ impl Tool for SkillLoad {
             let Some(text) = skill.file(file_name) else {
                 anyhow::bail!(
                     "skill `{}` has no file `{file_name}`; available: {}",
-                    skill.name(),
-                    skill.files().join(", ")
+                    skill.name,
+                    skill
+                        .files
+                        .iter()
+                        .map(|f| f.name)
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 );
             };
             let text = clip(text, MAX_CHARS);
             let summary = format!(
                 "loaded skill {} / {} ({} chars)\n\n{text}",
-                skill.name(),
+                skill.name,
                 file_name,
                 text.chars().count()
             );
             Ok(ToolOutput::ok(
                 summary,
-                json!({"name": skill.name(), "file": file_name, "text": text}),
+                json!({"name": skill.name, "file": file_name, "text": text}),
             ))
         })
     }

@@ -4,6 +4,44 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.6.4] - 2026-11-30
+
+### Performance
+
+- **Incremental transcript cache: 371.8x faster on the streaming path.** The
+  chat no longer re-parses all 400 entries when one streamed token arrives.
+  A per-entry fingerprint re-renders only the changed row, a tool finish only
+  that tool row, and an entry-ring drop only the new row. The release probe
+  measures 0.122 ms incremental versus 45.364 ms full rebuild; the live frame
+  is 0.857 ms versus the previous 35.9 ms rebuild. Property test
+  `incremental_cache_matches_a_full_rebuild` checks the cache against a full
+  rebuild after streaming, tool, finding, system, and ring-drop operations.
+
+### Changed
+
+- **One skill type, one built-in library.** `Skill`, `SkillFile`, and
+  `CommandPlaybook` are the only skill records. Core skills and the additional
+  playbooks are all first-class built-in skills; `all()` returns the complete
+  set. The `assets/library/` tree replaces the old provenance-specific path,
+  and the UI/CLI no longer split the list into core versus a separate class.
+  The old provenance-specific term is gone from the codebase, docs, and embedded content.
+
+### Fixed
+
+- **Command popup completion flow.** Enter, Tab, or a click on a palette row
+  completes the highlighted command and closes the popup; the next Enter sends
+  it. A fully typed command dispatches immediately. Argument-taking commands
+  complete with a trailing space, and partial names with arguments are
+  normalized to the selected command.
+- **Mouse clicks select palette rows.** Clicking a row completes it without
+  dispatching, matching the keyboard flow.
+
+### Added
+
+- **More historical invariants as tests.** Session-list rows keep the full
+  46-character id and clip the title; the `--offensive` badge is never printed
+  twice; skill names are unique within each library layer.
+
 ## [0.6.3] - 2026-11-30
 
 ### Changed
@@ -39,7 +77,7 @@ entry for the version being released, so the heading format matters:
 ### Fixed
 
 - **Palette Enter runs the highlighted command.** Tab completes; Enter
-  dispatches, matching Codex. A partial name with arguments is normalized to
+  dispatches. A partial name with arguments is normalized to
   the selected command (`/tar example.com` -> `/target example.com`) instead of
   dispatching an unknown command. Commands that require an argument still
   complete with a trailing space.
@@ -125,13 +163,13 @@ entry for the version being released, so the heading format matters:
 
 ### Fixed
 
-- `lantern status` reports the full skill library (`4 core + 99 ported`)
+- `lantern status` reports the full skill library (`4 core + 99 library`)
   instead of only the core count.
 - `lantern session list` uses the full 46-character session id column, so
   rows remain aligned after the id-format change.
 - Removed the near-duplicate `bb-local-toolkit` playbook. Its only unique
   value was environment-specific local tool paths; `bug-bounty` owns the
-  workflow, and the embedded library is now 99 ported playbooks.
+  workflow, and the embedded library is now 99 embedded playbooks.
 
 ## [0.5.0] - 2026-11-30
 
@@ -177,9 +215,9 @@ entry for the version being released, so the heading format matters:
   hunting, 401/403 bypass, Firebase, Supabase, MCP security, WordPress,
   metrics exposure, schema enumeration, and write-gap testing.
 - **`docs/SKILL_COMPARISON.md`:** a row for every one of the 137 upstream
-  skills, with the Lantern decision (existing, ported, improved, covered, or
+  skills, with the Lantern decision (existing, embedded, improved, covered, or
   deliberately skipped) and the reason.
-- **`scripts/validate_ported_skills.py`:** audits the embedded library for
+- **`scripts/validate_skills.py`:** audits the embedded library for
   frontmatter/section drift, engagement-data leakage, invalid port ranges,
   unresolved related-skill references, and shell syntax.
 
@@ -202,7 +240,7 @@ entry for the version being released, so the heading format matters:
   unlinked, was written in Portuguese, and lacked the authorization
   disclaimer.
 - Corrected the embedded-skill contract test and the README count for the
-  expanded ported library.
+  expanded embedded library.
 
 ## [0.3.0] - 2026-11-30
 
@@ -557,12 +595,12 @@ these numbers cover the local work the engine controls.
   `lantern intel duplicates <query>` searches the embedded corpus and skill
   descriptions for a known duplicate pattern.
 - **Autopilot**: `lantern autopilot` runs an auto-classified focused hunt.
-- `lantern skills list` shows 105 entries (4 core skills, 85 ported playbooks,
+- `lantern skills list` shows 105 entries (4 core skills, 85 embedded playbooks,
   16 command playbooks).
 
 ### Changed
 
-- Version 0.1.8; layout of `skills list` groups core, ported and command
+- Version 0.1.8; layout of `skills list` groups core, embedded and command
   playbooks.
 
 ## [0.1.7] - 2026-11-28

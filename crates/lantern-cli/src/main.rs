@@ -726,7 +726,7 @@ async fn real_main() -> anyhow::Result<()> {
 
     // `lantern "assess example.com"` - the prompt-first path. There is no
     // separate `ask` command: this is the single conversational entry point,
-    // like running kaya with a sentence.
+    // like starting a conversation with a sentence.
     if let Some(inv) = prompt_first {
         return ask::run(
             config,
@@ -752,7 +752,7 @@ async fn real_main() -> anyhow::Result<()> {
     let cli = cli.expect("not prompt-first, so clap ran");
 
     let Some(command) = cli.cmd else {
-        // Kaya-style: no command opens the conversational terminal.
+        // No subcommand opens the conversational terminal.
         return chat::run(
             config,
             chat::Args {
