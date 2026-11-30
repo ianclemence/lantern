@@ -702,7 +702,7 @@ an index, so a large skill body has no context cost until it is loaded through
   its evidence into Lantern findings.
 - `offensive-testing` contains Lantern's own methodology and seven-question
   gate.
-- **Ported offensive-security library:** 100 playbooks (`hunt-*`,
+- **Ported offensive-security library:** 99 playbooks (`hunt-*`,
   `bb-methodology`, `bug-bounty`, `security-arsenal`, `web2-recon`,
   `offensive-osint`, `triage-validation`, `evidence-hygiene`,
   `report-writing`, `m365-entra-attack`, `okta-attack`,

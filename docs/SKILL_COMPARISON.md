@@ -2,7 +2,8 @@
 
 Source: `uphiago/recon-skills` at commit `fd7e2e8` (137 skills).
 Lantern: the 85 ported skills at v0.3.0 plus the 15 new ports and 13
-deepened ports in this change (100 ported skills total).
+deepened ports in this change. One near-duplicate (`bb-local-toolkit`) was
+removed, leaving 99 ported skills.
 
 This is a decision record, not a claim that every upstream playbook is
 equally applicable. The selection favors distinct capability, Lantern's

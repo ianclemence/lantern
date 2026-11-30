@@ -4,6 +4,18 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.5.1] - 2026-11-30
+
+### Fixed
+
+- `lantern status` reports the full skill library (`4 core + 99 ported`)
+  instead of only the core count.
+- `lantern session list` uses the full 46-character session id column, so
+  rows remain aligned after the id-format change.
+- Removed the near-duplicate `bb-local-toolkit` playbook. Its only unique
+  value was environment-specific local tool paths; `bug-bounty` owns the
+  workflow, and the embedded library is now 99 ported playbooks.
+
 ## [0.5.0] - 2026-11-30
 
 ### Added

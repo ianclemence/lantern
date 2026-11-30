@@ -103,8 +103,9 @@ The following content is ported from **Claude-BugHunter** by **Sachin Sharma**
 (https://github.com/elementalsouls/Claude-BugHunter), licensed under
 **Creative Commons Attribution 4.0 International (CC BY 4.0)**.
 
-Ported material: the original 85 `skills/` playbooks and their companion
-reference files/scripts, the 16 `commands/` playbooks, the disclosed-report index
+Ported material: 84 of the original 85 `skills/` playbooks (the near-duplicate
+`bb-local-toolkit` was removed) and their companion reference files/scripts,
+the 16 `commands/` playbooks, the disclosed-report index
 (`cbh/data/skill_index.json`), and the evaluation fixtures
 (`eval/challenges.json`, `eval/fp_cases.json`). The content is embedded under
 `crates/lantern-skills/assets/ported/`.

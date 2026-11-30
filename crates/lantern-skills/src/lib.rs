@@ -376,7 +376,7 @@ mod tests {
                 .unwrap_or_default();
             assert!(body.len() > 500, "{} has no real body", s.name);
             // New and deepened playbooks carry the Lantern adaptation block;
-            // the original 85 ports predate that contract and are left as-is.
+            // the original ports predate that contract and are left as-is.
             if body.contains("## Lantern Tool Mapping") {
                 for section in [
                     "When to Use",
@@ -407,7 +407,7 @@ mod tests {
     fn lookup_is_case_insensitive_and_bounded() {
         assert!(get("SECURITY-AUDIT").is_some());
         assert!(get("nope").is_none());
-        assert_eq!(ported().len(), 100, "the ported library must be complete");
+        assert_eq!(ported().len(), 99, "the ported library must be complete");
         assert_eq!(
             commands().len(),
             16,

@@ -158,8 +158,9 @@ pub fn status(config: &Config) -> Result<()> {
             .count()
     );
     println!(
-        "skills        {} - `lantern skills list` for the list",
-        lantern_skills::all().len()
+        "skills        {} core + {} ported - `lantern skills list` for the list",
+        lantern_skills::all().len(),
+        lantern_skills::ported().len()
     );
     Ok(())
 }
@@ -563,7 +564,7 @@ pub fn session_list(config: &Config, limit: i64) -> Result<()> {
     }
     for s in rows {
         println!(
-            "{:<22} {:<20} {:<40} {}",
+            "{:<46} {:<20} {:<40} {}",
             s.id,
             timeutil::rfc3339(s.updated_at),
             clip(&s.title, 40),
