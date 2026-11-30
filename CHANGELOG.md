@@ -4,6 +4,17 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.6.8] - 2026-12-01
+
+### Fixed
+
+- **Goal decomposition cannot leave a flow with zero goals.** The fallback now
+  checks the stored goal count, not a local call counter, so a rejected
+  `set_goals` call still produces the instruction-as-goal fallback.
+- **Thinking-mode budgets.** Goal decomposition, planner rounds, and workers
+  get enough output budget to finish reasoning and still emit their tool call
+  on providers that count thinking against `max_tokens`.
+
 ## [0.6.7] - 2026-12-01
 
 ### Fixed
