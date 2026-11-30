@@ -198,6 +198,26 @@ fn warn(shared: &Shared<'_>, text: impl Into<String>) {
         .push(text);
 }
 
+/// Target-side reachability failures are limitations, not agent warnings.
+/// They still reach the model as a tool error and belong in the report's
+/// limitation facts; the warning list is for the engine and scanner faults.
+fn is_expected_target_failure(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    [
+        "error sending request",
+        "timed out",
+        "connection refused",
+        "connection reset",
+        "no route to host",
+        "failed to lookup",
+        "dns error",
+        "tls handshake",
+        "unexpected eof",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
 fn host_from_args(args: &Value) -> String {
     for key in ["url", "host", "target", "domain", "endpoint", "asset"] {
         if let Some(s) = args.get(key).and_then(|v| v.as_str()) {
@@ -557,10 +577,7 @@ async fn run_goals(shared: &Shared<'_>) -> anyhow::Result<()> {
         )
         .await?;
         if !reply.message.tool_calls.is_empty() {
-            messages.push(Message::assistant_with_calls(
-                reply.message.content.clone(),
-                reply.message.tool_calls.clone(),
-            ));
+            messages.push(Message::assistant_from(&reply.message));
             for call in &reply.message.tool_calls {
                 let out =
                     handle_graph_call(shared, None, &call.name, &call.args(), &mut Vec::new())
@@ -575,7 +592,7 @@ async fn run_goals(shared: &Shared<'_>) -> anyhow::Result<()> {
                 break;
             }
         } else {
-            messages.push(Message::assistant(reply.message.content.clone()));
+            messages.push(Message::assistant_from(&reply.message));
             if added > 0 {
                 break;
             }
@@ -640,13 +657,10 @@ async fn planner_round(shared: &Shared<'_>, round: usize) -> anyhow::Result<()> 
         )
         .await?;
         if reply.message.tool_calls.is_empty() {
-            messages.push(Message::assistant(reply.message.content.clone()));
+            messages.push(Message::assistant_from(&reply.message));
             break;
         }
-        messages.push(Message::assistant_with_calls(
-            reply.message.content.clone(),
-            reply.message.tool_calls.clone(),
-        ));
+        messages.push(Message::assistant_from(&reply.message));
         for call in &reply.message.tool_calls {
             let out = handle_graph_call(shared, None, &call.name, &call.args(), &mut Vec::new())
                 .await
@@ -858,10 +872,7 @@ async fn run_worker(
             }
         };
         stats.steps += 1;
-        messages.push(Message::assistant_with_calls(
-            reply.message.content.clone(),
-            reply.message.tool_calls.clone(),
-        ));
+        messages.push(Message::assistant_from(&reply.message));
         if reply.message.tool_calls.is_empty() {
             if !reply.message.content.trim().is_empty() {
                 shared
@@ -937,7 +948,10 @@ async fn run_worker(
                     ));
                 }
                 Err(e) => {
-                    warn(shared, format!("{worker}: {}: {e:#}", call.name));
+                    let message = format!("{e:#}");
+                    if !is_expected_target_failure(&message) {
+                        warn(shared, format!("{worker}: {}: {message}", call.name));
+                    }
                     emit(
                         shared.opts,
                         "tool",
@@ -2007,10 +2021,7 @@ async fn final_proof_round(shared: &Shared<'_>) -> anyhow::Result<()> {
         if reply.message.tool_calls.is_empty() {
             break;
         }
-        messages.push(Message::assistant_with_calls(
-            reply.message.content.clone(),
-            reply.message.tool_calls.clone(),
-        ));
+        messages.push(Message::assistant_from(&reply.message));
         for call in &reply.message.tool_calls {
             let out = handle_graph_call(shared, None, &call.name, &call.args(), &mut Vec::new())
                 .await
@@ -2205,6 +2216,19 @@ mod tests {
             .create_flow(id, "example.com", "example.com", &json!({}))
             .unwrap();
         id.to_string()
+    }
+
+    #[test]
+    fn reachability_failures_are_limitations_not_warnings() {
+        for message in [
+            "http_probe: request failed: error sending request for url",
+            "tls_inspect: connect to host:443 timed out",
+            "port_scan: connection refused",
+        ] {
+            assert!(is_expected_target_failure(message), "{message}");
+        }
+        assert!(!is_expected_target_failure("missing required field `host`"));
+        assert!(!is_expected_target_failure("tool panicked"));
     }
 
     #[tokio::test]

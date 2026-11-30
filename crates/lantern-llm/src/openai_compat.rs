@@ -42,6 +42,8 @@ struct WireMessage<'a> {
     tool_call_id: Option<&'a str>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tool_calls: Vec<WireToolCall<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_content: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -101,6 +103,8 @@ struct WireAssistant {
     content: Option<String>,
     #[serde(default)]
     tool_calls: Option<Vec<WireCallOut>>,
+    #[serde(default)]
+    reasoning_content: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -208,6 +212,7 @@ impl OpenAiCompat {
                 role: m.role.as_str(),
                 content: &m.content,
                 tool_call_id: m.tool_call_id.as_deref(),
+                reasoning_content: m.reasoning_content.as_deref(),
                 tool_calls: m
                     .tool_calls
                     .iter()
@@ -333,6 +338,7 @@ impl ChatProvider for OpenAiCompat {
                 content: choice.message.content.unwrap_or_default(),
                 tool_call_id: None,
                 tool_calls: calls,
+                reasoning_content: choice.message.reasoning_content,
             };
 
             Ok(ChatReply {
@@ -372,6 +378,29 @@ mod tests {
         assert!(json.contains("tool_call_id"));
         assert!(json.contains("93.184.216.34"));
         assert!(!json.contains("null"));
+    }
+
+    #[test]
+    fn reasoning_content_round_trips_on_the_wire() {
+        let mut assistant = Message::assistant_with_calls(
+            "calling",
+            vec![ToolCall {
+                id: "c1".into(),
+                name: "dns".into(),
+                arguments: "{}".into(),
+            }],
+        );
+        assistant.reasoning_content = Some("thinking text".into());
+        let messages = vec![assistant.clone()];
+        let wire = OpenAiCompat::wire_messages(&messages);
+        let json = serde_json::to_string(&wire).unwrap();
+        assert!(
+            json.contains("\"reasoning_content\":\"thinking text\""),
+            "{json}"
+        );
+        let kept = Message::assistant_from(&assistant);
+        assert_eq!(kept.reasoning_content.as_deref(), Some("thinking text"));
+        assert_eq!(kept.tool_calls.len(), 1);
     }
 
     #[test]

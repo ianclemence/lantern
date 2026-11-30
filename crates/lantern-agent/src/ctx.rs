@@ -11,8 +11,10 @@ use lantern_llm::provider::{ChatProvider, ChatReply, ChatRequest, Effort, Usage}
 use lantern_tools::ctx::ToolCtx;
 use lantern_tools::memory::Memory;
 use lantern_tools::registry::Registry;
+use std::collections::HashSet;
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// What a flow actually spent, read back when it finishes.
 ///
@@ -91,6 +93,8 @@ pub struct AgentCtx {
     pub effort: Arc<AtomicU8>,
     /// What the flow has spent so far. Counted, never estimated.
     pub counters: Counters,
+    /// IPs observed resolving from in-scope hostnames, shared by every worker.
+    pub resolved_ips: Arc<Mutex<HashSet<IpAddr>>>,
 }
 
 impl AgentCtx {
@@ -139,6 +143,7 @@ impl AgentCtx {
             dry_run,
             effort: Arc::new(AtomicU8::new(effort)),
             counters: Counters::default(),
+            resolved_ips: Arc::new(Mutex::new(HashSet::new())),
         })
     }
 
@@ -151,14 +156,16 @@ impl AgentCtx {
 
     /// Per-flow execution context handed to every tool.
     pub fn tool_ctx(&self, flow_id: Option<&str>, offensive: bool) -> anyhow::Result<ToolCtx> {
-        ToolCtx::new(
+        let mut ctx = ToolCtx::new(
             self.config.clone(),
             self.db.clone(),
             self.budget.clone(),
             self.scope.clone(),
             flow_id.map(|s| s.to_string()),
             offensive,
-        )
+        )?;
+        ctx.resolved_ips = self.resolved_ips.clone();
+        Ok(ctx)
     }
 
     /// Memory namespace for a flow (its declared scope string).

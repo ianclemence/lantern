@@ -143,6 +143,10 @@ impl Tool for DnsLookup {
                 .values()
                 .map(|v| v.as_array().map(|a| a.len()).unwrap_or(0))
                 .sum();
+            let ips: Vec<std::net::IpAddr> =
+                addresses.iter().filter_map(|s| s.parse().ok()).collect();
+            ctx.note_resolved(&host, &ips);
+
             let summary = if found == 0 && addresses.is_empty() {
                 format!(
                     "dns: no usable records for {host} ({} errors)",
