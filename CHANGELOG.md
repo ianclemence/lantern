@@ -4,7 +4,7 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
-## [Unreleased]
+## [0.6.1] - 2026-11-30
 
 ### Changed
 
