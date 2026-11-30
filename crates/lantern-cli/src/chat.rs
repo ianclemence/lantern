@@ -4073,6 +4073,30 @@ mod tests {
     }
 
     #[test]
+    fn assistant_markdown_is_rendered_but_tool_text_stays_literal() {
+        let mut ui = test_ui();
+        ui.entries.clear();
+        ui.stream_text(
+            "researcher",
+            "# Title\n\n- **one**\n- `two`\n\n```\nlet x = 1;\n```",
+        );
+        let flat = flat_transcript(&ui);
+        assert!(flat.contains("Title"), "{flat}");
+        assert!(!flat.contains("# Title"), "heading marker leaked: {flat}");
+        assert!(flat.contains("• one"), "bold bullet should render: {flat}");
+        assert!(flat.contains("two"), "{flat}");
+        assert!(!flat.contains("```"), "fence marker leaked: {flat}");
+        assert!(flat.contains("let x = 1;"), "{flat}");
+
+        ui.push(Kind::Tool, "**literal** `tool` output");
+        let flat = flat_transcript(&ui);
+        assert!(
+            flat.contains("**literal** `tool` output"),
+            "tool text must not be reinterpreted: {flat}"
+        );
+    }
+
+    #[test]
     fn a_running_tool_renders_an_animated_glyph_and_a_live_caret() {
         let mut ui = test_ui();
         ui.entries.clear();
