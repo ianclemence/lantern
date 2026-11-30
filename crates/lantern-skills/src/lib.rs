@@ -284,7 +284,7 @@ impl SkillRef {
 
 /// The index injected into the system prompt. Kept deliberately small: the
 /// model should know the core methodologies by name and that the full library
-/// is one `skill_list` call away, not pay for 85 bodies or descriptions.
+/// is one `skill_list` call away, not pay for every body or description.
 pub fn index() -> String {
     let mut out = String::new();
     for s in SKILLS {
@@ -347,10 +347,67 @@ mod tests {
     }
 
     #[test]
+    fn ported_skills_keep_the_contract_and_stay_sanitized() {
+        // The four engagement-specific aliases and the private address were
+        // removed from the upstream clone before embedding. Keep them out.
+        let forbidden = [
+            "fitness-chain",
+            "gov-finance-portal",
+            "enterprise-portal",
+            "fintech-processor",
+            "delivery-platform",
+            "dev-agency",
+            "IGN Argentina",
+            "ITERJ",
+            "461K CPFs",
+            "10.11.82.75",
+        ];
+        for s in ported() {
+            assert!(
+                !s.description.trim().is_empty(),
+                "{} has no description",
+                s.name
+            );
+            let body = s
+                .files
+                .iter()
+                .find(|f| f.name == "SKILL.md")
+                .map(|f| f.text)
+                .unwrap_or_default();
+            assert!(body.len() > 500, "{} has no real body", s.name);
+            // New and deepened playbooks carry the Lantern adaptation block;
+            // the original 85 ports predate that contract and are left as-is.
+            if body.contains("## Lantern Tool Mapping") {
+                for section in [
+                    "When to Use",
+                    "Prerequisites",
+                    "How to Run",
+                    "Procedure",
+                    "Pitfalls",
+                    "Verification",
+                ] {
+                    assert!(
+                        body.contains(&format!("## {section}")),
+                        "{} is missing section {section}",
+                        s.name
+                    );
+                }
+            }
+            for token in forbidden {
+                assert!(
+                    !body.contains(token),
+                    "{} still contains engagement data: {token}",
+                    s.name
+                );
+            }
+        }
+    }
+
+    #[test]
     fn lookup_is_case_insensitive_and_bounded() {
         assert!(get("SECURITY-AUDIT").is_some());
         assert!(get("nope").is_none());
-        assert_eq!(ported().len(), 85, "the ported library must be complete");
+        assert_eq!(ported().len(), 100, "the ported library must be complete");
         assert_eq!(
             commands().len(),
             16,

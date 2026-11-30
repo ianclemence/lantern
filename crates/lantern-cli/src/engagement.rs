@@ -907,7 +907,7 @@ pub async fn intel_program(program: &str) -> Result<()> {
     Ok(())
 }
 
-/// Search the embedded 85-skill corpus for a pattern already seen elsewhere.
+/// Search the embedded skill corpus for a pattern already seen elsewhere.
 pub fn intel_duplicates(query: &str) -> Result<()> {
     let q = query.to_ascii_lowercase();
     if q.trim().is_empty() {

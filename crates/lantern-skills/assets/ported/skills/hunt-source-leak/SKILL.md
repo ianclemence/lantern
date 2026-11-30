@@ -1,11 +1,66 @@
 ---
 name: hunt-source-leak
-description: Hunt source code and build artifact leakage — JavaScript source maps (.js.map) reconstructing TypeScript/ES6 source, Swagger/OpenAPI JSON endpoint discovery, .env/.git exposure, webpack chunks with hardcoded secrets, robots.txt/security.txt recon, build-info files, asset-manifest.json API route discovery, .DS_Store file listing. Use at the START of every recon session — these findings often unlock the entire attack surface.
-sources: hackerone_public, offensive_research
-report_count: 7
+description: "Hunt source-code and build-artifact leakage: source maps, repositories, secrets, and config."
+version: 1.1.0
+license: MIT
+platforms: [linux, macos]
+metadata:
+  tags: [source, leak, hunt, redteam]
+  category: redteam
 ---
 
+## Lantern Tool Mapping
+
+This playbook is ported from `uphiago/recon-skills` (MIT) and adapted for
+Lantern. Use Lantern's native tools where they cover the step: `http_probe`,
+`dns_lookup`, `subdomain_enum`, `port_scan`, `tls_inspect`, `dir_bruteforce`,
+`waf_fingerprint`, `api_schema_scan`, `graphql_introspect`, `secret_scan`, and
+`code_run` (offline sandbox). External tools named below are optional; use them
+only when installed and allowlisted. Every request is checked by Lantern's scope
+and offensive-testing gates; this prose does not grant authorization.
+
 # HUNT-SOURCE-LEAK — Source Code & Build Artifact Leakage
+
+## When to Use
+
+- Recon surfaces `.js.map`, Swagger/OpenAPI, `.env`, `.git`, webpack chunks, or build manifests.
+- You need to reconstruct source or extract secrets from build artifacts before hunting.
+
+## Prerequisites
+
+- Explicit authorization, target boundaries, and rate limits for the target.
+- Tooling: `censys`, `curl`, `git-dumper`, `python3`, `shodan`, `trufflehog`.
+- A writable evidence directory: `export OUTPUT_DIR="${OUTPUT_DIR:-./output}" && mkdir -p "$OUTPUT_DIR"`.
+- For any state-changing step (writes, uploads, credential attempts), obtain explicit confirmation immediately before the command.
+
+## How to Run
+
+```bash
+# Set once per engagement; every step below uses these.
+TARGET="example.com"   # or the engagement target
+export OUTPUT_DIR="${OUTPUT_DIR:-./output}"
+
+# Fetch a candidate map, then classify the first 80 bytes before processing
+curl --max-time 30 --connect-timeout 10 -sk "https://$TARGET/static/js/main.js.map" -o /tmp/map_file
+head -c 80 /tmp/map_file
+# "<!DOCTYPE" or "<html" = faux map (SPA serving HTML)
+# "{" or ")))}" = real source map
+
+python3 - <<'PY'
+with open('/tmp/map_file') as f:
+    d = f.read()
+if d.strip().startswith('{'):
+    print('Real source map')
+elif '<!DOCTYPE' in d or '<html' in d:
+    print('FAUX — SPA serving HTML')
+else:
+    print(f'Unknown, first 80b: {repr(d[:80])}')
+PY
+```
+
+## Procedure
+
+The phases below are the procedure. Keep each probe bounded (`--max-time`), record evidence beneath `OUTPUT_DIR`, and stop at the stop-conditions listed in Pitfalls.
 
 ## Crown Jewel Targets
 
@@ -18,6 +73,48 @@ Source map exposing TypeScript source = see all API routes, auth logic, secrets.
 - **`.git/` exposure** — `git clone` the entire source history → all past hardcoded secrets
 - **`asset-manifest.json` / `_next/static/`** — all JS bundle paths → systematic source map discovery
 - **`build-info` / `info.json`** — git commit hash, build timestamp, dependency versions → CVE targeting
+
+---
+
+## Pitfalls
+
+### 1. Fake Source Maps — HTML Serving as .map
+
+Some SPAs (Angular/React on nginx) serve their `index.html` for **any unhandled route**, including `.js.map` URLs. The URL ends in `.map` and returns HTTP 200, but the content is HTML — not JSON.
+
+**Detect before processing:**
+```bash
+# First 80 bytes tell the story
+head -c 80 /tmp/map_file
+# "<!DOCTYPE" or "<html" = faux map (SPA serving HTML)
+# "{" or ")))}" = real source map
+
+python3 - <<'PY'
+with open('/tmp/map_file') as f:
+    d = f.read()
+if d.strip().startswith('{'):
+    print('Real source map')
+elif '<!DOCTYPE' in d or '<html' in d:
+    print('FAUX — SPA serving HTML')
+else:
+    print(f'Unknown, first 80b: {repr(d[:80])}')
+PY
+```
+
+**Fallback:** Download raw JS bundles and grep directly (Phase 8).
+
+### 2. BusyBox / Alpine grep -P
+
+On minimal containers (Alpine Linux), `grep -P` (Perl-compatible regex) is NOT available. This affects Phase 2 Step 2, Phase 7, and swagger extraction. Use Python3 `re` instead:
+
+```bash
+# Instead of: grep -Eo 'pattern' file
+python3 -c "import sys, re; print(*(re.findall(r'pattern', sys.stdin.read())), sep='\n')" < file
+```
+
+### 3. crt.sh Rate Limiting
+
+The crt.sh API rate-limits aggressively — queries too close together return empty JSON/timeouts. Wait 10-15s between queries. Use `&limit=20` to reduce response size: `https://crt.sh/?q=%25.TARGET&output=json&limit=20`
 
 ---
 
@@ -36,7 +133,7 @@ for PATH in \
   "/openapi.json" \
   "/api/openapi.json" \
   "/api-docs"; do
-  STATUS=$(curl -s -o /tmp/sl_test -w "%{http_code}" "https://$TARGET$PATH")
+  STATUS=$(curl --max-time 30 --connect-timeout 10 -s -o /tmp/sl_test -w "%{http_code}" "https://$TARGET$PATH")
   if [ "$STATUS" = "200" ]; then
     echo "[+] HIT: https://$TARGET$PATH"
     head -5 /tmp/sl_test
@@ -49,52 +146,27 @@ done
 
 ## Phase 2 — Source Map Discovery
 
-> **Always resolve the CURRENT build hash before testing, and again before
-> re-verifying.** Bundle filenames are content-hashed, so they rotate on every
-> deploy. A `.map` URL recorded yesterday can 404 today while the map is still
-> fully exposed under a new name. **A 404 at the old URL is not remediation** —
-> it is a new build.
->
-> ```bash
-> # ALWAYS derive the hash live, never reuse a recorded URL
-> HASH=$(curl -s "https://$TARGET/" | grep -oE 'main\.[a-f0-9]+\.js' | head -1)
-> curl -s -o /dev/null -w '%{http_code} %{size_download} %{content_type}\n' \
->   "https://$TARGET/static/js/${HASH}.map"
-> ```
->
-> **Lesson from an authorized engagement.** A large production map was found at
-> `main.<hashA>.js.map`. On re-verification that URL returned a small HTML
-> soft-404 and the finding was nearly closed as fixed. The bundle had rotated to
-> `main.<hashB>.js` — and the map was still published at `main.<hashB>.js.map`,
-> same size. Nothing had been remediated.
->
-> Tell the client this explicitly in the report: **redeploying does not fix source
-> map exposure.** Only `GENERATE_SOURCEMAP=false` (or stripping `.map` at deploy)
-> plus a CDN purge closes it. A team that redeploys and re-checks the old link
-> will wrongly declare victory.
->
-> Same rule applies to any content-hashed artifact: chunk files, CSS maps,
-> `asset-manifest.json`, and staging equivalents.
+See `references/react-api-extraction.md` for the full React SPA source-map API extraction pipeline.
 
 ```bash
 # Step 1: Get asset manifest to find all JS bundle paths
-curl -s "https://$TARGET/asset-manifest.json" | python3 -m json.tool 2>/dev/null
-curl -s "https://$TARGET/static/js/main.*.js" 2>/dev/null | head -3
+curl --max-time 30 --connect-timeout 10 -s "https://$TARGET/asset-manifest.json" | python3 -m json.tool 2>/dev/null
+curl --max-time 30 --connect-timeout 10 -s "https://$TARGET/static/js/main.*.js" 2>/dev/null | head -3
 
 # Next.js
-BUILD_ID=$(curl -s https://$TARGET/ | grep -oP '"buildId":"\K[^"]+')
-curl -s "https://$TARGET/_next/static/$BUILD_ID/_buildManifest.js" | head -5
+BUILD_ID=$(curl --max-time 30 --connect-timeout 10 -s https://$TARGET/ | grep -Po '"buildId":"\K[^"]+')
+curl --max-time 30 --connect-timeout 10 -s "https://$TARGET/_next/static/$BUILD_ID/_buildManifest.js" | head -5
 
 # Step 2: For each JS bundle, check for source map reference at end of file
-for JS_URL in $(curl -s https://$TARGET/ | grep -oP 'src="[^"]*\.js"' | sed 's/src="//;s/"//'); do
-  LAST_LINE=$(curl -s "https://$TARGET$JS_URL" | tail -1)
+for JS_URL in $(curl --max-time 30 --connect-timeout 10 -s https://$TARGET/ | grep -Eo 'src="[^"]*\.js"' | sed 's/src="//;s/"//'); do
+  LAST_LINE=$(curl --max-time 30 --connect-timeout 10 -s "https://$TARGET$JS_URL" | tail -1)
   echo "$LAST_LINE" | grep -q "sourceMappingURL" && echo "[+] Source map: $JS_URL"
 done
 
 # Step 3: Download and reconstruct source from .map files
 JS_URL="https://$TARGET/static/js/main.abc123.js"
 MAP_URL="${JS_URL}.map"
-curl -s "$MAP_URL" | python3 -c "
+curl --max-time 30 --connect-timeout 10 -s "$MAP_URL" | python3 -c "
 import sys, json, os
 data = json.load(sys.stdin)
 sources = data.get('sources', [])
@@ -133,7 +205,7 @@ SWAGGER_PATHS=(
 )
 
 for PATH in "${SWAGGER_PATHS[@]}"; do
-  STATUS=$(curl -s -o /tmp/swagger_test -w "%{http_code}" "https://$TARGET$PATH")
+  STATUS=$(curl --max-time 30 --connect-timeout 10 -s -o /tmp/swagger_test -w "%{http_code}" "https://$TARGET$PATH")
   if [ "$STATUS" = "200" ]; then
     echo "[+] Found: https://$TARGET$PATH"
     # Extract all API paths from swagger
@@ -156,7 +228,7 @@ done
 
 ```bash
 # Check if .git directory is accessible
-curl -s "https://$TARGET/.git/HEAD" | grep -q "ref:" && echo "[+] .git exposed!"
+curl --max-time 30 --connect-timeout 10 -s "https://$TARGET/.git/HEAD" | grep -q "ref:" && echo "[+] .git exposed!"
 
 # If exposed, reconstruct repo
 # Tool: git-dumper
@@ -195,7 +267,7 @@ DEBUG_PATHS=(
 )
 
 for PATH in "${DEBUG_PATHS[@]}"; do
-  STATUS=$(curl -s -o /tmp/debug_test -w "%{http_code}" "https://$TARGET$PATH")
+  STATUS=$(curl --max-time 30 --connect-timeout 10 -s -o /tmp/debug_test -w "%{http_code}" "https://$TARGET$PATH")
   if [ "$STATUS" = "200" ]; then
     echo "[+] Found: https://$TARGET$PATH ($STATUS, $(wc -c < /tmp/debug_test) bytes)"
     head -3 /tmp/debug_test
@@ -210,7 +282,7 @@ done
 
 ```bash
 # .DS_Store files on macOS-deployed web servers reveal directory structure
-curl -s "https://$TARGET/.DS_Store" | xxd | head -10
+curl --max-time 30 --connect-timeout 10 -s "https://$TARGET/.DS_Store" | xxd | head -10
 
 # Parse .DS_Store to extract filenames
 pip3 install ds_store
@@ -230,26 +302,121 @@ python3 ds_store_exp.py "https://$TARGET/"
 
 ## Phase 7 — webpack Chunk Analysis
 
+**⚠ BusyBox/Alpine**: Skip `grep -Eo` below — use Python3 `re` instead (see Pitfalls section).
+
 ```bash
 # Download and analyze webpack chunks for hardcoded values
 # Find chunk files
-curl -s https://$TARGET/ | grep -oP '"[^"]*\.chunk\.js"' | tr -d '"' | while read chunk; do
+curl --max-time 30 --connect-timeout 10 -s https://$TARGET/ | grep -Eo '"[^"]*\.chunk\.js"' | tr -d '"' | while read chunk; do
   echo "Analyzing: $chunk"
-  curl -s "https://$TARGET$chunk" | \
+  curl --max-time 30 --connect-timeout 10 -s "https://$TARGET$chunk" | \
     grep -oE '"(api_key|apiKey|secret|password|token|key)"\s*:\s*"[^"]+"' | head -5
 done
 
 # Also grep for internal hostnames
-curl -s "https://$TARGET/static/js/main.*.js" | \
+curl --max-time 30 --connect-timeout 10 -s "https://$TARGET/static/js/main.*.js" | \
   grep -oE '"(https?://[^"]*internal[^"]*|http://[^"]*localhost[^"]*)"' | sort -u
 
 # Check for Base64-encoded secrets
-curl -s "https://$TARGET/static/js/main.*.js" | \
-  grep -oP '"[A-Za-z0-9+/]{30,}={0,2}"' | while read b64; do
+curl --max-time 30 --connect-timeout 10 -s "https://$TARGET/static/js/main.*.js" | \
+  grep -Eo '"[A-Za-z0-9+/]{30,}={0,2}"' | while read b64; do
   DECODED=$(echo "$b64" | tr -d '"' | base64 -d 2>/dev/null)
   echo "$DECODED" | grep -iE "key|secret|password|token" && echo "  B64: $b64"
 done
 ```
+
+---
+
+## Phase 8 — Raw JS Bundle Fallback (When Source Maps Fail)
+
+When source map URLs return HTML (faux maps) or 404, **do not abandon analysis** — download raw JS bundles and grep them directly. Slower than source map reconstruction, but can still reveal internal API URLs, hardcoded credentials, and platform internals.
+
+### 8.1 Download All JS Bundles
+
+```bash
+curl --max-time 30 --connect-timeout 10 -sk "https://$TARGET/" -o /tmp/homepage.html
+
+# Extract ALL JS URLs (both absolute and relative)
+python3 -c "
+import sys, re
+html = open('/tmp/homepage.html').read()
+seen = set()
+for m in re.finditer(r'src=\"([^\"]+\.js[^\"]*)\"', html):
+    j = m.group(1)
+    if j not in seen: seen.add(j); print(j)
+for m in re.finditer(r'\"([^\"]+\.js[^\"]*)\"', html):
+    j = m.group(1)
+    if j not in seen and '.js' in j and 'node_module' not in j:
+        seen.add(j); print(j)
+" | while read js_url; do
+  full=$(echo "$js_url" | grep -q "^http" && echo "$js_url" || echo "https://$TARGET$js_url")
+  curl --max-time 30 --connect-timeout 10 -sk "$full" -o "/tmp/js_$(basename $js_url | cut -d? -f1)" 2>/dev/null
+  sleep 1
+done
+```
+
+### 8.2 Grep for Secrets and Internal Endpoints
+
+```bash
+python3 - <<'PY'
+import os, re
+
+for name in os.listdir('/tmp'):
+    if not name.startswith('js_'):
+        continue
+    data = open(os.path.join('/tmp', name)).read()
+
+    # Firebase API keys
+    for m in re.findall(r'AIza[0-9A-Za-z_-]{35}', data):
+        print(f'[{name}] FIREBASE_KEY: {m}')
+
+    # AWS access keys
+    for m in re.findall(r'AKIA[0-9A-Z]{16}', data):
+        print(f'[{name}] AWS_KEY: {m}')
+
+    # Stripe keys
+    for m in re.findall(r's[kr]_(live|test)_[A-Za-z0-9]+', data):
+        print(f'[{name}] STRIPE_KEY: {m}')
+
+    # Internal URLs with custom ports — HIGH VALUE
+    for m in re.findall(r"https?://[^\"'\\)\s,;:]+:\d{3,5}[^\"'\\)\s,;]*", data):
+        print(f'[{name}] INTERNAL_URL: {m}')
+
+    # Non-public env var references
+    for m in re.findall(r'process\.env\.(?!NEXT_PUBLIC_)([A-Z_]+)', data):
+        print(f'[{name}] ENV_REF: process.env.{m}')
+PY
+```
+
+### 8.3 Framework-Specific Checks
+
+**Angular** (real-world: [STAGING_ENV] from this session):
+- Look for `environment` or `environments` variables
+- Grep for `.com:PORT` patterns — reveals internal API gateways
+- Check `manifest.json` for all JS bundle paths
+
+**React/Next.js:**
+- Search for `__NEXT_DATA__` in HTML (embedded state/props)
+- Check `_next/static/chunks/pages/` for page-level JS
+
+**Vue.js:**
+- Search for `__NUXT__` state in HTML
+- Check `/js/app.*.js` for bundled API calls
+
+### 8.4 Real-World Example
+
+From this session's MedxGo recon on [STAGING_ENV] — source maps returned HTML (faux maps), so raw JS was analyzed:
+```bash
+# 3.8MB Angular main.js — one grep line found the jackpot:
+python3 - <<'PY'
+import re
+data = open('/tmp/js_main.js').read()
+for m in re.findall(r"https?://[^\"'\\)\s,;:]+:\d+", data):
+    print(m)
+PY
+# → https://mean.[STAGING_ENV]:446
+```
+This was an undocumented internal MEAN stack API server. One grep line discovered a whole new attack surface.
 
 ---
 
@@ -299,3 +466,29 @@ trufflehog filesystem /tmp/repo/
 - Source map with secrets: High
 - Swagger with internal routes: Medium-High
 - robots.txt only: Informational
+
+## Verification
+
+- A leak finding requires sensitive content (`DB_`, `APP_KEY`, `_SECRET`, API keys, source frames), not an accessible path or HTTP 200.
+- Catch-all rejection: a bare HTML homepage must not pass the content filter.
+
+  ```bash
+  printf '<!doctype html><title>home</title>' > /tmp/sl_catchall.html
+  grep -qiE 'DB_|APP_|_KEY|_SECRET|DB_PASSWORD' /tmp/sl_catchall.html \
+    && echo "FAIL: catch-all flagged as leak" || echo "PASS: catch-all rejected"
+  ```
+
+- The path, status, byte count, and matching content excerpt are recorded beneath `${OUTPUT_DIR:-./output}`.
+
+---
+
+## Related Skills
+
+- hunt-wordpress — wp-config.php, debug.log, wp-content/uploads exposure
+- hunt-firebase — Firebase API key discovery in JS bundles
+- hunt-supabase — Supabase URL/key discovery in JS and .env
+- hunt-frameworks — Laravel .env, storage/logs/laravel.log, APP_KEY exposure
+- hunt-nextjs — _next/static, buildId, source map analysis
+- security-arsenal — regex patterns for API keys, JWT, cloud credentials
+- offensive-osint — GitHub dorking, exposed repos, Shodan/Censys
+- cors-chain-automation — CORS testing on exposed API endpoints from source maps

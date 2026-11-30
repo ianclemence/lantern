@@ -701,13 +701,15 @@ an index, so a large skill body has no context cost until it is loaded through
   its evidence into Lantern findings.
 - `offensive-testing` contains Lantern's own methodology and seven-question
   gate.
-- **Ported offensive-security library:** 85 playbooks (`hunt-*`,
+- **Ported offensive-security library:** 100 playbooks (`hunt-*`,
   `bb-methodology`, `bug-bounty`, `security-arsenal`, `web2-recon`,
   `offensive-osint`, `triage-validation`, `evidence-hygiene`,
   `report-writing`, `m365-entra-attack`, `okta-attack`,
   `vmware-vcenter-attack`, `enterprise-vpn-attack`, `apk-redteam-pipeline`,
-  `ios-redteam-pipeline`, `cloud-iam-deep`, `supply-chain-attack-recon`, and
-  others), plus their reference files and 16 command playbooks.
+  `ios-redteam-pipeline`, `cloud-iam-deep`, `supply-chain-attack-recon`,
+  `recon-playbook`, `cross-attack-chains`, `source-leak-hunt`,
+  `hunt-firebase`, `hunt-supabase`, `hunt-wordpress`, `hunt-mcp-security`,
+  and others), plus their reference files and 16 command playbooks.
 - `socratic-tutor` provides operator training with a skill map, spaced review,
   and a final assessment.
 

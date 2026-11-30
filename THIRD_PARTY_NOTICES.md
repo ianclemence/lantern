@@ -103,8 +103,8 @@ The following content is ported from **Claude-BugHunter** by **Sachin Sharma**
 (https://github.com/elementalsouls/Claude-BugHunter), licensed under
 **Creative Commons Attribution 4.0 International (CC BY 4.0)**.
 
-Ported material: the 85 `skills/` playbooks and their companion reference
-files/scripts, the 16 `commands/` playbooks, the disclosed-report index
+Ported material: the original 85 `skills/` playbooks and their companion
+reference files/scripts, the 16 `commands/` playbooks, the disclosed-report index
 (`cbh/data/skill_index.json`), and the evaluation fixtures
 (`eval/challenges.json`, `eval/fp_cases.json`). The content is embedded under
 `crates/lantern-skills/assets/ported/`.
@@ -124,3 +124,41 @@ Upstream notice: https://github.com/elementalsouls/Claude-BugHunter/blob/main/NO
 Attribution requires appropriate credit, a link to the license, and an
 indication of whether changes were made. It may be provided in any reasonable
 manner, but it must not suggest that the licensor endorses Lantern or its use.
+
+## recon-skills playbooks (ported)
+
+Additional playbooks are ported from **recon-skills** by **Hiago Felipe**
+(https://github.com/uphiago/recon-skills), licensed under the **MIT License**.
+Ported material: 15 selected `SKILL.md` files and their companion reference
+files/scripts, plus fuller versions of 13 playbooks that Lantern already
+carried. The content is embedded under
+`crates/lantern-skills/assets/ported/skills/`.
+
+Changes made for Lantern: engagement-specific target names and data were
+removed; descriptions were shortened; a `Lantern Tool Mapping` and
+authorization note was added; paths were adapted to
+`${OUTPUT_DIR:-./output}`; and every playbook remains subject to Lantern's
+scope and offensive-testing gates. Some upstream material overlaps with
+Claude-BugHunter (CC BY 4.0), attributed above.
+
+### MIT License: recon-skills
+
+Copyright (c) 2025 Hiago Felipe
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
