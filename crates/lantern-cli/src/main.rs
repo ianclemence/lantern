@@ -48,7 +48,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Check the device, storage budget, and integrations
+    /// Check the host, storage budget, and integrations
     Doctor,
     /// Install and configure host tools
     Setup,
@@ -519,7 +519,7 @@ async fn main() {
 }
 
 const HELP: &str = concat!(
-    "Lantern: security assessment agent for Linux\n\n",
+    "Lantern: an evidence-first security assessment agent for your terminal\n\n",
     "Usage: lantern [command] [args]\n",
     "       lantern \"assess example.com\"   # prompt-first, target inferred\n\n",
     "Assess\n",
@@ -547,7 +547,7 @@ const HELP: &str = concat!(
     "\nConfigure\n",
     "  setup       Install and configure host tools\n",
     "  model       View or switch models and set reasoning effort\n",
-    "  doctor      Check the device, budget, and integrations\n",
+    "  doctor      Check the host, budget, and integrations\n",
     "\nObserve\n",
     "  status      Readiness, budget, and activity summary\n",
     "  verify      Verify that the binary matches its signed release\n",

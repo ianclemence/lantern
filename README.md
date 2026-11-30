@@ -146,7 +146,7 @@ prints the export line instead of modifying your shell startup files.
 
 ```sh
 lantern setup                                    # provider, model, key, and host tools
-lantern doctor                                   # device, budget, integrations, and tools
+lantern doctor                                   # host, budget, integrations, and tools
 lantern run --target T --scope S                 # full pipeline, read-only
 lantern run --target T --scope S --offensive     # active testing enabled
 lantern run --target T --scope S --dry-run       # same pipeline, no model calls
@@ -231,7 +231,7 @@ lantern-cli     CLI: setup, doctor, run, chat, sessions, reports, tools, queue, 
 lantern-agent   autonomous goal/intent engine, roles, prompts, reports
 lantern-tools   native tools, sandboxed host exec, bounded network fetches, the tool registry
 lantern-llm     chat clients (OpenAI-compatible, Anthropic), embeddings, context window
-lantern-core    config, device profiling, graph/evidence storage, budget, scope, retention
+lantern-core    config, host profiling, graph/evidence storage, budget, scope, retention
 ```
 
 The pipeline uses deterministic steps wherever possible. Findings are
@@ -578,10 +578,10 @@ defaults**.
 | `LANTERN_REPORTS_DIR` | `./reports` in a checkout, else `~/lantern-reports` | published report folder |
 | `LANTERN_DATA_CAP_MB` / `LANTERN_LOG_CAP_MB` | `1280` / `200` | maximum size of the data root and log directory |
 | `LANTERN_DISK_FLOOR_PERCENT` | `0` | minimum free space `lantern setup` requires (`0` disables the floor) |
-| `LANTERN_CONCURRENCY` | device-derived (`3` on the reference device) | number of parallel tasks |
+| `LANTERN_CONCURRENCY` | host-derived (`3` on the reference host) | number of parallel tasks |
 | `LANTERN_TASK_TIMEOUT_SECS` | `120` | wall-clock limit per task |
 | `LANTERN_MAX_OUTPUT_BYTES` | `2097152` | captured output limit per command |
-| `LANTERN_CHILD_MEM_MB` / `LANTERN_CHILD_CPU_SECS` | device-derived (`512`) / `60` | resource limits for child processes |
+| `LANTERN_CHILD_MEM_MB` / `LANTERN_CHILD_CPU_SECS` | host-derived (`512`) / `60` | resource limits for child processes |
 | `LANTERN_PATH` | `/usr/local/bin:/usr/bin:/bin` plus tool directories | restricted `PATH` for child processes |
 | `LANTERN_ALLOWLIST` | `nmap,sqlmap,nikto,hydra,tcpdump,nuclei,msfconsole,john,bwrap,testssl.sh,gobuster,amass,GetUserSPNs.py,GetNPUsers.py,crackmapexec,bloodhound-python,kube-hunter` | host binaries that Lantern may execute |
 | `LANTERN_TOOLS_DIR` | `~/.local/share/lantern-tools` | where `setup` provisions tools |
