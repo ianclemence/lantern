@@ -14,6 +14,11 @@ use tokio::net::TcpStream;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
+/// Every TCP port is a valid target. The scan is bounded by the worker pool,
+/// per-connection timeout, and the operator's explicit range - not by an
+/// arbitrary subset of the address space.
+pub const MAX_PORTS: usize = 65_535;
+
 /// Well-known ports scanned when the caller does not specify a set.
 pub const DEFAULT_PORTS: &[u16] = &[
     21, 22, 23, 25, 53, 80, 81, 88, 110, 111, 135, 139, 143, 389, 443, 445, 465, 587, 631, 873,
@@ -191,7 +196,7 @@ impl Tool for PortScan {
             "type": "object",
             "properties": {
                 "host": {"type": "string", "description": "IP or hostname, must be in scope"},
-                "ports": {"type": "string", "description": "e.g. \"1-1024,3306,8080-8090\", or \"top\""},
+                "ports": {"type": "string", "description": "e.g. \"1-65535\", \"1-1024,3306,8080-8090\", or \"top\""},
                 "timeout_ms": {"type": "integer", "description": "per-connection timeout, default 400"},
                 "concurrency": {"type": "integer", "description": "default 128, max 512"}
             },
@@ -205,10 +210,15 @@ impl Tool for PortScan {
         ctx: &'a ToolCtx,
     ) -> crate::exec::BoxFutureTool<'a, anyhow::Result<ToolOutput>> {
         Box::pin(async move {
-            let host = super::str_field(&input, "host")?;
+            // Older prompts sometimes use `target` or `domain`; accept the
+            // same address under any of the three names.
+            let host = super::opt_str_field(&input, "host")
+                .or_else(|| super::opt_str_field(&input, "target"))
+                .or_else(|| super::opt_str_field(&input, "domain"))
+                .ok_or_else(|| anyhow::anyhow!("missing required field `host`"))?;
             ctx.check_scope(&host)?;
 
-            let ports = parse_ports(super::opt_str_field(&input, "ports").as_deref(), 2_000)?;
+            let ports = parse_ports(super::opt_str_field(&input, "ports").as_deref(), MAX_PORTS)?;
             let timeout_ms = super::opt_u64(&input, "timeout_ms", 400).clamp(50, 5_000);
             let concurrency = super::opt_u64(&input, "concurrency", 128).clamp(1, 512) as usize;
 
@@ -316,6 +326,11 @@ mod tests {
         assert!(parse_ports(Some("900-100"), 2_000).is_err());
         assert!(parse_ports(Some("abc"), 2_000).is_err());
         assert!(parse_ports(Some("1-3000"), 2_000).is_err(), "over limit");
+        assert_eq!(
+            parse_ports(Some("1-65535"), MAX_PORTS).unwrap().len(),
+            65_535,
+            "the full TCP range is allowed"
+        );
     }
 
     #[test]

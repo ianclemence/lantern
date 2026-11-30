@@ -58,6 +58,18 @@ A partial name plus an argument is normalized to the selected command:
 Covered by `the_palette_completes_then_the_next_enter_sends` and
 `clicking_a_palette_row_completes_it_without_running_it`.
 
+## Composer
+
+The prompt box is multi-line and responsive:
+
+- Wrapped text and explicit newlines expand the box one row per visual line.
+- The box grows to **eight visual lines**, then scrolls internally so the
+  transcript keeps the screen.
+- Enter sends. Shift+Enter or Ctrl+J inserts a newline.
+- A pasted multi-line prompt keeps its line breaks; tabs become four spaces
+  and other control characters are dropped.
+- On short terminals the box stays at three rows.
+
 ## Slash commands
 
 | Command | Arguments | Action |

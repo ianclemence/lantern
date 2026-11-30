@@ -523,8 +523,13 @@ happens:
   tool, and token counts, elapsed time, and a moving progress indicator.
 
 The sidebar repeats this information under `RUNNING` and `ACTIVITY`, which is
-useful when the transcript is scrolled back. `/auto on` and `/auto off` switch
-the chat session between the autonomous engine and the fixed pipeline. Reports are written separately to
+useful when the transcript is scrolled back. The composer grows with the
+prompt: wrapped lines and explicit newlines expand it up to eight visual lines,
+then it scrolls internally. Enter sends, Shift+Enter or Ctrl+J inserts a
+newline, and a pasted multi-line prompt keeps its line structure.
+
+`/auto on` and `/auto off` switch the chat session between the autonomous
+engine and the fixed pipeline. Reports are written separately to
 `reports/<target>/<timestamp>_<flow>.md` in a source checkout (gitignored),
 or `~/lantern-reports/...` for an installed build. `lantern reports` lists
 them, and `lantern reports --open` opens the folder.
