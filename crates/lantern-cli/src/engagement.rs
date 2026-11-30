@@ -914,7 +914,7 @@ pub fn intel_duplicates(query: &str) -> Result<()> {
         bail!("give a query, e.g. `lantern intel duplicates \"graphql introspection\"`");
     }
     let mut hits = 0usize;
-    for skill in lantern_skills::ported() {
+    for skill in lantern_skills::library() {
         let hay = format!("{} {}", skill.name, skill.description).to_ascii_lowercase();
         if hay.contains(&q) {
             println!("{:<28} {}", skill.name, clip(skill.description, 100));

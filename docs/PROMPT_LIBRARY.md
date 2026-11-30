@@ -613,7 +613,7 @@ public content>. Use the embedded <class> playbook and bind the proving
 exchange.
 ```
 
-Supported classes include `sqli`, `nosqli`, `xss`, `ssrf`, `ssti`, `xxe`,
+Supembedded classes include `sqli`, `nosqli`, `xss`, `ssrf`, `ssti`, `xxe`,
 `idor`, `auth-bypass`, `open-redirect`, `file-upload`, `lfi`, `csrf`,
 `cors`, `jwt-crypto`, `oauth`, `saml`, `mfa-bypass`, `session`,
 `subdomain`, `graphql`, `api-misconfig`, `business-logic`, `race-condition`,

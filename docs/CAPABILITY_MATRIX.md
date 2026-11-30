@@ -50,7 +50,7 @@ authorization decision.
   analyzers against local HTTP servers, including custom methods, headers,
   cookies, redirect policy, scope rejection, cross-scope `Host` rejection,
   crawl extraction, source-map fetching, and masked secrets.
-- `scripts/validate_ported_skills.py` checks the embedded playbooks for
+- `scripts/validate_skills.py` checks the embedded playbooks for
   structure, leaked engagement data, port ranges, related-skill references,
   and shell syntax.
 - `cargo test --workspace` covers the registry, role focus, skill index, and

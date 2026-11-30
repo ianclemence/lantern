@@ -57,7 +57,11 @@ and can be run individually.
 | Markdown safety (`0.6.0`) | Arbitrary text renders without panic and no rendered line exceeds the requested column; fences never leak as source markers. | `rendering_is_total_and_width_bounded`, `fenced_code_never_leaks_a_marker` |
 | Report location (`0.6.0`) | A source checkout publishes into its gitignored `reports/` directory; an explicit `LANTERN_REPORTS_DIR` always wins; the path resolver never changes the file name. | `published_reports_are_visible_and_named_for_the_target` |
 | Structured autonomous rows | Model-step counters never enter the transcript; a tool call is one row from start to finish; a worker finish merges with its start; repeated findings keep the first title. | `autonomous_events_render_as_typed_rows`, `repeated_findings_keep_their_title` |
-| Palette dispatch | Enter runs the highlighted command; Tab completes it; a command that needs an argument completes with a trailing space; a partial name with arguments is normalized to the selected command. | `enter_runs_the_highlighted_command_and_tab_completes_it` |
+| Incremental transcript cache | An incremental cache update produces exactly the same total as a from-scratch rebuild after streaming, tool, finding, system, and ring-drop operations. | `incremental_cache_matches_a_full_rebuild` |
+| Session list format | A full 46-character session id survives the list format; the title is clipped to 40 characters and the row stays single-line. | `session_rows_keep_the_full_id_and_clip_the_title` |
+| Tool gate label | The `[requires --offensive]` badge is printed at most once, even when the description already names the flag. | `the_offensive_badge_is_never_printed_twice` |
+| Skill library | The complete built-in skill set contains no duplicate name; the command playbook set contains no duplicate name. A command playbook may intentionally alias a skill name. | `skill_names_are_unique_except_command_aliases` |
+| Palette completion | Enter, Tab, or a click completes the highlighted command and closes the popup; the next Enter dispatches. A command that needs an argument completes with a trailing space; a partial name with arguments is normalized. | `the_palette_completes_then_the_next_enter_sends`, `clicking_a_palette_row_completes_it_without_running_it` |
 | Session deletion | Deleting the current session switches to the newest survivor; only an empty database creates a new row, named `New session`; no `Untitled` replacement is manufactured. | `deleting_the_current_session_switches_to_the_newest_remaining`, `deleting_the_only_session_creates_a_clearly_new_row` |
 | Placeholder sessions | A welcome-only default session is reused and pruned; a session with a user turn, target, scope, or custom title is never treated as a placeholder. | `pristine_is_only_a_welcome_only_default_session`, `pristine_placeholders_are_pruned_but_real_sessions_survive`, `new_session_reuses_a_pristine_current_session` |
 | Finding relevance | A finding can prove a goal only when it has bound live traffic *and* its title speaks to the goal's property; an unrelated missing-header finding never proves a subdomain, takeover, redirect, or authorization goal. | `an_unrelated_finding_does_not_prove_a_goal`, `a_finding_with_live_traffic_proves_a_goal` |
@@ -93,6 +97,11 @@ generator can find a case nobody wrote down.
    shrink a window that actually crossed `summarize_at`; below that threshold
    adding a summary can add tokens. The property now states that precondition
    instead of asserting a false rule.
+
+6. **Skill uniqueness is per set.** A command playbook may intentionally share
+   a name with a skill (`web3-audit` is both a skill and a command). The
+   invariant is no duplicate in the built-in skill set and no duplicate in the
+   command set; it still catches the original near-duplicate playbook.
 
 ## How to run
 

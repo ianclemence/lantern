@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{
     self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyModifiers,
-    MouseEventKind,
+    MouseButton, MouseEventKind,
 };
 use crossterm::execute;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
@@ -417,19 +417,18 @@ fn palette_matches(query: &str) -> Vec<usize> {
     out
 }
 
-/// What Enter on the palette should do, following Codex's rule: Enter runs
-/// the highlighted command, Tab completes it. A command that needs an argument
-/// is the one exception - it is completed with a trailing space so the
-/// operator can type the argument, because running it with no argument can
-/// only produce a usage notice. The returned line is normalised to the
-/// selected command name, so `/tar example.com` executes `/target example.com`
-/// rather than dispatching an unknown `tar` command.
-fn palette_enter(text: &str, sel: usize) -> (String, bool) {
+/// The palette is an autocomplete, not a dispatcher. Enter or a click
+/// completes the highlighted command into the composer and closes the popup;
+/// the next Enter sends the completed line. A command that needs an argument
+/// gets a trailing space so the operator can type it. The completed line is
+/// normalised to the selected command name, so `/tar example.com` becomes
+/// `/target example.com` rather than an unknown `tar`.
+fn palette_complete(text: &str, sel: usize) -> String {
     let query = text.trim_start_matches('/');
     let q = first_word(query).to_ascii_lowercase();
     let items = palette_matches(&q);
     if items.is_empty() {
-        return (text.to_string(), false);
+        return text.to_string();
     }
     let picked = palette_pick(&items, text, sel);
     let cmd = &COMMANDS[picked];
@@ -438,16 +437,23 @@ fn palette_enter(text: &str, sel: usize) -> (String, bool) {
         .skip(1)
         .collect::<Vec<_>>()
         .join(" ");
-    let has_args = !rest.is_empty();
-    if cmd.needs_args && !has_args {
-        return (format!("/{} ", cmd.name), false);
-    }
-    let line = if rest.is_empty() {
-        format!("/{}", cmd.name)
+    if rest.is_empty() {
+        if cmd.needs_args {
+            format!("/{} ", cmd.name)
+        } else {
+            format!("/{}", cmd.name)
+        }
     } else {
         format!("/{} {rest}", cmd.name)
-    };
-    (line, true)
+    }
+}
+
+/// True when the first word is a complete command name. The popup closes at
+/// that point so the next Enter can send the line; a partial name keeps it
+/// open for selection.
+fn is_complete_command(line: &str) -> bool {
+    let name = first_word(line.trim_start_matches('/')).to_ascii_lowercase();
+    COMMANDS.iter().any(|cmd| cmd.name == name)
 }
 
 fn palette_pick(items: &[usize], typed: &str, sel: usize) -> usize {
@@ -754,6 +760,10 @@ struct Ui {
     /// Finding id -> title, so a later "already recorded" event can still
     /// name the issue instead of only printing a row id.
     finding_titles: Vec<(i64, String)>,
+    /// Last drawn surface and composer rectangles, used to map a mouse click
+    /// to the palette row that was actually on screen.
+    last_area: Rect,
+    last_composer: Rect,
 }
 
 impl Ui {
@@ -796,11 +806,16 @@ impl Ui {
             startup,
             wrap_cache: None,
             finding_titles: Vec::new(),
+            last_area: Rect::new(0, 0, 0, 0),
+            last_composer: Rect::new(0, 0, 0, 0),
         }
     }
 
     fn palette_open(&self) -> bool {
-        self.approval.is_none() && self.run.is_none() && self.composer.text.starts_with('/')
+        self.approval.is_none()
+            && self.run.is_none()
+            && self.composer.text.starts_with('/')
+            && !is_complete_command(&self.composer.text)
     }
 
     fn push(&mut self, kind: Kind, text: impl Into<String>) {
@@ -1510,7 +1525,7 @@ fn delete_session(ui: &mut Ui, id: &str) -> anyhow::Result<()> {
         return Ok(());
     }
     if id == ui.session_row.id {
-        // Codex returns to the thread list after deleting the current thread.
+        // Deleting the current session returns to the newest surviving session.
         // Lantern's equivalent is the newest surviving session; only an empty
         // database needs a fresh row, and that row is named "New session" so
         // it cannot be mistaken for the one just deleted.
@@ -1677,6 +1692,7 @@ fn clip(text: &str, max: usize) -> String {
 
 fn draw(ui: &mut Ui, frame: &mut Frame) {
     let area = frame.area();
+    ui.last_area = area;
     // Ratatui only writes the cells a widget covers. Without an explicit
     // clear, a shorter redraw (a new session, a scroll, a finished flow)
     // leaves fragments of the previous frame behind - the "waiting fo an
@@ -1727,6 +1743,7 @@ fn draw(ui: &mut Ui, frame: &mut Frame) {
     }
 
     draw_activity(ui, frame, rows[2], compact);
+    ui.last_composer = rows[3];
     let cursor = draw_composer(ui, frame, rows[3], compact);
 
     if ui.show_help {
@@ -1993,8 +2010,11 @@ fn draw_header(ui: &Ui, frame: &mut Frame, area: Rect, compact: bool) {
 struct WrapCache {
     width: usize,
     compact: bool,
-    fingerprint: u64,
     body_w: usize,
+    /// Per-entry content fingerprint. Only entries whose fingerprint changed
+    /// are re-rendered; streaming therefore updates one entry, not the whole
+    /// 400-entry ring, on every token.
+    hashes: Vec<u64>,
     pieces: Vec<Vec<StyledLine>>,
     blank_after: Vec<bool>,
     total: usize,
@@ -2036,22 +2056,176 @@ fn fnv1a(hash: &mut u64, bytes: &[u8]) {
     }
 }
 
-fn transcript_fingerprint(ui: &Ui, width: usize, compact: bool) -> u64 {
-    let mut h = 0xcbf2_9ce4_8422_2325u64;
-    fnv1a(&mut h, &(width as u64).to_le_bytes());
-    fnv1a(&mut h, &[compact as u8]);
-    fnv1a(&mut h, &(ui.entries.len() as u64).to_le_bytes());
-    for entry in &ui.entries {
-        fnv1a(&mut h, &[kind_code(entry.kind), status_code(entry.status)]);
-        if let Some(tag) = &entry.tag {
-            fnv1a(&mut h, tag.as_bytes());
+fn hash_str(hash: &mut u64, value: &str) {
+    fnv1a(hash, value.as_bytes());
+    // Separator so "ab"+"c" and "a"+"bc" do not collide.
+    fnv1a(hash, &[0xff]);
+}
+
+fn hash_opt_str(hash: &mut u64, value: Option<&str>) {
+    match value {
+        Some(value) => {
+            fnv1a(hash, &[1]);
+            hash_str(hash, value);
         }
-        // Text only grows (streaming) or is replaced together with a status
-        // change (tool finish), so the length is the content signal. Hashing
-        // the body on every tick cost more than the wrapping it protected.
-        fnv1a(&mut h, &(entry.text.len() as u64).to_le_bytes());
+        None => fnv1a(hash, &[0]),
     }
+}
+
+fn entry_fingerprint(entry: &Entry) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    fnv1a(&mut h, &[kind_code(entry.kind), status_code(entry.status)]);
+    hash_opt_str(&mut h, entry.tag.as_deref());
+    // Text only grows (streaming) or is replaced together with a status/metadata
+    // change (tool finish), so the length is the content signal. Hashing the
+    // body on every tick cost more than the wrapping it protected.
+    fnv1a(&mut h, &(entry.text.len() as u64).to_le_bytes());
+    hash_opt_str(&mut h, entry.meta.worker.as_deref());
+    hash_opt_str(&mut h, entry.meta.tool.as_deref());
+    hash_opt_str(&mut h, entry.meta.target.as_deref());
+    fnv1a(
+        &mut h,
+        &entry.meta.duration_ms.unwrap_or(u64::MAX).to_le_bytes(),
+    );
+    fnv1a(&mut h, &entry.meta.id.unwrap_or(i64::MIN).to_le_bytes());
+    hash_opt_str(&mut h, entry.meta.severity.as_deref());
+    hash_opt_str(&mut h, entry.meta.detail.as_deref());
     h
+}
+
+fn cache_total(cache: &WrapCache) -> usize {
+    cache
+        .pieces
+        .iter()
+        .enumerate()
+        .map(|(i, pieces)| pieces.len() + usize::from(cache.blank_after[i]))
+        .sum()
+}
+
+fn wrap_entries(ui: &Ui, width: usize, compact: bool, hashes: Vec<u64>) -> WrapCache {
+    let width = width.max(12);
+    // The role column gives every line a stable left edge, the thing that
+    // makes a long stream of tool calls scannable. Continuation lines keep
+    // the same gutter instead of starting at column zero.
+    let gutter = if compact { 3 } else { 14 };
+    let body_w = width.saturating_sub(gutter + 1).max(8);
+    let mut pieces = Vec::with_capacity(ui.entries.len());
+    let mut blank_after = Vec::with_capacity(ui.entries.len());
+    for entry in &ui.entries {
+        let entry_pieces = wrap_entry_text(entry, body_w, compact);
+        let blank = !matches!(entry.kind, Kind::Tool);
+        pieces.push(entry_pieces);
+        blank_after.push(blank);
+    }
+    let mut cache = WrapCache {
+        width,
+        compact,
+        body_w,
+        hashes,
+        pieces,
+        blank_after,
+        total: 0,
+    };
+    cache.total = cache_total(&cache);
+    cache
+}
+
+/// Update an existing wrap cache in place when only a suffix changed, a new
+/// entry arrived, the ring dropped its oldest entry, or a small number of rows
+/// changed. Returns `None` when the change is too broad for an incremental
+/// update, in which case the caller rebuilds.
+fn refresh_cache(
+    cache: &mut WrapCache,
+    entries: &[Entry],
+    body_w: usize,
+    compact: bool,
+    hashes: &[u64],
+) -> Option<usize> {
+    if cache.body_w != body_w || cache.compact != compact {
+        return None;
+    }
+    if cache.hashes == hashes {
+        return Some(cache.total);
+    }
+    let old_len = cache.hashes.len();
+    // Append-only: the common streaming case.
+    if hashes.len() >= old_len && hashes[..old_len] == cache.hashes[..] {
+        for entry in entries.iter().skip(old_len) {
+            let pieces = wrap_entry_text(entry, body_w, compact);
+            let blank = !matches!(entry.kind, Kind::Tool);
+            cache.pieces.push(pieces);
+            cache.blank_after.push(blank);
+        }
+        cache.hashes = hashes.to_vec();
+        cache.total = cache_total(cache);
+        return Some(cache.total);
+    }
+    // The ring dropped its oldest entry and appended a new one, or only the
+    // newest entry changed while the ring shifted.
+    if old_len == hashes.len()
+        && old_len > 0
+        && hashes[..hashes.len().saturating_sub(1)] == cache.hashes[1..]
+    {
+        cache.pieces.remove(0);
+        cache.blank_after.remove(0);
+        cache.hashes.remove(0);
+        if let Some(entry) = entries.last() {
+            let pieces = wrap_entry_text(entry, body_w, compact);
+            let blank = !matches!(entry.kind, Kind::Tool);
+            cache.pieces.push(pieces);
+            cache.blank_after.push(blank);
+        }
+        cache.hashes = hashes.to_vec();
+        cache.total = cache_total(cache);
+        return Some(cache.total);
+    }
+    // A small set of existing rows changed (tool/worker finish, finding title).
+    if old_len == hashes.len() {
+        let changed: Vec<usize> = cache
+            .hashes
+            .iter()
+            .zip(hashes)
+            .enumerate()
+            .filter(|(_, (old, new))| old != new)
+            .map(|(idx, _)| idx)
+            .collect();
+        if changed.len() <= 8 {
+            for idx in changed {
+                let entry = &entries[idx];
+                cache.pieces[idx] = wrap_entry_text(entry, body_w, compact);
+                cache.blank_after[idx] = !matches!(entry.kind, Kind::Tool);
+            }
+            cache.hashes = hashes.to_vec();
+            cache.total = cache_total(cache);
+            return Some(cache.total);
+        }
+    }
+    None
+}
+
+fn transcript_total(ui: &mut Ui, width: usize, compact: bool) -> usize {
+    let width = width.max(12);
+    let gutter = if compact { 3 } else { 14 };
+    let body_w = width.saturating_sub(gutter + 1).max(8);
+    let hashes: Vec<u64> = ui.entries.iter().map(entry_fingerprint).collect();
+    if let Some(cache) = ui.wrap_cache.as_mut() {
+        if cache.width == width && cache.compact == compact {
+            if let Some(total) = refresh_cache(cache, &ui.entries, body_w, compact, &hashes) {
+                return total;
+            }
+        }
+    }
+    let cache = wrap_entries(ui, width, compact, hashes);
+    let total = cache.total;
+    ui.wrap_cache = Some(cache);
+    total
+}
+
+#[cfg(test)]
+fn full_transcript_total(ui: &Ui, width: usize, compact: bool) -> usize {
+    let width = width.max(12);
+    let hashes = ui.entries.iter().map(entry_fingerprint).collect();
+    wrap_entries(ui, width, compact, hashes).total
 }
 
 fn severity_style(level: Option<&str>) -> (Style, String) {
@@ -2222,48 +2396,6 @@ fn wrap_entry_text(entry: &Entry, body_w: usize, _compact: bool) -> Vec<StyledLi
         pieces.push(StyledLine::default());
     }
     pieces
-}
-
-fn wrap_entries(ui: &Ui, width: usize, compact: bool, fingerprint: u64) -> WrapCache {
-    let width = width.max(12);
-    // The role column gives every line a stable left edge, the thing that
-    // makes a long stream of tool calls scannable. Continuation lines keep
-    // the same gutter instead of starting at column zero.
-    let gutter = if compact { 3 } else { 14 };
-    let body_w = width.saturating_sub(gutter + 1).max(8);
-    let mut pieces = Vec::with_capacity(ui.entries.len());
-    let mut blank_after = Vec::with_capacity(ui.entries.len());
-    let mut total = 0usize;
-    for entry in &ui.entries {
-        let entry_pieces = wrap_entry_text(entry, body_w, compact);
-        let blank = !matches!(entry.kind, Kind::Tool);
-        total += entry_pieces.len() + usize::from(blank);
-        pieces.push(entry_pieces);
-        blank_after.push(blank);
-    }
-    WrapCache {
-        width,
-        compact,
-        fingerprint,
-        body_w,
-        pieces,
-        blank_after,
-        total,
-    }
-}
-
-fn transcript_total(ui: &mut Ui, width: usize, compact: bool) -> usize {
-    let fingerprint = transcript_fingerprint(ui, width, compact);
-    let valid = ui
-        .wrap_cache
-        .as_ref()
-        .map(|c| c.width == width && c.compact == compact && c.fingerprint == fingerprint)
-        .unwrap_or(false);
-    if !valid {
-        let cache = wrap_entries(ui, width, compact, fingerprint);
-        ui.wrap_cache = Some(cache);
-    }
-    ui.wrap_cache.as_ref().map(|c| c.total).unwrap_or(0)
 }
 
 fn build_entry_line(
@@ -2999,15 +3131,16 @@ fn palette_window(sel: usize, len: usize, visible: usize) -> (usize, usize) {
     (offset, (offset + visible).min(len))
 }
 
-fn draw_palette(ui: &Ui, frame: &mut Frame, area: Rect, composer: Rect) {
-    let items = palette_matches(palette_query(ui));
-    let n = items.len();
-    let sel = ui.palette_sel.min(n.saturating_sub(1));
+/// The palette's on-screen rectangle, visible row window, and inner height.
+/// Drawing and mouse hit-testing share this so a click cannot land on a row
+/// that was not drawn.
+fn palette_geometry(
+    area: Rect,
+    composer: Rect,
+    n: usize,
+    sel: usize,
+) -> (Rect, usize, usize, usize) {
     let narrow = area.width < 72;
-
-    // Use the space above the composer, not a fixed twelve rows: the palette
-    // should show as much of the list as the terminal can afford, and scroll
-    // when it cannot. On mobile-width terminals it uses the full width.
     let max_h = area
         .height
         .saturating_sub(if narrow { 5 } else { 9 })
@@ -3042,6 +3175,15 @@ fn draw_palette(ui: &Ui, frame: &mut Frame, area: Rect, composer: Rect) {
     };
     let inner_h = rect.height.saturating_sub(2) as usize;
     let (offset, end) = palette_window(sel, n, inner_h);
+    (rect, offset, end, inner_h)
+}
+
+fn draw_palette(ui: &Ui, frame: &mut Frame, area: Rect, composer: Rect) {
+    let items = palette_matches(palette_query(ui));
+    let n = items.len();
+    let sel = ui.palette_sel.min(n.saturating_sub(1));
+    let narrow = area.width < 72;
+    let (rect, offset, end, _inner_h) = palette_geometry(area, composer, n, sel);
     let title = if n == 0 {
         "commands · no matches".to_string()
     } else if narrow {
@@ -3050,9 +3192,9 @@ fn draw_palette(ui: &Ui, frame: &mut Frame, area: Rect, composer: Rect) {
         format!("commands · {}-{} of {n}", offset + 1, end)
     };
     let hint = if narrow {
-        " ↑↓ · PgUp/Dn · Enter "
+        " ↑↓ · Enter complete "
     } else {
-        " ↑↓ choose · PgUp/PgDn jump · Tab complete · Enter run "
+        " ↑↓ choose · Tab/Enter complete · Enter again run "
     };
 
     frame.render_widget(Clear, rect);
@@ -3855,10 +3997,6 @@ fn run_command(
             for s in lantern_skills::all() {
                 text.push_str(&format!("{} — {}\n", s.name, s.description));
             }
-            text.push_str(&format!(
-                "… and {} ported playbooks (lantern skills list)",
-                lantern_skills::ported().len()
-            ));
             ui.push(Kind::System, text);
         }
         "clear" => {
@@ -3944,7 +4082,7 @@ fn handle_key(
     }
 
     // Session picker owns the keyboard while it is up. Typing filters the
-    // list (OpenCode-style), so the input never feels dead; every action
+    // list, so the input never feels dead; every action
     // closes the picker first, including a refused switch/new.
     if ui.session_picker.is_some() {
         let mut action = None;
@@ -4078,25 +4216,23 @@ fn handle_key(
                     ui.notice("no matching command (try /help)");
                     return Ok(false);
                 }
-                let (next, run) = palette_enter(&ui.composer.text, ui.palette_sel);
-                if !run {
-                    ui.composer.text = next;
-                    ui.composer.cursor = ui.composer.text.len();
-                    ui.palette_sel = 0;
-                    return Ok(false);
-                }
-                let line = ui.composer.submit().unwrap_or_default();
+                let next = palette_complete(&ui.composer.text, ui.palette_sel);
+                ui.composer.text = next;
+                ui.composer.cursor = ui.composer.text.len();
                 ui.palette_sel = 0;
-                let quit = run_command(ui, config, &line, handle)?;
-                save_session(ui);
-                if quit {
-                    return Ok(true);
-                }
                 return Ok(false);
             }
             let Some(line) = ui.composer.submit() else {
                 return Ok(false);
             };
+            // A completed slash command is dispatched here, after the popup
+            // has closed. This is the second Enter in the complete-then-send
+            // flow; it also makes a manually typed full command run directly.
+            if line.starts_with('/') {
+                let quit = run_command(ui, config, &line, handle)?;
+                save_session(ui);
+                return Ok(quit);
+            }
             if let Some(running) = &ui.run {
                 if running
                     .steering
@@ -4332,7 +4468,11 @@ fn ui_loop(
         let key = match event::read()? {
             Event::Key(key) => key,
             Event::Mouse(m) => {
-                handle_mouse(&mut ui, m.kind);
+                if matches!(m.kind, MouseEventKind::Down(MouseButton::Left)) {
+                    handle_click(&mut ui, m.column, m.row);
+                } else {
+                    handle_mouse(&mut ui, m.kind);
+                }
                 continue;
             }
             Event::Paste(text) => {
@@ -4379,6 +4519,39 @@ fn handle_mouse(ui: &mut Ui, kind: MouseEventKind) {
             }
         }
         _ => {}
+    }
+}
+
+/// A left click on a palette row selects and completes that command. It never
+/// dispatches: the next Enter sends the completed line, matching the keyboard
+/// complete-then-send flow.
+fn handle_click(ui: &mut Ui, column: u16, row: u16) {
+    if !ui.palette_open() {
+        return;
+    }
+    let items = palette_matches(palette_query(ui));
+    let n = items.len();
+    if n == 0 {
+        return;
+    }
+    let sel = ui.palette_sel.min(n - 1);
+    let (rect, offset, _end, inner_h) = palette_geometry(ui.last_area, ui.last_composer, n, sel);
+    if column >= rect.x
+        && column < rect.x.saturating_add(rect.width)
+        && row > rect.y
+        && row < rect.y.saturating_add(rect.height).saturating_sub(1)
+    {
+        let clicked = (row - rect.y - 1) as usize;
+        if clicked < inner_h {
+            let idx = offset + clicked;
+            if idx < n {
+                ui.palette_sel = idx;
+                let next = palette_complete(&ui.composer.text, idx);
+                ui.composer.text = next;
+                ui.composer.cursor = ui.composer.text.len();
+                ui.palette_sel = 0;
+            }
+        }
     }
 }
 
@@ -4474,39 +4647,35 @@ mod tests {
     }
 
     #[test]
-    fn enter_runs_the_highlighted_command_and_tab_completes_it() {
-        // Codex parity: Enter dispatches the selected command immediately.
-        let (text, run) = palette_enter("/sta", 0);
-        assert_eq!(text, "/status");
-        assert!(
-            run,
-            "a selected no-argument command runs on the first Enter"
+    fn the_palette_completes_then_the_next_enter_sends() {
+        // The popup is an autocomplete: selecting a command fills it in.
+        assert_eq!(palette_complete("/sta", 0), "/status");
+        assert_eq!(palette_complete("/status", 0), "/status");
+        assert_eq!(palette_complete("/", 0), "/help");
+        assert_eq!(palette_complete("/d", 1), "/delete-session");
+
+        // Argument-taking commands complete with a trailing space.
+        assert_eq!(palette_complete("/tar", 0), "/target ");
+        // A partial name plus arguments is normalised to the selected command.
+        assert_eq!(
+            palette_complete("/tar example.com", 0),
+            "/target example.com"
         );
 
-        let (text, run) = palette_enter("/status", 0);
-        assert_eq!(text, "/status");
-        assert!(run);
+        // The popup is open while the command name is partial, and closed once
+        // it is complete, so the next Enter dispatches instead of completing
+        // again.
+        let mut ui = test_ui();
+        ui.composer.insert("/sta");
+        assert!(ui.palette_open());
+        ui.composer.text = palette_complete(&ui.composer.text, ui.palette_sel);
+        assert!(!ui.palette_open(), "completion closes the popup");
+        assert!(is_complete_command(&ui.composer.text));
 
-        // A command that needs an argument is completed so the operator can
-        // type it; running it with no argument can only print usage.
-        let (text, run) = palette_enter("/tar", 0);
-        assert_eq!(text, "/target ");
-        assert!(!run);
-
-        // A partial name plus an argument is normalised to the selected
-        // command, not dispatched as an unknown `tar` command.
-        let (text, run) = palette_enter("/tar example.com", 0);
-        assert_eq!(text, "/target example.com");
-        assert!(run, "a command with its argument runs");
-
-        let (text, run) = palette_enter("/", 0);
-        assert_eq!(text, "/help");
-        assert!(run, "the highlighted command runs even on an empty query");
-
-        // Selecting the second match explicitly runs that command.
-        let (text, run) = palette_enter("/d", 1);
-        assert_eq!(text, "/delete-session");
-        assert!(run);
+        // Exact commands typed by hand are immediately dispatchable.
+        assert!(is_complete_command("/status"));
+        assert!(is_complete_command("/target example.com"));
+        assert!(!is_complete_command("/sta"));
     }
 
     #[test]
@@ -5229,6 +5398,21 @@ mod tests {
     }
 
     #[test]
+    fn clicking_a_palette_row_completes_it_without_running_it() {
+        let mut ui = test_ui();
+        ui.entries.clear();
+        ui.composer.insert("/sta");
+        let backend = TestBackend::new(120, 40);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| draw(&mut ui, f)).unwrap();
+        let items = palette_matches(palette_query(&ui));
+        let (rect, _, _, _) = palette_geometry(ui.last_area, ui.last_composer, items.len(), 0);
+        handle_click(&mut ui, rect.x + 2, rect.y + 1);
+        assert_eq!(ui.composer.text, "/status");
+        assert!(!ui.palette_open(), "a click completes and closes the popup");
+    }
+
+    #[test]
     fn mouse_scroll_moves_the_palette_selection() {
         let mut ui = test_ui();
         ui.composer.insert("/");
@@ -5276,6 +5460,102 @@ mod tests {
             .collect();
         assert!(text.contains("active testing requested"));
         assert!(text.contains("Allow once"));
+    }
+
+    #[test]
+    #[ignore = "empirical incremental-cache probe"]
+    fn probe_incremental_vs_full_rebuild() {
+        let mut ui = test_ui();
+        ui.entries.clear();
+        for i in 0..ENTRY_CAP {
+            let text = format!(
+                "entry {i}: {}",
+                "the scanner returned a long response body with headers and detail ".repeat(24)
+            );
+            ui.push(Kind::Assistant, text);
+        }
+        // Warm the cache once.
+        let _ = transcript_total(&mut ui, 120, false);
+        let mut incremental = Vec::new();
+        for i in 0..100 {
+            if let Some(last) = ui.entries.last_mut() {
+                last.text.push_str(&format!(" token{i}"));
+            }
+            let t = std::time::Instant::now();
+            let _ = transcript_total(&mut ui, 120, false);
+            incremental.push(t.elapsed().as_secs_f64() * 1_000.0);
+        }
+        assert_eq!(
+            transcript_total(&mut ui, 120, false),
+            full_transcript_total(&ui, 120, false)
+        );
+        let mut full = Vec::new();
+        for _ in 0..20 {
+            let t = std::time::Instant::now();
+            let _ = full_transcript_total(&ui, 120, false);
+            full.push(t.elapsed().as_secs_f64() * 1_000.0);
+        }
+        incremental.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        full.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let inc = incremental[incremental.len() / 2];
+        let all = full[full.len() / 2];
+        // Component cost: hashing all entries and rendering the changed one.
+        let mut hash_samples = Vec::new();
+        for _ in 0..100 {
+            let t = std::time::Instant::now();
+            let _ = ui.entries.iter().map(entry_fingerprint).collect::<Vec<_>>();
+            hash_samples.push(t.elapsed().as_secs_f64() * 1_000.0);
+        }
+        let mut render_samples = Vec::new();
+        for _ in 0..100 {
+            let t = std::time::Instant::now();
+            let _ = wrap_entry_text(ui.entries.last().unwrap(), 105, false);
+            render_samples.push(t.elapsed().as_secs_f64() * 1_000.0);
+        }
+        hash_samples.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        render_samples.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        println!(
+            "\n== cache update probe: {} entries, one grows\nincremental {:9.3} ms  full rebuild {:9.3} ms  speedup {:6.1}x\nhash all {:9.3} ms  render last {:9.3} ms",
+            ui.entries.len(),
+            inc,
+            all,
+            all / inc.max(f64::MIN_POSITIVE),
+            hash_samples[hash_samples.len() / 2],
+            render_samples[render_samples.len() / 2]
+        );
+    }
+
+    #[test]
+    #[ignore = "empirical streaming performance probe"]
+    fn probe_streaming_cache_update() {
+        let mut ui = test_ui();
+        ui.entries.clear();
+        for i in 0..ENTRY_CAP {
+            let text = format!(
+                "entry {i}: {}",
+                "the scanner returned a long response body with headers and detail ".repeat(24)
+            );
+            ui.push(Kind::Assistant, text);
+        }
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+        terminal.draw(|f| draw(&mut ui, f)).unwrap();
+        let mut samples = Vec::new();
+        for i in 0..100 {
+            if let Some(last) = ui.entries.last_mut() {
+                last.text.push_str(&format!(" token{i}"));
+            }
+            let t = std::time::Instant::now();
+            terminal.draw(|f| draw(&mut ui, f)).unwrap();
+            samples.push(t.elapsed().as_secs_f64() * 1_000.0);
+        }
+        samples.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        println!(
+            "\n== streaming cache probe: {} entries, one grows per frame\nframe median {:9.3} ms (min {:.3}, max {:.3})",
+            ui.entries.len(),
+            samples[samples.len() / 2],
+            samples[0],
+            samples[samples.len() - 1]
+        );
     }
 
     #[test]
@@ -5362,6 +5642,53 @@ mod tests {
         }
     }
 
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(24))]
+
+        /// The incremental wrap cache must always agree with a from-scratch
+        /// rebuild, including streaming growth, tool start/finish, and the
+        /// entry ring dropping its oldest row.
+        #[test]
+        fn incremental_cache_matches_a_full_rebuild(
+            ops in prop::collection::vec(0u8..6, 0..400),
+        ) {
+            let mut ui = test_ui();
+            ui.entries.clear();
+            ui.wrap_cache = None;
+            for (i, op) in ops.into_iter().enumerate() {
+                match op {
+                    0 => ui.push(
+                        Kind::Assistant,
+                        format!("entry {i}: a response body with enough words to wrap several times"),
+                    ),
+                    1 => {
+                        if let Some(last) = ui.entries.last_mut() {
+                            if last.kind == Kind::Assistant {
+                                last.text.push_str(" streamed token");
+                            } else {
+                                ui.push(Kind::Assistant, format!("entry {i}"));
+                            }
+                        }
+                    }
+                    2 => ui.tool_started(format!("http_probe target{i}.example.com")),
+                    3 => ui.tool_finished("http_probe", "http_probe · 12ms · 200 OK", true),
+                    4 => ui.push(Kind::Finding, format!("#{i} Missing header (info)")),
+                    _ => ui.push(Kind::System, format!("notice {i}")),
+                }
+                let incremental = transcript_total(&mut ui, 80, false);
+                let full = full_transcript_total(&ui, 80, false);
+                prop_assert_eq!(
+                    incremental,
+                    full,
+                    "cache diverged after op {} (kind {:?})",
+                    i,
+                    op
+                );
+            }
+        }
+
+    }
+
     /// The palette table and the command dispatcher drifted apart in 0.1.15:
     /// session commands worked but were missing from the table. Every command
     /// that can run is listed, and an exact name either runs (no arguments
@@ -5402,13 +5729,19 @@ mod tests {
             assert!(names.contains(required), "palette is missing /{required}");
         }
         for cmd in COMMANDS {
-            let (text, run) = palette_enter(&format!("/{}", cmd.name), 0);
+            // Completion is the same regardless of argument needs: the popup
+            // fills the name in, and the next Enter dispatches it.
+            let text = palette_complete(&format!("/{}", cmd.name), 0);
             if cmd.needs_args {
-                assert!(!run, "/{} must not run without arguments", cmd.name);
                 assert_eq!(text, format!("/{} ", cmd.name));
             } else {
-                assert!(run, "/{} should run when exact", cmd.name);
+                assert_eq!(text, format!("/{}", cmd.name));
             }
+            assert!(
+                is_complete_command(&text),
+                "completed /{} must be dispatchable",
+                cmd.name
+            );
         }
     }
 

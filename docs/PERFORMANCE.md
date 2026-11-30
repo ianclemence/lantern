@@ -16,7 +16,9 @@ Reproduce with `scripts/bench.sh`.
 | `assets_for_flow(40)` (graph brief) | 5k assets | 7.77 ms | 0.06 ms | **129×** |
 | `delete_flow` cascade | 10k traffic, 2k findings, 5k assets/nodes | 2,931 ms | 169.5 ms | **17×** |
 | `report::build` | 1k findings, each with evidence and a retest | 59.27 ms | 14.12 ms | **4.2×** |
-| chat transcript frame | 400 entries × ~1.5 KB, 120×40 terminal | 14.03 ms | 0.731 ms | **19×** |
+| chat transcript frame | 400 entries × ~1.5 KB, 120×40 terminal | 14.03 ms | 0.723 ms | **19.4×** |
+| chat streaming cache update | 400 entries, one grows | 45.36 ms | 0.122 ms | **371.8×** |
+| chat live streaming frame | 400 entries, one grows | 35.86 ms | 0.857 ms | **41.8×** |
 | `memory_vector` | 10k embedded memories | 41.25 ms | 23.27 ms | **1.8×** |
 | `memory_search` (keyword + vector) | 10k embedded memories | 57.16 ms | 38.32 ms | **1.5×** |
 
@@ -25,8 +27,8 @@ cache); the 0.73 ms figure is the steady-state frame the 50 ms UI tick
 actually pays. The 0.6.0 markdown probe (400 long assistant entries, all
 rendered as markdown) measured a **0.723 ms** steady-state median and a
 **35.9 ms** worst case on the frame that builds the cache. That cost is paid
-once per content change, not per tick, and is the same order as the previous
-plain-text cache build.
+once per cache build, not per tick; 0.6.4 removes it from the streaming path
+entirely by updating only the entry that changed.
 
 ## What changed
 
@@ -69,6 +71,32 @@ content fingerprint (width, entry kind/status/tag, and text length) and builds
 styled `Line`s only for the lines inside the scroll viewport. The fingerprint
 is O(entries), not O(bytes), because transcript text only grows by streaming
 or is replaced together with a status change.
+
+### Only the changed transcript entry is re-rendered
+
+The 0.6.0 cache was rebuilt from scratch whenever any entry changed. During
+streaming that meant every token re-parsed all 400 entries: the first-frame
+probe measured a **35.9 ms** worst case and the same cost repeated per token.
+
+0.6.4 adds a per-entry fingerprint and an incremental cache. A streamed token
+re-renders only the entry that grew; a tool finish re-renders only that tool
+row; an entry-ring drop shifts the cache and renders the one new row.
+
+Measured on the reference device with the release `probe_incremental_vs_full_rebuild`
+probe (400 entries, last entry grows, 120-column cache):
+
+```text
+incremental     0.122 ms
+full rebuild   45.364 ms
+speedup        371.8x
+```
+
+The live frame probe, including the visible-window draw, measured **0.857 ms**
+median after the change versus the **35.9 ms** first-frame rebuild previously
+paid per token. The property test
+`incremental_cache_matches_a_full_rebuild` checks the incremental total against
+a from-scratch rebuild after streaming, tool, finding, system, and ring-drop
+operations.
 
 ### Markdown is parsed once per change, not once per frame
 

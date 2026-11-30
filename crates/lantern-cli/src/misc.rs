@@ -317,6 +317,16 @@ pub fn evidence(config: &Config, flow_id: &str, id: Option<i64>) -> anyhow::Resu
     Ok(())
 }
 
+/// Append the gate once. The description sometimes already names
+/// `--offensive`; printing it again was the 0.1.14 duplicate.
+fn offensive_badge(requires_offensive: bool, description: &str) -> &'static str {
+    if requires_offensive && !description.contains("--offensive") {
+        " [requires --offensive]"
+    } else {
+        ""
+    }
+}
+
 pub fn tools(config: &Config) -> anyhow::Result<()> {
     let registry = Registry::new(config)?;
     println!("native tools (in-process, no child process):");
@@ -338,11 +348,7 @@ pub fn tools(config: &Config) -> anyhow::Result<()> {
         if !t.name().starts_with("host_") {
             continue;
         }
-        let gate = if t.requires_offensive() && !t.description().contains("--offensive") {
-            " [requires --offensive]"
-        } else {
-            ""
-        };
+        let gate = offensive_badge(t.requires_offensive(), t.description());
         println!("  {:<16} {}{gate}", t.name(), clip(t.description(), 92));
     }
     println!("\nscope and --offensive are enforced centrally in the registry,");
@@ -380,6 +386,16 @@ fn clip(text: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_offensive_badge_is_never_printed_twice() {
+        assert_eq!(
+            offensive_badge(true, "run sqlmap"),
+            " [requires --offensive]"
+        );
+        assert_eq!(offensive_badge(false, "run sqlmap"), "");
+        assert_eq!(offensive_badge(true, "run sqlmap --offensive"), "");
+    }
 
     #[test]
     fn clip_is_single_line_and_bounded() {
