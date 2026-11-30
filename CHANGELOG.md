@@ -4,6 +4,45 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.6.2] - 2026-11-30
+
+### Added
+
+- **Engagement prompt library.** `docs/PROMPT_LIBRARY.md` contains copy-ready
+  prompts for external web, API, auth/session/OAuth/SAML/MFA, IDOR/BOLA, DNS
+  and subdomain takeover, TLS/network, Active Directory, cloud/SaaS, container
+  and Kubernetes, CMS/framework, JavaScript/source-map, LLM/MCP, mobile
+  backend, validation, hardening, focused class hunts, and continuous
+  regression.
+- **Chat command map.** `docs/CHAT_COMMANDS.md` documents every slash command,
+  the key-routing order, the palette contract, and the session lifecycle.
+
+### Changed
+
+- The project description is now benefit-first: **"An evidence-first security
+  assessment agent that runs in your terminal."** The README, `--help` text,
+  package metadata, and system prompts no longer claim that Lantern is limited
+  to small Linux hosts. It runs on any modern Linux host; the reference profile
+  used for published measurements is documented separately.
+- The README opens with a short "Why Lantern" summary before the safety and
+  setup detail.
+
+### Fixed
+
+- **Palette Enter runs the highlighted command.** Tab completes; Enter
+  dispatches, matching Codex. A partial name with arguments is normalized to
+  the selected command (`/tar example.com` -> `/target example.com`) instead of
+  dispatching an unknown command. Commands that require an argument still
+  complete with a trailing space.
+- **Deleting the current session no longer manufactures an `Untitled` row.**
+  Lantern switches to the newest surviving session and only creates a row when
+  the database is empty; that row is named `New session`. Deleting a
+  non-current session removes it without creating a replacement.
+- **Welcome-only sessions are reused and pruned.** A new `chat` launch reuses
+  the previous empty placeholder, `/new` reuses a pristine current session, and
+  other welcome-only placeholders are removed. Sessions with a user turn, a
+  target, a scope, or a custom title are never touched.
+
 ## [0.6.1] - 2026-11-30
 
 ### Changed

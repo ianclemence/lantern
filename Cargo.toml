@@ -11,13 +11,13 @@ members = [
 ]
 
 [workspace.package]
-version = "0.6.1"
+version = "0.6.2"
 edition = "2021"
 rust-version = "1.85"
 license = "Apache-2.0"
 authors = ["ianclemence"]
 repository = "https://github.com/ianclemence/lantern"
-description = "Security assessment agent for small Linux hosts"
+description = "Evidence-first security assessment agent for authorized testing"
 
 [workspace.dependencies]
 # internal

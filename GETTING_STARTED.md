@@ -1,8 +1,8 @@
 # Getting started
 
 This guide covers installation, configuration, the first assessment, and how
-to read the results. Example output comes from a four-core aarch64 system
-running Debian 13; values vary with the host and provider.
+to read the results. Example output comes from the reference aarch64 Debian 13
+machine; values vary with the host and provider.
 
 > Assess only systems you are authorized to test. A run is limited by
 > `--scope` before a tool runs, and `--offensive` is a second, independent
@@ -12,7 +12,7 @@ running Debian 13; values vary with the host and provider.
 
 | Requirement | Details |
 |---|---|
-| Host | Linux on aarch64 or x86_64 |
+| Host | Linux (tested on aarch64 and x86_64) |
 | Toolchain | Rust 1.85+ (`cargo`), OpenSSL headers, `git`, `gcc`/`make` |
 | Network | for the model endpoint and for provisioning during the first setup |
 | `sudo` | optional; without it, setup reports what it would install and continues |
@@ -63,7 +63,7 @@ the binary link.
 Setup then asks for the model. It fetches the endpoint's live model list,
 uses the preset shortlist as a fallback, and accepts `m` to type any model
 name. Finally, it asks for the key, reads it with terminal echo disabled, and
-makes one small completion request to verify the key before storing it:
+makes one short completion request to verify the key before storing it:
 
 ```
   testing DeepSeek / deepseek-flash

@@ -2,7 +2,7 @@
 
 This page records the hot paths that were actually measured and the change
 that moved each one. Numbers are medians from release builds on the target
-device (4-core aarch64, 8 GB RAM, warm page cache). "Before" is commit
+reference device (4-core aarch64, 8 GB RAM, warm page cache). "Before" is commit
 `29a8bdf` (v0.2.4) unless noted; "after" is the change described here.
 
 Reproduce with `scripts/bench.sh`.

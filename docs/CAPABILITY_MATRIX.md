@@ -34,8 +34,8 @@ authorization decision.
   scans, HTTP probes, and schema parsing do not change target state.
 - **External tools are optional.** `subfinder`, `dnsx`, `httpx`, `katana`,
   `ffuf`, `masscan`, `rustscan`, `interactsh-client`, `wpscan`, `gobuster`,
-  `feroxbuster`, `nikto`, `whatweb`, and `searchsploit` are not installed on
-  this device. The native tools cover the common path; the playbooks mark the
+  `feroxbuster`, `nikto`, `whatweb`, and `searchsploit` are not bundled with
+  this build. The native tools cover the common path; the playbooks mark the
   external binaries as optional.
 - **Credentials and IAM pivots are operator-supplied.** A discovered key,
   token, or test account is required before `cloud-iam-deep` can test what it
