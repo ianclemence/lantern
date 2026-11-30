@@ -4,6 +4,34 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.6.5] - 2026-12-01
+
+### Fixed
+
+- **Responsive multi-line composer.** The prompt box grows one row per wrapped
+  or explicit line, up to eight visual lines, then scrolls. Enter sends,
+  Shift+Enter or Ctrl+J inserts a newline, and a pasted prompt keeps its line
+  structure instead of being flattened.
+- **Port scans accept the full TCP range.** `port_scan` now accepts 1-65535
+  instead of refusing anything over 2,000, and accepts `target` or `domain` as
+  aliases for `host`.
+- **Status line names the real actor.** A worker tool event after a planner
+  call no longer leaves the stale `plan` label on screen; the bar shows the
+  worker and its current tool. The timer is labelled `elapsed`.
+- **Finding rows use finding IDs and one evidence count.** New findings emit
+  the report finding id, duplicate events include the title, and the exchange
+  count is printed once.
+- **Finding evidence is bounded and host-matched.** A report binds at most five
+  same-flow exchanges whose host matches the finding asset, so a finding can
+  no longer absorb unrelated captures.
+- **Turn-limit warnings are only emitted when no evidence was produced.** A
+  partial intent that recorded facts or findings is no longer reported as a
+  warning.
+- **Worker guidance for scope and transport.** Workers use in-scope hostnames
+  rather than substituting resolved IPs, skip TLS when 443 is not open, avoid
+  whois on third-party NS/MX addresses, and know the full port range is
+  available.
+
 ## [0.6.4] - 2026-11-30
 
 ### Performance

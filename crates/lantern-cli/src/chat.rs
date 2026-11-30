@@ -125,7 +125,7 @@ impl Composer {
 
     fn insert(&mut self, s: &str) {
         self.floor();
-        let clean: String = s.chars().map(|c| if c == '\n' { ' ' } else { c }).collect();
+        let clean = s.replace("\r\n", "\n").replace('\r', "\n");
         self.text.insert_str(self.cursor, &clean);
         self.cursor += clean.len();
         self.hist_pos = None;
@@ -224,40 +224,32 @@ impl Composer {
         }
         self.cursor = self.text.len();
     }
-
-    fn cursor_width(&self) -> usize {
-        let end = floor_char_boundary(&self.text, self.cursor).min(self.text.len());
-        UnicodeWidthStr::width(&self.text[..end])
-    }
 }
 
-/// Normalize pasted text for a single-line composer: CRLF/CR become spaces,
+/// Normalize pasted text for the multi-line composer: CRLF/CR become `\n`,
 /// tabs become four spaces, other control characters are dropped, and the
 /// result is truncated at a character boundary if it would exceed `max`.
+/// Newlines are preserved so a pasted prompt keeps its structure.
 fn sanitize_paste(text: &str, max: usize) -> (String, bool) {
     let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
-    let mut flat = String::new();
-    for (i, line) in normalized.split('\n').enumerate() {
-        if i > 0 {
-            flat.push(' ');
-        }
-        for c in line.chars() {
-            match c {
-                '\t' => flat.push_str("    "),
-                c if c.is_control() => {}
-                c => flat.push(c),
-            }
+    let mut clean = String::new();
+    for c in normalized.chars() {
+        match c {
+            '\n' => clean.push('\n'),
+            '\t' => clean.push_str("    "),
+            c if c.is_control() => {}
+            c => clean.push(c),
         }
     }
-    if flat.len() <= max {
-        return (flat, false);
+    if clean.len() <= max {
+        return (clean, false);
     }
-    let mut end = max.min(flat.len());
-    while end > 0 && !flat.is_char_boundary(end) {
+    let mut end = max.min(clean.len());
+    while end > 0 && !clean.is_char_boundary(end) {
         end -= 1;
     }
-    flat.truncate(end);
-    (flat, true)
+    clean.truncate(end);
+    (clean, true)
 }
 
 // --- palette -----------------------------------------------------------------
@@ -1043,12 +1035,21 @@ impl Ui {
         entry.status = if ok { Status::Done } else { Status::Failed };
         entry.meta.id = id;
         if body.contains("already recorded") {
-            if let Some(id) = id {
+            // New events carry the finding title after a separator. Older
+            // events only have the row id, so fall back to the title learned
+            // earlier in this session.
+            let (detail, inline_title) = body
+                .split_once(" · ")
+                .map(|(detail, title)| (detail, title.trim()))
+                .unwrap_or((body, ""));
+            if !inline_title.is_empty() {
+                entry.text = inline_title.to_string();
+            } else if let Some(id) = id {
                 if let Some((_, title)) = self.finding_titles.iter().find(|(fid, _)| *fid == id) {
                     entry.text = title.clone();
                 }
             }
-            entry.meta.detail = Some(body.to_string());
+            entry.meta.detail = Some(detail.to_string());
         } else {
             let (title, severity) = split_severity(body);
             entry.text = title;
@@ -1126,8 +1127,57 @@ impl Ui {
                 ProgressEvent::DelegateFinished { .. } => {
                     run.last_action = "sub-task finished".into();
                 }
-                ProgressEvent::Auto { label, text, .. } => {
-                    run.last_action = format!("{label}: {text}");
+                ProgressEvent::Auto { label, text, ok } => {
+                    // The phase badge must name the actor that is actually
+                    // running. A worker tool event after a planner call must
+                    // not leave the stale "plan" label on screen.
+                    match label.as_str() {
+                        "tool" => {
+                            if let Some((worker, tool, target)) = parse_tool_start(text) {
+                                run.role = worker;
+                                run.last_action = if target.is_empty() {
+                                    tool
+                                } else {
+                                    format!("{tool} · {target}")
+                                };
+                            } else if let Some((worker, tool, _, _)) = parse_tool_finish(text, *ok)
+                            {
+                                run.role = worker;
+                                run.last_action = if *ok {
+                                    format!("{tool} finished")
+                                } else {
+                                    format!("{tool} failed")
+                                };
+                            } else {
+                                run.last_action = format!("{label}: {text}");
+                            }
+                        }
+                        "worker" => {
+                            if let Some((worker, id, title)) = parse_worker_start(text) {
+                                run.role = worker;
+                                run.last_action = format!("#{id} {title}");
+                            } else if let Some((worker, id, status, _)) = parse_worker_finish(text)
+                            {
+                                run.role = worker;
+                                run.last_action = format!("#{id} {status}");
+                            } else {
+                                run.last_action = format!("{label}: {text}");
+                            }
+                        }
+                        "plan" => {
+                            run.role = "planner".into();
+                            run.last_action = text.clone();
+                        }
+                        "finding" | "fact" | "intent" | "goal" | "proof" | "retest" => {
+                            run.role = label.clone();
+                            run.last_action = text.clone();
+                        }
+                        "steer" => {
+                            run.role = "operator".into();
+                            run.last_action = text.clone();
+                        }
+                        _ => run.last_action = format!("{label}: {text}"),
+                    }
                 }
             }
         }
@@ -1713,7 +1763,7 @@ fn draw(ui: &mut Ui, frame: &mut Frame) {
         32
     };
     let header_h = if compact { 1 } else { 2 };
-    let composer_h = if area.height >= 17 { 4 } else { 3 };
+    let composer_h = composer_height(ui, area.width, area.height);
 
     let rows = Layout::default()
         .direction(Direction::Vertical)
@@ -2883,17 +2933,19 @@ fn draw_activity(ui: &Ui, frame: &mut Frame, area: Rect, compact: bool) {
                 Style::default().fg(MUTED),
             ));
         }
-        let right = Line::from(vec![
-            Span::styled(
-                format!("{:02}:{:02}  ", secs / 60, secs % 60),
-                Style::default().fg(AMBER).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                if compact { "Esc" } else { "Esc abort" },
-                Style::default().fg(DIM),
-            ),
-        ])
-        .alignment(Alignment::Right);
+        let mut right_spans = Vec::new();
+        if !compact {
+            right_spans.push(Span::styled("elapsed ", Style::default().fg(MUTED)));
+        }
+        right_spans.push(Span::styled(
+            format!("{:02}:{:02}  ", secs / 60, secs % 60),
+            Style::default().fg(AMBER).add_modifier(Modifier::BOLD),
+        ));
+        right_spans.push(Span::styled(
+            if compact { "Esc" } else { "Esc abort" },
+            Style::default().fg(DIM),
+        ));
+        let right = Line::from(right_spans).alignment(Alignment::Right);
         (Line::from(spans), right)
     } else {
         let left = Line::from(vec![
@@ -2942,35 +2994,60 @@ fn draw_activity(ui: &Ui, frame: &mut Frame, area: Rect, compact: bool) {
     );
 }
 
-fn draw_composer(ui: &mut Ui, frame: &mut Frame, area: Rect, compact: bool) -> Option<(u16, u16)> {
-    // A 3-row composer is border + input + border; the hint is only added
-    // when the terminal can spare a fourth row. Never let a fixed split steal
-    // the input line on a short mobile terminal.
-    if area.height < 3 {
-        let input = Rect {
-            x: area.x,
-            y: area.y,
-            width: area.width,
-            height: 1,
-        };
-        let visible = ui.composer.text.as_str();
-        frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled("❯ ", Style::default().fg(ACCENT)),
-                Span::styled(visible.to_string(), Style::default().fg(Color::White)),
-            ])),
-            input,
-        );
-        return Some((area.x + 2 + ui.composer.cursor_width() as u16, area.y));
+const MAX_COMPOSER_LINES: usize = 8;
+
+/// Split composer text into visual lines at explicit newlines and at the
+/// column width. Ranges are byte offsets into the original string so the
+/// cursor can be placed exactly, even after wrapping or a paste.
+fn composer_wrap(text: &str, width: usize) -> Vec<(usize, usize)> {
+    let width = width.max(1);
+    if text.is_empty() {
+        return vec![(0, 0)];
     }
-    let block_h = 3.min(area.height);
-    let hint_h = area.height.saturating_sub(block_h);
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    let mut col = 0usize;
+    for (i, ch) in text.char_indices() {
+        if ch == '\n' {
+            out.push((start, i));
+            start = i + 1;
+            col = 0;
+            continue;
+        }
+        let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(1);
+        if col + cw > width && i > start {
+            out.push((start, i));
+            start = i;
+            col = 0;
+        }
+        col += cw;
+    }
+    out.push((start, text.len()));
+    out
+}
+
+/// The composer grows by one row per visual line, up to a fixed cap. Below
+/// the responsive breakpoint it stays three rows so the transcript keeps the
+/// screen.
+fn composer_height(ui: &Ui, width: u16, avail_h: u16) -> u16 {
+    if avail_h < 17 {
+        return 3;
+    }
+    let text_w = width.saturating_sub(4).max(8) as usize;
+    let lines = composer_wrap(&ui.composer.text, text_w)
+        .len()
+        .clamp(1, MAX_COMPOSER_LINES);
+    (lines as u16 + 3).min(11)
+}
+
+fn draw_composer(ui: &mut Ui, frame: &mut Frame, area: Rect, compact: bool) -> Option<(u16, u16)> {
+    let hint_h = u16::from(area.height >= 4);
+    let block_h = area.height.saturating_sub(hint_h).max(3);
     let parts = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Length(block_h), Constraint::Length(hint_h)])
         .split(area);
-    // The composer border is an input-state indicator: cyan while you type,
-    // amber while the agent is running and Enter means steer, quiet when idle.
+
     let border = if ui.run.is_some() {
         AMBER
     } else if ui.composer.text.is_empty() {
@@ -2978,93 +3055,99 @@ fn draw_composer(ui: &mut Ui, frame: &mut Frame, area: Rect, compact: bool) -> O
     } else {
         ACCENT
     };
-    let block = panel("prompt").border_style(Style::default().fg(border));
+    let text_w = parts[0].width.saturating_sub(4).max(1) as usize;
+    let ranges = composer_wrap(&ui.composer.text, text_w);
+    let title = if ranges.len() > 1 {
+        format!("prompt · {} lines", ranges.len())
+    } else {
+        "prompt".to_string()
+    };
+    let block = panel(&title).border_style(Style::default().fg(border));
     let inner = block.inner(parts[0]);
     frame.render_widget(block, parts[0]);
-    if inner.height == 0 {
+    if inner.height == 0 || inner.width < 3 {
         return None;
     }
-    let input_area = Rect {
-        x: inner.x + 1,
-        y: inner.y,
-        width: inner.width.saturating_sub(1),
-        height: 1,
+
+    let cursor =
+        floor_char_boundary(&ui.composer.text, ui.composer.cursor).min(ui.composer.text.len());
+    let cursor_line = ranges
+        .iter()
+        .position(|(start, end)| cursor >= *start && cursor <= *end)
+        .unwrap_or(ranges.len().saturating_sub(1));
+    let max_lines = inner.height as usize;
+    let start_line = if ranges.len() > max_lines {
+        cursor_line
+            .saturating_sub(max_lines.saturating_sub(1))
+            .min(ranges.len() - max_lines)
+    } else {
+        0
     };
 
-    let prompt_w = 2usize;
-    let avail = input_area.width as usize;
-    let full_w = ui.composer.cursor_width();
-    let inner_w = avail.saturating_sub(prompt_w).max(1);
-    let skip_w = full_w.saturating_sub(inner_w.saturating_sub(1));
-    let mut acc = 0usize;
-    let mut start = ui.composer.text.len();
-    for (i, c) in ui.composer.text.char_indices() {
-        let cw = unicode_width::UnicodeWidthChar::width(c).unwrap_or(1);
-        if acc + cw > skip_w {
-            start = i;
-            break;
-        }
-        acc += cw;
-    }
-    let visible = if skip_w == 0 {
-        ui.composer.text.as_str()
-    } else {
-        &ui.composer.text[start..]
-    };
-    let cursor_x = (prompt_w + full_w.saturating_sub(acc)) as u16;
-
-    let body = if visible.is_empty() {
-        Span::styled(
-            if compact {
-                "ask lantern anything…"
-            } else {
-                "Ask lantern anything — e.g. \"assess example.com\"  ·  / commands · ? keys"
-            },
-            Style::default().fg(DIM),
-        )
-    } else {
-        Span::styled(
-            visible.to_string(),
-            Style::default().fg(Color::Rgb(235, 238, 244)),
-        )
-    };
-    frame.render_widget(
-        Paragraph::new(Line::from(vec![
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    if ui.composer.text.is_empty() {
+        lines.push(Line::from(vec![
             Span::styled(
                 "❯ ",
                 Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
             ),
-            body,
-        ])),
-        input_area,
+            Span::styled(
+                if compact {
+                    "ask lantern anything…"
+                } else {
+                    "Ask lantern anything — e.g. \"assess example.com\"  ·  / commands · ? keys"
+                },
+                Style::default().fg(DIM),
+            ),
+        ]));
+    } else {
+        for (idx, (start, end)) in ranges.iter().enumerate().skip(start_line).take(max_lines) {
+            let prefix = if idx == 0 { "❯ " } else { "  " };
+            lines.push(Line::from(vec![
+                Span::styled(
+                    prefix,
+                    Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    ui.composer.text[*start..*end].to_string(),
+                    Style::default().fg(Color::Rgb(235, 238, 244)),
+                ),
+            ]));
+        }
+    }
+    frame.render_widget(
+        Paragraph::new(lines).style(Style::default().bg(PANEL_BG)),
+        inner,
     );
 
     let keys: &[(&str, &str)] = if compact {
-        if ui.run.is_some() {
+        if ui.composer.text.starts_with('/') {
+            &[("Enter", "run"), ("⇧Enter", "newline")]
+        } else if ui.run.is_some() {
             &[("Enter", "steer"), ("Esc", "abort")]
         } else {
-            &[("Enter", "send"), ("/", "cmds")]
+            &[("Enter", "send"), ("⇧Enter", "newline")]
         }
-    } else if ui.run.is_some() {
-        &[
-            ("Enter", "steer"),
-            ("Esc", "abort"),
-            ("PgUp", "scroll"),
-            ("^C", "abort"),
-        ]
     } else if ui.composer.text.starts_with('/') {
         &[
             ("↑↓", "choose"),
             ("Tab", "complete"),
             ("Enter", "run"),
-            ("Esc", "close"),
+            ("⇧Enter", "newline"),
+        ]
+    } else if ui.run.is_some() {
+        &[
+            ("Enter", "steer"),
+            ("⇧Enter", "newline"),
+            ("Esc", "abort"),
+            ("PgUp", "scroll"),
         ]
     } else {
         &[
             ("Enter", "send"),
+            ("⇧Enter", "newline"),
             ("/", "commands"),
             ("?", "help"),
-            ("Esc", "quit"),
         ]
     };
     if parts[1].height > 0 {
@@ -3098,9 +3181,15 @@ fn draw_composer(ui: &mut Ui, frame: &mut Frame, area: Rect, compact: bool) -> O
         }
     }
 
+    let visible_line = cursor_line.saturating_sub(start_line);
+    if visible_line >= max_lines {
+        return None;
+    }
+    let line_start = ranges[cursor_line].0;
+    let col = 2 + unicode_width::UnicodeWidthStr::width(&ui.composer.text[line_start..cursor]);
     Some((
-        input_area.x + cursor_x.min(input_area.width.saturating_sub(1)),
-        input_area.y,
+        inner.x + (col as u16).min(inner.width.saturating_sub(1)),
+        inner.y + visible_line as u16,
     ))
 }
 
@@ -4206,6 +4295,9 @@ fn handle_key(
                 ui.composer.kill_line();
             }
         }
+        (KeyCode::Enter, _) if key.modifiers.contains(KeyModifiers::SHIFT) => {
+            ui.composer.insert("\n");
+        }
         (KeyCode::Enter, _) => {
             if ui.palette_open() {
                 let query = ui.composer.text.clone();
@@ -4334,6 +4426,7 @@ fn handle_key(
             ui.composer.move_right();
             ui.composer.backspace();
         }
+        (KeyCode::Char('j'), true) => ui.composer.insert("\n"),
         (KeyCode::Char('u'), true) => ui.composer.kill_line(),
         (KeyCode::Char(c), false) => ui.composer.insert(&c.to_string()),
         _ => {}
@@ -5013,9 +5106,57 @@ mod tests {
     }
 
     #[test]
-    fn pasted_text_is_flattened_bounded_and_control_free() {
+    fn composer_wraps_and_keeps_a_bounded_height() {
+        let mut ui = test_ui();
+        let long = "one two three four five six seven eight nine ten".repeat(20);
+        ui.composer.insert(&long);
+        let ranges = composer_wrap(&ui.composer.text, 20);
+        assert!(ranges.len() > 8, "the text wraps into many lines");
+        for (start, end) in &ranges {
+            let w = UnicodeWidthStr::width(&ui.composer.text[*start..*end]);
+            assert!(w <= 20, "wrapped line is {w} columns");
+        }
+        assert_eq!(
+            composer_height(&ui, 80, 40),
+            11,
+            "height is capped at eight visual lines plus borders and hint"
+        );
+        ui.composer.text.clear();
+        assert_eq!(
+            composer_height(&ui, 80, 40),
+            4,
+            "empty composer is one line"
+        );
+        assert_eq!(
+            composer_height(&ui, 80, 12),
+            3,
+            "short terminals keep 3 rows"
+        );
+    }
+
+    #[test]
+    fn a_multiline_composer_draws_without_panicking() {
+        let mut ui = test_ui();
+        ui.composer.insert("first line\nsecond line\nthird line");
+        let backend = TestBackend::new(80, 24);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| draw(&mut ui, f)).unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(text.contains("first line"), "{text}");
+        assert!(text.contains("third line"), "{text}");
+    }
+
+    #[test]
+    fn pasted_text_keeps_lines_and_drops_controls() {
         let (flat, truncated) = sanitize_paste("first\r\nsecond\tthird\u{7}", 100);
-        assert_eq!(flat, "first second    third");
+        assert_eq!(flat, "first\nsecond    third");
+        assert!(!flat.contains('\r'));
         assert!(!truncated);
         let (cut, truncated) = sanitize_paste("abcdef", 3);
         assert_eq!(cut, "abc");
@@ -5031,7 +5172,7 @@ mod tests {
         ui.composer.text = "ab".into();
         ui.composer.cursor = 1;
         paste_into(&mut ui, "X\nY");
-        assert_eq!(ui.composer.text, "aX Yb");
+        assert_eq!(ui.composer.text, "aX\nYb", "paste keeps its lines");
         assert_eq!(ui.composer.cursor, 4);
         assert!(ui.run.is_none(), "a paste must never start a flow");
         assert!(ui.trail.last().unwrap().contains("pasted 3 char"));
@@ -5614,14 +5755,14 @@ mod tests {
         /// Paste is an edit, never a submit: the result is one line, contains
         /// no control character, and never exceeds the byte cap.
         #[test]
-        fn paste_is_flat_control_free_and_bounded(
+        fn paste_keeps_lines_drops_controls_and_is_bounded(
             text in ".{0,400}",
             max in 0usize..300,
         ) {
             let (out, truncated) = sanitize_paste(&text, max);
             prop_assert!(out.len() <= max);
-            prop_assert!(!out.chars().any(|c| c.is_control()));
-            prop_assert!(!out.contains('\n'));
+            prop_assert!(!out.chars().any(|c| c.is_control() && c != '\n'));
+            prop_assert!(!out.contains('\r'));
             if !truncated {
                 let full = sanitize_paste(&text, usize::MAX).0;
                 prop_assert_eq!(out, full);
