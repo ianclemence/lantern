@@ -938,8 +938,7 @@ async fn role_loop(
                 step: steps + 1,
             },
         );
-        let reply = agent
-            .chat(request)
+        let reply = abortable(opts, agent.chat(request))
             .await
             .with_context(|| format!("model call for {id}"))?;
         steps += 1;
@@ -1008,10 +1007,11 @@ async fn role_loop(
                     },
                 );
                 let call_started = std::time::Instant::now();
-                match agent
-                    .registry
-                    .execute(&call.name, call.args(), tool_ctx)
-                    .await
+                match abortable(
+                    opts,
+                    agent.registry.execute(&call.name, call.args(), tool_ctx),
+                )
+                .await
                 {
                     Ok(out) => {
                         let data = lantern_core::text_clip(&out.data.to_string(), 500);
@@ -1062,11 +1062,12 @@ async fn role_loop(
         if window.needs_summary() {
             let transcript = window.material_for_summary();
             let prompt = lantern_llm::context::summarization_prompt(&transcript);
-            match agent.chat(ChatRequest::new(prompt).max_tokens(500)).await {
+            match abortable(opts, agent.chat(ChatRequest::new(prompt).max_tokens(500))).await {
                 Ok(reply) => {
                     window.apply_summary(reply.text().to_string());
                     agent.counters.summarization();
                 }
+                Err(e) if aborted(opts) => anyhow::bail!("aborted by operator"),
                 Err(e) => {
                     tracing::warn!(error = %e, "summarization failed; keeping the transcript")
                 }
@@ -1258,8 +1259,7 @@ async fn delegated_loop(
             .temperature(agent.config.llm.temperature);
         agent.counters.context(window.tokens());
         emit(opts, ProgressEvent::DelegatedModelCall { step: steps + 1 });
-        let reply = agent
-            .chat(request)
+        let reply = abortable(opts, agent.chat(request))
             .await
             .with_context(|| format!("delegated sub-task call for {parent}"))?;
         steps += 1;
@@ -1315,10 +1315,11 @@ async fn delegated_loop(
                 },
             );
             let call_started = std::time::Instant::now();
-            let body = match agent
-                .registry
-                .execute(&call.name, call.args(), tool_ctx)
-                .await
+            let body = match abortable(
+                opts,
+                agent.registry.execute(&call.name, call.args(), tool_ctx),
+            )
+            .await
             {
                 Ok(out) => {
                     let data = lantern_core::text_clip(&out.data.to_string(), 500);

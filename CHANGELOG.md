@@ -4,6 +4,14 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.2.4] - 2026-11-30
+
+### Fixed
+
+- Esc and Ctrl-C cancel the fixed pipeline's role, delegated, summarization,
+  and tool calls as well. v0.2.3 cancelled the planning phases and the
+  autonomous engine; this completes the fix for `/auto off`.
+
 ## [0.2.3] - 2026-11-29
 
 ### Fixed
