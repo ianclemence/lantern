@@ -19,6 +19,14 @@ entry for the version being released, so the heading format matters:
 - Repeated finding events keep the first title and show only the new exchange
   count, instead of printing `already recorded; bound ...`.
 
+### Fixed
+
+- **A finding proves only a goal it actually supports.** Live captured traffic
+  proves that a finding exists; it does not make a missing-header row evidence
+  for a subdomain, takeover, redirect, or authorization goal. Both the automatic
+  proof pass and the explicit `prove_goal` tool now require the finding title to
+  match the goal's property, using the same positive-evidence scorer as facts.
+
 ## [0.6.0] - 2026-11-30
 
 ### Added

@@ -57,6 +57,7 @@ and can be run individually.
 | Markdown safety (`0.6.0`) | Arbitrary text renders without panic and no rendered line exceeds the requested column; fences never leak as source markers. | `rendering_is_total_and_width_bounded`, `fenced_code_never_leaks_a_marker` |
 | Report location (`0.6.0`) | A source checkout publishes into its gitignored `reports/` directory; an explicit `LANTERN_REPORTS_DIR` always wins; the path resolver never changes the file name. | `published_reports_are_visible_and_named_for_the_target` |
 | Structured autonomous rows | Model-step counters never enter the transcript; a tool call is one row from start to finish; a worker finish merges with its start; repeated findings keep the first title. | `autonomous_events_render_as_typed_rows`, `repeated_findings_keep_their_title` |
+| Finding relevance | A finding can prove a goal only when it has bound live traffic *and* its title speaks to the goal's property; an unrelated missing-header finding never proves a subdomain, takeover, redirect, or authorization goal. | `an_unrelated_finding_does_not_prove_a_goal`, `a_finding_with_live_traffic_proves_a_goal` |
 
 ## Counterexamples the properties found
 

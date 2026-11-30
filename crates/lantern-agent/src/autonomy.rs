@@ -1613,6 +1613,24 @@ fn positive_score(goal: &str, fact: &str) -> usize {
             ],
         ),
         (
+            &[
+                "redirect",
+                "catch-all",
+                "catchall",
+                "location",
+                "destination",
+            ],
+            &[
+                "redirect",
+                "catch-all",
+                "catchall",
+                "location",
+                "final_url",
+                "301",
+                "302",
+            ],
+        ),
+        (
             &["subdomain", "host", "attack surface", "asset", "surface"],
             &[
                 "subdomain",
@@ -1627,15 +1645,22 @@ fn positive_score(goal: &str, fact: &str) -> usize {
         (
             &[
                 "authentication",
+                "authorization",
                 "login",
                 "credential",
                 "password",
                 "rate limit",
                 "unauth",
+                "oauth",
+                "saml",
+                "mfa",
+                "idor",
+                "bypass",
             ],
             &[
                 "login",
                 "authenticat",
+                "authoriz",
                 "unauth",
                 "credential",
                 "password",
@@ -1643,6 +1668,13 @@ fn positive_score(goal: &str, fact: &str) -> usize {
                 "401",
                 "403",
                 "session",
+                "oauth",
+                "saml",
+                "mfa",
+                "idor",
+                "bypass",
+                "cookie",
+                "token",
             ],
         ),
         (
@@ -1673,18 +1705,19 @@ fn positive_score(goal: &str, fact: &str) -> usize {
             ],
         ),
     ];
+    let mut best = 0usize;
     for (goal_terms, fact_terms) in groups {
         if goal_terms.iter().any(|term| goal.contains(term)) {
             let score = fact_terms
                 .iter()
                 .filter(|term| fact.contains(**term))
                 .count();
-            if score > 0 {
-                return score;
-            }
+            best = best.max(score);
         }
     }
-    overlap
+    // A group-specific match and a plain word overlap can both be real. The
+    // higher one wins; neither alone is enough to cross the proof threshold.
+    best.max(overlap)
 }
 
 /// The only fact text that may prove a goal: not a limitation, and specific
@@ -1731,6 +1764,12 @@ fn prove_goal(shared: &Shared<'_>, goal_id: i64, evidence_id: i64, reason: &str)
             if !db.finding_has_live_evidence(&finding).unwrap_or(false) {
                 return "proof refused: the finding has no bound captured traffic matching its asset"
                     .into();
+            }
+            // Live traffic proves the finding exists; it does not make the
+            // finding relevant to this goal. A missing-header row cannot
+            // prove a subdomain, takeover, or authorization goal.
+            if proof_score(&goal.text, &finding.title).is_none() {
+                return "proof refused: the finding does not support this goal's property".into();
             }
         }
         "fact" => {
@@ -1783,10 +1822,12 @@ fn prove_goal(shared: &Shared<'_>, goal_id: i64, evidence_id: i64, reason: &str)
     }
 }
 
-/// A finding that a worker produced under a goal, with live captured traffic,
-/// is direct evidence for that goal. This closes the gap where a planner stops
-/// before its final judgement round; it never proves anything without a bound
-/// live capture, and it never proves a goal from a dismissed finding.
+/// A finding that a worker produced under a goal, with live captured traffic
+/// and a title that speaks to the goal's property, is direct evidence for that
+/// goal. This closes the gap where a planner stops before its final judgement
+/// round; it never proves anything without a bound live capture, never proves
+/// from a dismissed finding, and never lets an unrelated finding (a missing
+/// header, say) prove a subdomain or authorization goal.
 fn auto_prove_evidenced_goals(shared: &Shared<'_>) {
     let db = &shared.agent.db;
     let Ok(goals) = db.goals_for_flow(shared.flow_id) else {
@@ -1810,6 +1851,7 @@ fn auto_prove_evidenced_goals(shared: &Shared<'_>) {
                         finding.status.as_str(),
                         "false_positive" | "duplicate" | "ignored"
                     ) && db.finding_has_live_evidence(&finding).unwrap_or(false)
+                        && proof_score(&goal.text, &finding.title).is_some()
                     {
                         finding_proof = Some((
                             node.id,
@@ -2198,7 +2240,10 @@ mod tests {
         ));
         let agent = agent(&root, vec![]);
         let flow = flow(&agent, "flw_auto3");
-        let goal = agent.db.add_goal(&flow, "prove headers", 5).unwrap();
+        let goal = agent
+            .db
+            .add_goal(&flow, "Is the HSTS header missing on HTTPS?", 5)
+            .unwrap();
         let finding = NewFinding {
             title: "Missing HSTS".into(),
             severity: "low".into(),
@@ -2278,6 +2323,90 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_unrelated_finding_does_not_prove_a_goal() {
+        let root = std::env::temp_dir().join(format!(
+            "lantern-auto-unrelated-{}-{}",
+            std::process::id(),
+            std::thread::current()
+                .name()
+                .unwrap_or("t")
+                .replace("::", "_")
+        ));
+        let agent = agent(&root, vec![]);
+        let flow = flow(&agent, "flw_auto_unrelated");
+        let goal = agent
+            .db
+            .add_goal(
+                &flow,
+                "Which subdomains of example.com resolve and expose services?",
+                5,
+            )
+            .unwrap();
+        let finding = NewFinding {
+            title: "Missing HTTP security headers".into(),
+            severity: "info".into(),
+            asset: "example.com".into(),
+            port: None,
+            proto: None,
+            description: "X-Content-Type-Options is absent".into(),
+            evidence: None,
+            remediation: None,
+            confidence: Some(0.9),
+            judge: None,
+        };
+        let traffic = agent
+            .db
+            .add_traffic(&flow, &evidence("https://example.com/"))
+            .unwrap();
+        let finding_id = agent
+            .db
+            .record_finding_with_evidence(
+                &flow,
+                &finding,
+                &[(traffic.id, "proof".into(), String::new())],
+                &[],
+            )
+            .unwrap();
+        let node = agent
+            .db
+            .add_node(
+                &flow,
+                Some(goal.id),
+                None,
+                "finding",
+                "confirmed",
+                "Missing HTTP security headers",
+                &json!({"finding_id": finding_id}),
+                "worker",
+                None,
+            )
+            .unwrap();
+        let tc = agent.tool_ctx(Some(&flow), false).unwrap();
+        let opts = FlowOptions::new("example.com", "example.com");
+        let shared = Shared {
+            agent: &agent,
+            flow_id: &flow,
+            target: "example.com",
+            scope: "example.com",
+            opts: &opts,
+            tool_ctx: &tc,
+            memory: agent.memory("example.com"),
+            nonce: "n".into(),
+            turns: AtomicUsize::new(0),
+            governor: NoiseGovernor::new(0),
+            warnings: Mutex::new(Vec::new()),
+        };
+        let out = prove_goal(&shared, goal.id, node.id, "captured headers");
+        assert!(out.contains("refused"), "{out}");
+        auto_prove_evidenced_goals(&shared);
+        assert_eq!(
+            agent.db.goal(goal.id).unwrap().unwrap().status,
+            "open",
+            "a header finding must not prove a subdomain goal"
+        );
+    }
+
+    #[tokio::test]
     async fn automatic_proof_uses_only_live_evidence() {
         let root = std::env::temp_dir().join(format!(
             "lantern-auto4-{}-{}",
@@ -2289,7 +2418,10 @@ mod tests {
         ));
         let agent = agent(&root, vec![]);
         let flow = flow(&agent, "flw_auto4");
-        let goal = agent.db.add_goal(&flow, "prove headers", 5).unwrap();
+        let goal = agent
+            .db
+            .add_goal(&flow, "Is the HSTS header missing on HTTPS?", 5)
+            .unwrap();
         let finding = NewFinding {
             title: "Missing HSTS".into(),
             severity: "low".into(),
