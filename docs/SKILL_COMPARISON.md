@@ -242,7 +242,7 @@ external web/API focus, and methods that work with the native toolset.
 
 ## Environment validation
 
-Checked on the target device (aarch64 Debian):
+Checked on the reference device (aarch64 Debian):
 
 - **Native coverage:** `http_probe`, `dns_lookup`, `subdomain_enum`,
   `port_scan`, `tls_inspect`, `dir_bruteforce`, `waf_fingerprint`,

@@ -1,16 +1,31 @@
 # Lantern
 
-Lantern is a security assessment agent for small Linux hosts. It runs a scoped,
-fully audited assessment from the command line. Prompt-first runs and `chat`
-use a goal-driven engine: goals decompose into intents, workers claim and
-execute them, and results are written back into linked asset and exploration
-graphs. The fixed six-role pipeline (orchestrator, planner, researcher, coder,
-pentester, and reflector) remains available for predictable, repeatable runs.
-Every observation is stored in SQLite, and every run produces a deterministic
-Markdown report.
+Lantern is an evidence-first security assessment agent that runs in your
+terminal. Give it an authorized target and a question; it plans the work,
+tests the surface, records every exchange, and proves findings with captured
+traffic.
+
+Prompt-first runs and `chat` use a goal-driven engine: goals decompose into
+intents, workers claim and execute them, and results are written back into
+linked asset and exploration graphs. The fixed six-role pipeline
+(orchestrator, planner, researcher, coder, pentester, and reflector) remains
+available for predictable, repeatable runs. Every observation is stored in
+SQLite, and every run produces a deterministic Markdown report.
 
 > **New to Lantern?** [GETTING_STARTED.md](GETTING_STARTED.md) covers
 > installation, the first run, and how to read the results.
+
+## Why Lantern
+
+- **Scope is enforced, not suggested.** Every tool call is checked against the
+  declared scope before it runs. Active testing is a second, explicit gate.
+- **Evidence, not adjectives.** A finding needs captured traffic or a concrete
+  observation. Limitations are recorded as limitations, never as proof.
+- **Two ways to work.** Use the autonomous goal/intent engine for open-ended
+  assessments, or the fixed six-role pipeline when you need a predictable,
+  repeatable sequence.
+- **Everything is inspectable.** SQLite holds the flows, facts, assets, and
+  captured exchanges; every run produces a deterministic Markdown report.
 
 ## Safety
 
@@ -50,12 +65,12 @@ It also carries no exploit code or payload generator: anything intrusive is a
 host tool that must be allowlisted, is gated behind `--offensive`, is checked
 against `--scope`, and is recorded argument by argument.
 
-Lantern is designed for a reference machine with four cores, about 8 GiB of
-RAM, and 30 GB of disk. `lantern doctor` measures the current machine and
-adjusts concurrency and child memory limits through `DeviceProfile::detect`,
-down to one task and 256 MB on smaller systems and up on larger ones, without
-a rebuild. Setting `LANTERN_CONCURRENCY` or `LANTERN_CHILD_MEM_MB` overrides
-the derived value.
+Lantern runs on any modern Linux host. The reference profile used for the
+published measurements is four cores, 8 GiB of RAM, and 30 GB of disk.
+`lantern doctor` measures the current machine and adjusts concurrency and child
+memory limits through `DeviceProfile::detect` - down to one task and 256 MB on
+constrained systems, up on larger ones, without a rebuild. Setting
+`LANTERN_CONCURRENCY` or `LANTERN_CHILD_MEM_MB` overrides the derived value.
 
 ## Quick start
 
@@ -86,7 +101,7 @@ available on the restricted `PATH`.
 **Model configuration comes first** because it requires one API call, while
 tool provisioning can take minutes. Setup lists the providers (see
 [Providers](#providers)), fetches the endpoint's live model list, reads the key
-with terminal echo disabled, and makes one small completion request to verify
+with terminal echo disabled, and makes one short completion request to verify
 it before storing it. With no terminal attached (for example, in a script or
 CI job), setup uses whatever the environment provides, checks it once, and
 stores it. If the environment is incomplete, setup writes nothing and reports
@@ -231,8 +246,10 @@ fixes and their property tests are in
 [`docs/INVARIANTS.md`](docs/INVARIANTS.md); the capability-to-tool mapping is
 in [`docs/CAPABILITY_MATRIX.md`](docs/CAPABILITY_MATRIX.md). Ready-to-use
 engagement prompts are in
-[`docs/PROMPT_LIBRARY.md`](docs/PROMPT_LIBRARY.md). `scripts/bench.sh`
-reproduces the measurements.
+[`docs/PROMPT_LIBRARY.md`](docs/PROMPT_LIBRARY.md), and the chat command and
+key-routing map is in
+[`docs/CHAT_COMMANDS.md`](docs/CHAT_COMMANDS.md). `scripts/bench.sh` reproduces
+the measurements.
 
 ## Autonomous assessment
 

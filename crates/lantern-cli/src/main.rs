@@ -25,12 +25,12 @@ use std::path::{Path, PathBuf};
 #[command(
     name = "lantern",
     version,
-    about = "Security assessment agent for small Linux hosts",
-    long_about = "Lantern runs a scoped, fully audited security assessment from the \
-command line. Tools run in-process or as allowlisted host binaries with a cleared \
-environment, restricted PATH, resource limits, timeouts, output caps, and per-flow \
-working directories. It does not use a shell or provide a web interface. \
-`lantern daemon` is the one optional background process; it polls its own SQLite \
+    about = "Evidence-first security assessment agent",
+    long_about = "Lantern plans and runs authorized, scope-gated security assessments \
+from the terminal. Tools run in-process or as allowlisted host binaries with a \
+cleared environment, restricted PATH, resource limits, timeouts, output caps, and \
+per-flow working directories. It uses no shell and exposes no web interface. \
+`lantern daemon` is the only optional background process; it polls the same SQLite \
 queue and runs jobs through the same path as `lantern run`, without opening a \
 listening socket.\n\n\
 SAFETY: assess only systems you are authorized to test. Targets outside --scope are \

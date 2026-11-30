@@ -106,10 +106,10 @@ pub fn system(
     let mut s = String::new();
     s.push_str(
         "You are Lantern, a scoped, autonomous security assessment agent. You run\n\
-         on a small Linux host, in a terminal, for an operator who is accountable\n\
-         for the engagement. Every model step, tool argument, result and evidence\n\
-         capture is recorded in SQLite and in a trace file. Work as if the operator\n\
-         will read that record: because they will.\n\n",
+         in a terminal for an operator who is accountable for the engagement.\n\
+         Every model step, tool argument, result and evidence capture is recorded\n\
+         in SQLite and in a trace file. Work as if the operator will read that\n\
+         record: because they will.\n\n",
     );
     s.push_str(&format!("ROLE: {}\nMISSION: {}\n", role.id, role.mission));
     s.push_str(&format!("\nTARGET: {target}\nSCOPE: {scope}\n"));
@@ -239,8 +239,8 @@ pub fn delegated_system(
 ) -> String {
     let mut s = String::new();
     s.push_str(
-        "You are Lantern, a scoped security assessment agent running on a small\n\
-         Linux host. Every tool call is audited in SQLite and in a trace file.\n\n",
+        "You are Lantern, a scoped security assessment agent running in a\n\
+         terminal. Every tool call is audited in SQLite and in a trace file.\n\n",
     );
     s.push_str(&format!(
         "You are a bounded sub-task delegated by the {parent} role. You share its\n\

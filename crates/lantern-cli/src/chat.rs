@@ -417,9 +417,13 @@ fn palette_matches(query: &str) -> Vec<usize> {
     out
 }
 
-/// What Enter on the palette should do. A partially typed command is
-/// *completed*, never executed: the first Enter puts `/name ` in the composer,
-/// and only an exact command name (or one with arguments) runs.
+/// What Enter on the palette should do, following Codex's rule: Enter runs
+/// the highlighted command, Tab completes it. A command that needs an argument
+/// is the one exception - it is completed with a trailing space so the
+/// operator can type the argument, because running it with no argument can
+/// only produce a usage notice. The returned line is normalised to the
+/// selected command name, so `/tar example.com` executes `/target example.com`
+/// rather than dispatching an unknown `tar` command.
 fn palette_enter(text: &str, sel: usize) -> (String, bool) {
     let query = text.trim_start_matches('/');
     let q = first_word(query).to_ascii_lowercase();
@@ -429,13 +433,21 @@ fn palette_enter(text: &str, sel: usize) -> (String, bool) {
     }
     let picked = palette_pick(&items, text, sel);
     let cmd = &COMMANDS[picked];
-    let exact = cmd.name.eq_ignore_ascii_case(&q);
-    let has_args = text.split_whitespace().count() > 1;
-    if exact && (!cmd.needs_args || has_args) {
-        (text.to_string(), true)
-    } else {
-        (format!("/{} ", cmd.name), false)
+    let rest = text
+        .split_whitespace()
+        .skip(1)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let has_args = !rest.is_empty();
+    if cmd.needs_args && !has_args {
+        return (format!("/{} ", cmd.name), false);
     }
+    let line = if rest.is_empty() {
+        format!("/{}", cmd.name)
+    } else {
+        format!("/{} {rest}", cmd.name)
+    };
+    (line, true)
 }
 
 fn palette_pick(items: &[usize], typed: &str, sel: usize) -> usize {
@@ -1371,6 +1383,61 @@ fn save_session(ui: &mut Ui) {
     ui.session_row = row;
 }
 
+/// A session that has never held a user instruction or a non-default setting.
+/// These are the welcome-only rows a fresh launch creates. They are safe to
+/// reuse or prune; a named session and any session with a user turn are not.
+fn session_is_pristine(row: &SessionRow) -> bool {
+    if row.target.is_some() || row.scope.is_some() {
+        return false;
+    }
+    if !matches!(row.title.as_str(), "Untitled" | "New session") {
+        return false;
+    }
+    match serde_json::from_str::<Vec<Entry>>(&row.transcript) {
+        Ok(entries) => {
+            entries.is_empty() || (entries.len() == 1 && entries[0].kind == Kind::Assistant)
+        }
+        Err(_) => false,
+    }
+}
+
+/// Remove welcome-only placeholder sessions other than the active one. This
+/// is what stops `chat` launches and session deletes from leaving a trail of
+/// empty "Untitled" rows. No session with a user turn, a target, a scope, or a
+/// custom title is touched.
+fn prune_pristine_sessions(db: &Db, keep: &str) {
+    if let Ok(rows) = db.list_sessions(500) {
+        for row in rows {
+            if row.id != keep && session_is_pristine(&row) {
+                let _ = db.delete_session(&row.id);
+            }
+        }
+    }
+}
+
+/// Apply command-line overrides to a session row.
+fn session_with_overrides(mut row: SessionRow, session: &Session) -> SessionRow {
+    if session.target.is_some() {
+        row.target = session.target.clone();
+    }
+    if session.scope.is_some() {
+        row.scope = session.scope.clone();
+    }
+    if session.roles.is_some() {
+        row.roles = session.roles.clone();
+    }
+    if session.offensive {
+        row.offensive = true;
+    }
+    if session.dry_run {
+        row.dry_run = true;
+    }
+    if session.steps.is_some() {
+        row.steps = session.steps;
+    }
+    row
+}
+
 /// Load a session row into the live UI state.
 fn apply_row(ui: &mut Ui, row: SessionRow) {
     ui.session = config_from_row(&row);
@@ -1406,11 +1473,28 @@ fn start_new_session(ui: &mut Ui, title: &str) -> anyhow::Result<()> {
         return Ok(());
     }
     save_session(ui);
+    // Reuse an untouched welcome-only session instead of creating another
+    // "Untitled" row. `/new` on a fresh launch should not accumulate empties.
+    if session_is_pristine(&ui.session_row) {
+        if !title.trim().is_empty() && !matches!(title, "Untitled" | "New session") {
+            ui.session_row.title = title.trim().to_string();
+        }
+        ui.session = Session::default();
+        ui.entries.clear();
+        ui.push(Kind::Assistant, welcome_text());
+        prune_pristine_sessions(&ui.db, &ui.session_row.id);
+        save_session(ui);
+        // Keep the transcript welcome-only so a second `/new` can still reuse
+        // this row instead of creating another placeholder.
+        ui.trail.push("new session ready".into());
+        return Ok(());
+    }
     let row = ui.db.create_session(title)?;
     ui.session = Session::default();
     apply_row(ui, row);
     ui.entries.clear();
     ui.push(Kind::Assistant, welcome_text());
+    prune_pristine_sessions(&ui.db, &ui.session_row.id);
     save_session(ui);
     Ok(())
 }
@@ -1426,14 +1510,31 @@ fn delete_session(ui: &mut Ui, id: &str) -> anyhow::Result<()> {
         return Ok(());
     }
     if id == ui.session_row.id {
-        let row = ui.db.create_session("Untitled")?;
-        ui.session = Session::default();
-        apply_row(ui, row);
-        ui.entries.clear();
-        ui.push(Kind::Assistant, welcome_text());
+        // Codex returns to the thread list after deleting the current thread.
+        // Lantern's equivalent is the newest surviving session; only an empty
+        // database needs a fresh row, and that row is named "New session" so
+        // it cannot be mistaken for the one just deleted.
+        match ui.db.latest_session()? {
+            Some(row) => {
+                let title = row.title.clone();
+                apply_row(ui, row);
+                ui.trail
+                    .push(format!("deleted session {id} · switched to {title}"));
+            }
+            None => {
+                let row = ui.db.create_session("New session")?;
+                ui.session = Session::default();
+                apply_row(ui, row);
+                ui.entries.clear();
+                ui.push(Kind::Assistant, welcome_text());
+                ui.trail.push(format!("deleted session {id} · new session"));
+            }
+        }
+        prune_pristine_sessions(&ui.db, &ui.session_row.id);
         save_session(ui);
     } else {
-        ui.notice(format!("deleted session {id}"));
+        prune_pristine_sessions(&ui.db, &ui.session_row.id);
+        ui.trail.push(format!("deleted session {id}"));
     }
     Ok(())
 }
@@ -4139,37 +4240,16 @@ fn ui_loop(
         None => None,
     };
     let row = match selected {
-        Some(mut row) => {
-            // Explicit CLI flags override the saved session configuration.
-            if session.target.is_some() {
-                row.target = session.target.clone();
-            }
-            if session.scope.is_some() {
-                row.scope = session.scope.clone();
-            }
-            if session.roles.is_some() {
-                row.roles = session.roles.clone();
-            }
-            if session.offensive {
-                row.offensive = true;
-            }
-            if session.dry_run {
-                row.dry_run = true;
-            }
-            if session.steps.is_some() {
-                row.steps = session.steps;
-            }
-            row
-        }
+        // Explicit CLI flags override the saved session configuration.
+        Some(row) => session_with_overrides(row, &session),
         None => {
-            let mut row = db.create_session("Untitled")?;
-            row.target = session.target.clone();
-            row.scope = session.scope.clone();
-            row.roles = session.roles.clone();
-            row.offensive = session.offensive;
-            row.dry_run = session.dry_run;
-            row.steps = session.steps;
-            row
+            // Reuse the previous launch's welcome-only row instead of creating
+            // another "Untitled" every time `chat` starts.
+            let row = match db.latest_session()? {
+                Some(row) if session_is_pristine(&row) => row,
+                _ => db.create_session("Untitled")?,
+            };
+            session_with_overrides(row, &session)
         }
     };
     let mut ui = Ui::new(&config, config_from_row(&row), model, startup, db, row);
@@ -4177,6 +4257,7 @@ fn ui_loop(
     if ui.entries.is_empty() {
         ui.push(Kind::Assistant, welcome_text());
     }
+    prune_pristine_sessions(&ui.db, &ui.session_row.id);
     save_session(&mut ui);
 
     let handle = tokio::runtime::Handle::try_current()?;
@@ -4393,26 +4474,39 @@ mod tests {
     }
 
     #[test]
-    fn enter_completes_partial_commands_instead_of_running_them() {
+    fn enter_runs_the_highlighted_command_and_tab_completes_it() {
+        // Codex parity: Enter dispatches the selected command immediately.
         let (text, run) = palette_enter("/sta", 0);
-        assert_eq!(text, "/status ");
-        assert!(!run, "a partial command must only be completed");
+        assert_eq!(text, "/status");
+        assert!(
+            run,
+            "a selected no-argument command runs on the first Enter"
+        );
 
+        let (text, run) = palette_enter("/status", 0);
+        assert_eq!(text, "/status");
+        assert!(run);
+
+        // A command that needs an argument is completed so the operator can
+        // type it; running it with no argument can only print usage.
         let (text, run) = palette_enter("/tar", 0);
         assert_eq!(text, "/target ");
         assert!(!run);
 
-        let (text, run) = palette_enter("/status", 0);
-        assert_eq!(text, "/status");
-        assert!(run, "an exact no-argument command runs");
-
-        let (text, run) = palette_enter("/target example.com", 0);
+        // A partial name plus an argument is normalised to the selected
+        // command, not dispatched as an unknown `tar` command.
+        let (text, run) = palette_enter("/tar example.com", 0);
         assert_eq!(text, "/target example.com");
         assert!(run, "a command with its argument runs");
 
         let (text, run) = palette_enter("/", 0);
-        assert_eq!(text, "/help ");
-        assert!(!run, "an empty query completes the highlighted command");
+        assert_eq!(text, "/help");
+        assert!(run, "the highlighted command runs even on an empty query");
+
+        // Selecting the second match explicitly runs that command.
+        let (text, run) = palette_enter("/d", 1);
+        assert_eq!(text, "/delete-session");
+        assert!(run);
     }
 
     #[test]
@@ -4916,6 +5010,94 @@ mod tests {
         let entries: Vec<Entry> = serde_json::from_str(&saved.transcript).unwrap();
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].text, "check TLS");
+    }
+
+    #[test]
+    fn deleting_the_current_session_switches_to_the_newest_remaining() {
+        let mut ui = test_ui();
+        ui.push(Kind::User, "keep this work");
+        save_session(&mut ui);
+        let keep = ui.db.create_session("Named session").unwrap();
+        let current = ui.session_row.id.clone();
+        delete_session(&mut ui, &current).unwrap();
+        assert_eq!(ui.session_row.id, keep.id);
+        assert_eq!(ui.db.session_count().unwrap(), 1);
+        assert!(ui
+            .trail
+            .iter()
+            .any(|line| line.contains("switched to Named session")));
+    }
+
+    #[test]
+    fn deleting_the_only_session_creates_a_clearly_new_row() {
+        let mut ui = test_ui();
+        let current = ui.session_row.id.clone();
+        delete_session(&mut ui, &current).unwrap();
+        assert_eq!(ui.session_row.title, "New session");
+        assert_eq!(ui.db.session_count().unwrap(), 1);
+        assert_ne!(ui.session_row.id, current);
+    }
+
+    #[test]
+    fn pristine_is_only_a_welcome_only_default_session() {
+        let mut ui = test_ui();
+        ui.session_row.title = "Untitled".into();
+        ui.session_row.target = None;
+        ui.session_row.scope = None;
+        ui.entries = vec![Entry::new(Kind::Assistant, welcome_text())];
+        save_session(&mut ui);
+        assert!(session_is_pristine(&ui.session_row));
+
+        let mut used = ui.session_row.clone();
+        used.transcript = serde_json::to_string(&vec![
+            Entry::new(Kind::User, "check TLS"),
+            Entry::new(Kind::Assistant, "working"),
+        ])
+        .unwrap();
+        assert!(!session_is_pristine(&used));
+
+        let mut configured = ui.session_row.clone();
+        configured.target = Some("example.com".into());
+        assert!(!session_is_pristine(&configured));
+
+        let mut named = ui.session_row.clone();
+        named.title = "Q3 assessment".into();
+        assert!(!session_is_pristine(&named));
+    }
+
+    #[test]
+    fn pristine_placeholders_are_pruned_but_real_sessions_survive() {
+        let ui = test_ui();
+        let blank = ui.db.create_session("Untitled").unwrap();
+        let blank2 = ui.db.create_session("New session").unwrap();
+        let mut configured = ui.db.create_session("Untitled").unwrap();
+        configured.target = Some("example.com".into());
+        ui.db.update_session(&configured).unwrap();
+
+        prune_pristine_sessions(&ui.db, &ui.session_row.id);
+        assert!(ui.db.get_session(&blank.id).unwrap().is_none());
+        assert!(ui.db.get_session(&blank2.id).unwrap().is_none());
+        assert!(ui.db.get_session(&configured.id).unwrap().is_some());
+        assert!(ui.db.get_session(&ui.session_row.id).unwrap().is_some());
+    }
+
+    #[test]
+    fn new_session_reuses_a_pristine_current_session() {
+        let mut ui = test_ui();
+        ui.session_row.title = "Untitled".into();
+        ui.session.target = None;
+        ui.session.scope = None;
+        ui.entries = vec![Entry::new(Kind::Assistant, welcome_text())];
+        save_session(&mut ui);
+        let count = ui.db.session_count().unwrap();
+
+        start_new_session(&mut ui, "Untitled").unwrap();
+        assert_eq!(ui.db.session_count().unwrap(), count);
+        assert_eq!(ui.session_row.title, "Untitled");
+
+        start_new_session(&mut ui, "Renamed fresh session").unwrap();
+        assert_eq!(ui.db.session_count().unwrap(), count);
+        assert_eq!(ui.session_row.title, "Renamed fresh session");
     }
 
     #[test]
