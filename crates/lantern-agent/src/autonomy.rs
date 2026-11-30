@@ -573,7 +573,7 @@ async fn run_goals(shared: &Shared<'_>) -> anyhow::Result<()> {
             shared,
             ChatRequest::new(messages.clone())
                 .with_tools(tools.clone())
-                .max_tokens(900),
+                .max_tokens(3_000),
         )
         .await?;
         if !reply.message.tool_calls.is_empty() {
@@ -598,14 +598,34 @@ async fn run_goals(shared: &Shared<'_>) -> anyhow::Result<()> {
             }
         }
     }
-    if added == 0 {
+    // Do not trust the local counter alone: a rejected `set_goals` call must
+    // still leave the flow with a goal, or the planner has nothing to work on.
+    if ensure_goal_fallback(&shared.agent.db, shared.flow_id, directive)? {
         warn(
             shared,
             "goal decomposition returned no goals; using the instruction as one goal",
         );
-        shared.agent.db.add_goal(shared.flow_id, directive, 8)?;
     }
     Ok(())
+}
+
+/// Ensure a flow has at least one stored goal. Returns true when the fallback
+/// was added.
+fn ensure_goal_fallback(
+    db: &lantern_core::storage::Db,
+    flow_id: &str,
+    directive: &str,
+) -> anyhow::Result<bool> {
+    let stored = db
+        .goals_for_flow(flow_id)
+        .map(|goals| goals.len())
+        .unwrap_or(0);
+    if stored > 0 {
+        return Ok(false);
+    }
+    let fallback = lantern_core::text_clip(directive, 500);
+    db.add_goal(flow_id, &fallback, 8)?;
+    Ok(true)
 }
 
 async fn planner_round(shared: &Shared<'_>, round: usize) -> anyhow::Result<()> {
@@ -653,7 +673,7 @@ async fn planner_round(shared: &Shared<'_>, round: usize) -> anyhow::Result<()> 
             shared,
             ChatRequest::new(messages.clone())
                 .with_tools(tools.clone())
-                .max_tokens(1_200),
+                .max_tokens(2_500),
         )
         .await?;
         if reply.message.tool_calls.is_empty() {
@@ -861,7 +881,7 @@ async fn run_worker(
             shared,
             ChatRequest::new(messages.clone())
                 .with_tools(defs)
-                .max_tokens(1_500),
+                .max_tokens(2_500),
         )
         .await
         {
@@ -2618,6 +2638,32 @@ mod tests {
         };
         auto_prove_evidenced_goals(&shared);
         assert_eq!(agent.db.goal(goal.id).unwrap().unwrap().status, "proven");
+    }
+
+    #[tokio::test]
+    async fn goal_decomposition_never_leaves_zero_goals() {
+        let root = std::env::temp_dir().join(format!(
+            "lantern-goal-fallback-{}-{}",
+            std::process::id(),
+            std::thread::current()
+                .name()
+                .unwrap_or("t")
+                .replace("::", "_")
+        ));
+        let agent = agent(&root, vec![]);
+        let flow = flow(&agent, "flw_goal_fallback");
+        assert!(
+            ensure_goal_fallback(&agent.db, &flow, "Map the public surface of example.com")
+                .unwrap()
+        );
+        let goals = agent.db.goals_for_flow(&flow).unwrap();
+        assert_eq!(goals.len(), 1, "fallback goal missing: {goals:?}");
+        assert!(goals[0].text.contains("example.com"), "{}", goals[0].text);
+        assert!(
+            !ensure_goal_fallback(&agent.db, &flow, "another goal").unwrap(),
+            "an existing goal must not be duplicated"
+        );
+        assert_eq!(agent.db.goals_for_flow(&flow).unwrap().len(), 1);
     }
 
     #[tokio::test]

@@ -72,6 +72,7 @@ and can be run individually.
 | Placeholder sessions | A welcome-only default session is reused and pruned; a session with a user turn, target, scope, or custom title is never treated as a placeholder. | `pristine_is_only_a_welcome_only_default_session`, `pristine_placeholders_are_pruned_but_real_sessions_survive`, `new_session_reuses_a_pristine_current_session` |
 | Finding relevance | A finding can prove a goal only when it has bound live traffic *and* its title speaks to the goal's property; an unrelated missing-header finding never proves a subdomain, takeover, redirect, or authorization goal. | `an_unrelated_finding_does_not_prove_a_goal`, `a_finding_with_live_traffic_proves_a_goal` |
 | Finding class dedup | Different titles that describe the same deterministic issue on the same asset collapse to one class: missing security headers, verbose ASP.NET errors, missing HSTS, and DMARC. | `finding_titles_collapse_to_one_issue_class`, `duplicate_findings_merge_and_bind_new_evidence` |
+| Goal fallback | A goal-decomposition reply with no stored goals still leaves exactly one fallback goal built from the instruction. | `goal_decomposition_never_leaves_zero_goals` |
 
 ## Counterexamples the properties found
 
