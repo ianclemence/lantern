@@ -228,8 +228,9 @@ incurring API costs.
 Measured hot paths and their before/after numbers are in
 [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md); the invariants behind historical
 fixes and their property tests are in
-[`docs/INVARIANTS.md`](docs/INVARIANTS.md). `scripts/bench.sh` reproduces the
-measurements.
+[`docs/INVARIANTS.md`](docs/INVARIANTS.md); the capability-to-tool mapping is
+in [`docs/CAPABILITY_MATRIX.md`](docs/CAPABILITY_MATRIX.md). `scripts/bench.sh`
+reproduces the measurements.
 
 ## Autonomous assessment
 
@@ -313,9 +314,9 @@ from the full registry.
 |---|---|---|
 | orchestrator | turns the objective into a short written plan | - |
 | planner | reorders the plan by risk and effort | - |
-| researcher | passive recon: DNS, TLS, headers, WHOIS, ports, subdomains, WAF/CDN, leaked secrets, API schemas, cloud/container exposure, web search | `dns_lookup`, `subdomain_enum`, `tls_inspect`, `http_probe`, `waf_fingerprint`, `secret_scan`, `api_schema_scan`, `graphql_introspect`, `cloud_bucket_check`, `container_expose_check`, `whois`, `port_scan`, `web_search`, `memory_search`, `memory_store`, `ask_operator`, `plan_patch`, `delegate_task`, `skill_list`, `skill_load`, `triage_finding` |
+| researcher | passive recon: DNS, TLS, headers, WHOIS, ports, subdomains, WAF/CDN, routes, parameters, JavaScript, source maps, leaked secrets, API schemas, cloud/container exposure, web search | `dns_lookup`, `subdomain_enum`, `tls_inspect`, `http_probe`, `http_request`, `web_crawl`, `js_analyze`, `waf_fingerprint`, `secret_scan`, `api_schema_scan`, `graphql_introspect`, `cloud_bucket_check`, `container_expose_check`, `whois`, `port_scan`, `web_search`, `memory_search`, `memory_store`, `ask_operator`, `plan_patch`, `delegate_task`, `skill_list`, `skill_load`, `triage_finding` |
 | coder | reproducible check steps and remediation advice | `memory_search`, `memory_store`, `ask_operator`, `plan_patch`, `code_run`, `secret_scan`, `delegate_task`, `skill_list`, `skill_load`, `triage_finding` |
-| pentester | active verification inside scope | `port_scan`, `dir_bruteforce`, `host_nmap`, `host_nikto`, `host_tcpdump`, `host_testssl`, `host_gobuster`, `host_sqlmap`\*, `host_hydra`\*, `host_nuclei`\*, `host_msfconsole`\*, `host_john`\*, `host_amass`\*, `host_getuserspns`\*, `host_getnpusers`\*, `host_crackmapexec`\*, `host_bloodhound`\*, `host_kubehunter`\*, `cloud_bucket_check`, `container_expose_check`, `waf_fingerprint`, `secret_scan`, `memory_search`, `memory_store`, `ask_operator`, `plan_patch`, `delegate_task`, `skill_load`, `triage_finding` |
+| pentester | active verification inside scope | `port_scan`, `dir_bruteforce`, `http_request`, `host_nmap`, `host_nikto`, `host_tcpdump`, `host_testssl`, `host_gobuster`, `host_sqlmap`\*, `host_hydra`\*, `host_nuclei`\*, `host_msfconsole`\*, `host_john`\*, `host_amass`\*, `host_getuserspns`\*, `host_getnpusers`\*, `host_crackmapexec`\*, `host_bloodhound`\*, `host_kubehunter`\*, `cloud_bucket_check`, `container_expose_check`, `memory_search`, `memory_store`, `ask_operator`, `plan_patch`, `delegate_task`, `skill_load`, `triage_finding` |
 | reflector | judges evidence quality and confidence of every finding | `memory_search`, `ask_operator`, `plan_patch` |
 
 \* requires `--offensive`.
@@ -340,7 +341,7 @@ tool it did not already have.
 **In-process tools.** These run as native Rust code without a child process,
 so host-tool sandboxing does not apply: `port_scan`, `dns_lookup`,
 `subdomain_enum` (passive certificate-transparency lookup through crt.sh),
-`http_probe`, `tls_inspect`, `waf_fingerprint` (matches CDN and WAF
+`http_probe`, `http_request` (one scoped request with custom method, headers, cookies, and body; state-changing methods require `--offensive`), `web_crawl` (bounded same-scope route/parameter/script/form mapping), `js_analyze` (bundle/source-map endpoint and secret extraction), `tls_inspect`, `waf_fingerprint` (matches CDN and WAF
 signatures in one ordinary response; use it before treating a zero-finding
 `sqlmap` or `nuclei` result as a clean application, because a silent WAF
 block can look the same), `secret_scan` (finds credential-shaped strings in

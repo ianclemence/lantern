@@ -131,7 +131,7 @@ lantern doctor
   disk      : 6.55 GB free of 30.79 GB (floor keeps 0.0 GB free)
   generation: deepseek / deepseek-flash @ https://api.deepseek.com [ok]
   embeddings: ollama nomic-embed-text @ http://127.0.0.1:11434 - 768-dim
-  tools     : 21 native, allowlist: nmap sqlmap nikto hydra tcpdump nuclei msfconsole john bwrap testssl.sh gobuster amass GetUserSPNs.py GetNPUsers.py crackmapexec bloodhound-python kube-hunter
+  tools     : 26 native, allowlist: nmap sqlmap nikto hydra tcpdump nuclei msfconsole john bwrap testssl.sh gobuster amass GetUserSPNs.py GetNPUsers.py crackmapexec bloodhound-python kube-hunter
   runtime   : concurrency 3 | task timeout 120s | child 512 MB / 60 CPU-s | token budget 6000
   warnings  : none
 ```

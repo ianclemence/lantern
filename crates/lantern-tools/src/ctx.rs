@@ -31,6 +31,9 @@ pub struct ToolCtx {
     /// attempts, failures included.
     pub tool_calls: Arc<std::sync::atomic::AtomicUsize>,
     pub http: reqwest::Client,
+    /// Same client policy, but a redirect is returned to the caller. Auth
+    /// testing needs to see the 3xx, its `Location`, and its `Set-Cookie`.
+    pub http_no_redirect: reqwest::Client,
     pub embedder: Arc<dyn Embedder>,
 }
 
@@ -58,6 +61,13 @@ impl ToolCtx {
             .user_agent(config.user_agent.clone())
             .build()
             .context("building http client")?;
+        let http_no_redirect = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(20))
+            .connect_timeout(std::time::Duration::from_secs(8))
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent(config.user_agent.clone())
+            .build()
+            .context("building non-following http client")?;
 
         let embedder = embedder_from(&config.embed);
 
@@ -73,6 +83,7 @@ impl ToolCtx {
             plan: Arc::new(std::sync::Mutex::new(Vec::new())),
             tool_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             http,
+            http_no_redirect,
             embedder,
         })
     }

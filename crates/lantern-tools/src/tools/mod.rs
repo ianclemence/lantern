@@ -13,6 +13,8 @@ pub mod dns;
 pub mod graphql_introspect;
 pub mod host;
 pub mod http_probe;
+pub mod http_request;
+pub mod js_analyze;
 pub mod knowledge;
 pub mod plan;
 pub mod port_scan;
@@ -23,6 +25,7 @@ pub mod subdomains;
 pub mod tls_inspect;
 pub mod triage;
 pub mod waf_fingerprint;
+pub mod web_crawl;
 pub mod whois;
 pub mod wordlist;
 
@@ -46,6 +49,25 @@ pub fn opt_str_field(input: &serde_json::Value, key: &str) -> Option<String> {
 
 pub fn opt_u64(input: &serde_json::Value, key: &str, default: u64) -> u64 {
     input.get(key).and_then(|v| v.as_u64()).unwrap_or(default)
+}
+
+/// Header map as a JSON object, combining repeated headers with `, `.
+pub(crate) fn headers_json(headers: &reqwest::header::HeaderMap) -> serde_json::Value {
+    let mut map = serde_json::Map::new();
+    for (name, value) in headers.iter() {
+        let key = name.as_str().to_ascii_lowercase();
+        let value = value.to_str().unwrap_or("").to_string();
+        match map.get_mut(&key) {
+            Some(serde_json::Value::String(existing)) => {
+                existing.push_str(", ");
+                existing.push_str(&value);
+            }
+            _ => {
+                map.insert(key, serde_json::Value::String(value));
+            }
+        }
+    }
+    serde_json::Value::Object(map)
 }
 
 /// Unique temp data root per test (process id + test thread name), so parallel
@@ -83,6 +105,13 @@ pub(crate) fn test_ctx_scoped(scope: &str) -> ToolCtx {
     config.paths = Paths::new(root);
     config.paths.ensure().expect("dirs");
     let db = Db::open(&config.paths.db()).expect("db");
+    let flow_id = format!("flw_test_{}", std::process::id());
+    let _ = db.create_flow(
+        &flow_id,
+        "example.com",
+        "example.com",
+        &serde_json::json!({"test": true}),
+    );
     let budget = Budget::new(config.data_cap_bytes, 0);
     let scope = Scope::parse(scope).expect("scope");
     ToolCtx::new(
@@ -90,7 +119,7 @@ pub(crate) fn test_ctx_scoped(scope: &str) -> ToolCtx {
         Arc::new(db),
         Arc::new(budget),
         Arc::new(scope),
-        Some(format!("flw_test_{}", std::process::id())),
+        Some(flow_id),
         true,
     )
     .expect("ctx")

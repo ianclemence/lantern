@@ -14,7 +14,7 @@ and can be run individually.
 | Fixed defect | Invariant | Test |
 |---|---|---|
 | CIDR scope bypass (`69341b2`) | A CIDR target is allowed iff the whole target range is inside one declared network; a plain address is allowed iff the reference bit test says so. | `cidr_target_is_a_subset`, `ipv4_membership_is_exact`, `ipv6_membership_is_exact` |
-| Scope render drift | Reparsing `Scope::render()` accepts exactly the same probes as the original. | `render_round_trip_preserves_membership` |
+| Scope render drift | Re-parsing `Scope::render()` accepts exactly the same probes as the original. | `render_round_trip_preserves_membership` |
 | Wildcard over-match | `*.example.com` covers the apex and true subdomains, never `notexample.com` or `example.com.evil`. | `wildcard_matches_apex_and_subdomains_only` |
 | URL/port/trailing-dot shape | A URL, a port, or the DNS root dot never changes scope membership. | `fqdn_and_url_shapes_do_not_change_membership` |
 | Flow-id collision (`c43acbf`) | The id encoding is injective over `(millis, pid, counter)` and preserves tuple order as text order. | `id_encoding_is_injective`, `id_order_matches_tuple_order` |
@@ -36,7 +36,7 @@ and can be run individually.
 | Embedding failure (`0.1.7`) | A dead embedder degrades to keyword recall and is not retried for the rest of the process. | `a_dead_embedder_falls_back_to_keywords_once` |
 | Schema migration (`0.1.7`) | Reopening a database is idempotent, leaves `user_version` current, and keeps every flow. | `reopening_is_idempotent` |
 | Retention (`0.1.7`) | Compression and deletion touch only expired artifacts and never remove live ones. | `compress_then_delete_artifacts`, `artifacts_expiry_query` |
-| Orphan tool reply (`bf397e5`) | A rendered window starts with the system prompt, never a bare tool reply, and keeps every request/reply pair. | `render_keeps_the_system_prompt_and_never_opens_with_a_reply`, `summarising_never_leaves_an_orphan_and_keeps_recent` |
+| Orphan tool reply (`bf397e5`) | A rendered window starts with the system prompt, never a bare tool reply, and keeps every request/reply pair. | `render_keeps_the_system_prompt_and_never_opens_with_a_reply`, `summarizing_never_leaves_an_orphan_and_keeps_recent` |
 | Context budget | The rendered request fits the configured token budget. | `render_stays_inside_the_budget` |
 | Tool-output clipping | A clipped string keeps the tail and never splits UTF-8. | `clip_keeps_the_tail_and_never_splits_utf8` |
 | HTTP body cap | A body is never buffered past the cap; truncation is reported exactly when the body is larger. | `every_body_cap_pair_is_bounded` |

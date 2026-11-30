@@ -18,7 +18,7 @@
 
 use crate::registry::{Tool, ToolOutput};
 use regex::Regex;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::sync::OnceLock;
 
 /// Text larger than this is almost certainly a whole bundle, not the
@@ -111,6 +111,37 @@ fn mask(s: &str) -> String {
     format!("{head}…({} chars)…{tail}", chars.len())
 }
 
+/// One credential-shaped match. The value is already masked; it is never the
+/// live secret.
+#[derive(Debug, Clone)]
+pub struct SecretFinding {
+    pub kind: &'static str,
+    pub masked: String,
+    pub length: usize,
+    pub offset: usize,
+}
+
+/// Scan text for credential shapes. Shared by the `secret_scan` tool and the
+/// JavaScript analyzer so both report the same signatures.
+pub fn scan_text(text: &str) -> Vec<SecretFinding> {
+    let mut findings = Vec::new();
+    for (kind, re) in compiled() {
+        for m in re.find_iter(text) {
+            let matched = m.as_str();
+            findings.push(SecretFinding {
+                kind,
+                masked: mask(matched),
+                length: matched.chars().count(),
+                offset: m.start(),
+            });
+            if findings.len() >= 200 {
+                return findings;
+            }
+        }
+    }
+    findings
+}
+
 pub struct SecretScan;
 
 impl Tool for SecretScan {
@@ -153,26 +184,7 @@ impl Tool for SecretScan {
             }
             let source = super::opt_str_field(&input, "source").unwrap_or_default();
 
-            let mut findings = Vec::new();
-            for (kind, re) in compiled() {
-                for m in re.find_iter(&text) {
-                    // The "heuristic" assignment patterns capture a group for
-                    // the value; everything else matches the whole token.
-                    let matched = m.as_str();
-                    findings.push(json!({
-                        "kind": kind,
-                        "masked": mask(matched),
-                        "length": matched.chars().count(),
-                        "offset": m.start(),
-                    }));
-                    if findings.len() >= 200 {
-                        break;
-                    }
-                }
-                if findings.len() >= 200 {
-                    break;
-                }
-            }
+            let findings = scan_text(&text);
 
             let summary = if findings.is_empty() {
                 format!(
@@ -185,10 +197,7 @@ impl Tool for SecretScan {
                 )
             } else {
                 let kinds: Vec<&str> = {
-                    let mut k: Vec<&str> = findings
-                        .iter()
-                        .filter_map(|f| f.get("kind").and_then(|v| v.as_str()))
-                        .collect();
+                    let mut k: Vec<&str> = findings.iter().map(|f| f.kind).collect();
                     k.sort_unstable();
                     k.dedup();
                     k
@@ -206,9 +215,20 @@ impl Tool for SecretScan {
             };
 
             let ok = findings.is_empty();
+            let findings_json: Vec<Value> = findings
+                .iter()
+                .map(|f| {
+                    json!({
+                        "kind": f.kind,
+                        "masked": f.masked,
+                        "length": f.length,
+                        "offset": f.offset,
+                    })
+                })
+                .collect();
             Ok(ToolOutput::new(
                 summary,
-                json!({"source": source, "findings": findings}),
+                json!({"source": source, "findings": findings_json}),
                 // `ok: false` here does not mean the call failed - it means
                 // there is something worth the reflector role's attention,
                 // the same convention host-tool adapters use for "ran fine,

@@ -110,7 +110,7 @@ impl Tool for HttpProbe {
                 )
                 .header("Accept-Language", "en-US,en;q=0.8")
                 .build()?;
-            let request_headers = headers_json(req.headers());
+            let request_headers = super::headers_json(req.headers());
 
             let resp = match ctx.http.execute(req).await {
                 Ok(r) => r,
@@ -199,7 +199,7 @@ impl Tool for HttpProbe {
                 tech.push(x);
             }
 
-            let response_headers = headers_json(&headers);
+            let response_headers = super::headers_json(&headers);
             let content_type = header_str("content-type").unwrap_or_default();
             let traffic_id = ctx
                 .capture_http(
@@ -260,24 +260,6 @@ impl Tool for HttpProbe {
             ))
         })
     }
-}
-
-fn headers_json(headers: &reqwest::header::HeaderMap) -> serde_json::Value {
-    let mut map = serde_json::Map::new();
-    for (name, value) in headers.iter() {
-        let key = name.as_str().to_ascii_lowercase();
-        let value = value.to_str().unwrap_or("").to_string();
-        match map.get_mut(&key) {
-            Some(serde_json::Value::String(existing)) => {
-                existing.push_str(", ");
-                existing.push_str(&value);
-            }
-            _ => {
-                map.insert(key, serde_json::Value::String(value));
-            }
-        }
-    }
-    serde_json::Value::Object(map)
 }
 
 #[cfg(test)]

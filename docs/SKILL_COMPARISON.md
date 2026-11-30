@@ -228,7 +228,8 @@ external web/API focus, and methods that work with the native toolset.
 ## Validation and adaptation
 
 - The four upstream files with engagement-specific target data were
-  sanitized before copying (Docker, JWT, GitLab, Zimbra).
+  sanitized in the clone (Docker, JWT, GitLab, Zimbra); none of those four was
+  selected for embedding.
 - `STUDY.md` was dropped from the clone: it described an older 146-skill
   catalog and was stale, unlinked, Portuguese-only, and missing the
   authorization disclaimer.

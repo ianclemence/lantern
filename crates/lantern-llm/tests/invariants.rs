@@ -92,7 +92,7 @@ proptest! {
     }
 
     #[test]
-    fn summarising_never_leaves_an_orphan_and_keeps_recent(
+    fn summarizing_never_leaves_an_orphan_and_keeps_recent(
         ops in prop::collection::vec((0u8..4, 0u8..8), 1..80),
     ) {
         let mut cw = transcript(ops);

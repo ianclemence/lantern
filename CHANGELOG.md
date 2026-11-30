@@ -4,6 +4,40 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.5.0] - 2026-11-30
+
+### Added
+
+- **`http_request`:** one scoped request with a custom method, headers,
+  cookies, body, redirect policy, and evidence capture. This closes the gap
+  between read-only `http_probe` and authentication, authorization, session,
+  OAuth, SAML, MFA, and framework validation. GET/HEAD/OPTIONS work in
+  reconnaissance; state-changing methods require `--offensive`.
+- **`web_crawl`:** bounded same-scope crawling that maps links, forms, query
+  parameters, scripts, source maps, and API candidates. Every page is captured
+  as evidence; external hosts are reported but never fetched.
+- **`js_analyze`:** fetches a JavaScript bundle or source map and maps
+  endpoints, API calls, source files, and credential-shaped strings. Secrets
+  are masked through the shared `secret_scan` signatures.
+- **`docs/CAPABILITY_MATRIX.md`:** maps each advertised capability to its
+  native tools, embedded playbooks, evidence path, and limits.
+
+### Changed
+
+- Researcher gains all three tools; pentester gains `http_request` for
+  active validation without carrying discovery-only schemas.
+- `http_request` checks a custom `Host` header against the scope as well as the
+  URL authority, so a vhost probe cannot slip an out-of-scope name past the
+  gate.
+- Native tool count in the getting-started example is 26.
+
+### Fixed
+
+- Consolidated the duplicate header-to-JSON helpers in `http_probe` and
+  `http_request` onto one shared helper.
+- Capped crawl form and error lists so a hostile page cannot grow one tool
+  response without bound.
+
 ## [0.4.0] - 2026-11-30
 
 ### Added
@@ -33,7 +67,8 @@ entry for the version being released, so the heading format matters:
 ### Fixed
 
 - Sanitized the four upstream playbooks that carried engagement-derived
-  target names, a private address, or a PII statistic before embedding them.
+  target names, a private address, or a PII statistic in the cloned source;
+  none of those four was selected for embedding.
 - Dropped the upstream `STUDY.md`: it described a 146-skill snapshot, was
   unlinked, was written in Portuguese, and lacked the authorization
   disclaimer.
@@ -98,7 +133,7 @@ these numbers cover the local work the engine controls.
 ### Fixed
 
 - Esc and Ctrl-C cancel the fixed pipeline's role, delegated, summarization,
-  and tool calls as well. v0.2.3 cancelled the planning phases and the
+  and tool calls as well. v0.2.3 canceled the planning phases and the
   autonomous engine; this completes the fix for `/auto off`.
 
 ## [0.2.3] - 2026-11-29
