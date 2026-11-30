@@ -107,7 +107,7 @@ pub fn render(source: &str, width: usize, theme: Theme) -> Vec<StyledLine> {
             };
             let cont = vec![Span::styled("  ", Style::default())];
             let spans = inline(content, style, theme);
-            out.extend(wrap(spans, width, prefix, cont, theme));
+            out.extend(wrap(spans, width, prefix, cont));
             continue;
         }
 
@@ -132,7 +132,7 @@ pub fn render(source: &str, width: usize, theme: Theme) -> Vec<StyledLine> {
             let prefix = vec![Span::styled("▏ ", Style::default().fg(theme.accent))];
             let cont = vec![Span::styled("  ", Style::default())];
             let spans = inline(content, style, theme);
-            out.extend(wrap(spans, width, prefix, cont, theme));
+            out.extend(wrap(spans, width, prefix, cont));
             continue;
         }
 
@@ -149,7 +149,7 @@ pub fn render(source: &str, width: usize, theme: Theme) -> Vec<StyledLine> {
                 Style::default(),
             )];
             let spans = inline(content, base(theme), theme);
-            out.extend(wrap(spans, width, prefix, cont, theme));
+            out.extend(wrap(spans, width, prefix, cont));
             continue;
         }
 
@@ -166,7 +166,7 @@ pub fn render(source: &str, width: usize, theme: Theme) -> Vec<StyledLine> {
                 Style::default(),
             )];
             let spans = inline(content, base(theme), theme);
-            out.extend(wrap(spans, width, prefix, cont, theme));
+            out.extend(wrap(spans, width, prefix, cont));
             continue;
         }
 
@@ -177,7 +177,7 @@ pub fn render(source: &str, width: usize, theme: Theme) -> Vec<StyledLine> {
         }
 
         let spans = inline(trimmed, base(theme), theme);
-        out.extend(wrap(spans, width, Vec::new(), Vec::new(), theme));
+        out.extend(wrap(spans, width, Vec::new(), Vec::new()));
     }
     if out.is_empty() {
         out.push(StyledLine::default());
@@ -363,7 +363,6 @@ fn wrap(
     width: usize,
     first_prefix: Vec<Span<'static>>,
     cont_prefix: Vec<Span<'static>>,
-    _theme: Theme,
 ) -> Vec<StyledLine> {
     let words = split_words(&spans);
     let (first_prefix, first_w) = clip_prefix(first_prefix, width.saturating_sub(2));
@@ -434,6 +433,16 @@ fn wrap(
     }
     lines.push(StyledLine { spans: cur });
     lines
+}
+
+/// Wrap already-styled spans to `width`. Event rows use this so a tool name,
+/// target, severity and duration keep their own colours while the paragraph
+/// logic handles continuation lines.
+pub fn wrap_spans(spans: Vec<Span<'static>>, width: usize) -> Vec<StyledLine> {
+    if spans.is_empty() {
+        return vec![StyledLine::default()];
+    }
+    wrap(spans, width.max(8), Vec::new(), Vec::new())
 }
 
 fn inline(text: &str, base: Style, theme: Theme) -> Vec<Span<'static>> {

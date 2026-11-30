@@ -56,6 +56,7 @@ and can be run individually.
 | Missing security headers (`0.6.0`) | A 200 response missing X-Content-Type-Options, Referrer-Policy or Permissions-Policy becomes an informational finding bound to its traffic; no missing-header list means no finding. | `missing_security_headers_become_an_informational_finding` |
 | Markdown safety (`0.6.0`) | Arbitrary text renders without panic and no rendered line exceeds the requested column; fences never leak as source markers. | `rendering_is_total_and_width_bounded`, `fenced_code_never_leaks_a_marker` |
 | Report location (`0.6.0`) | A source checkout publishes into its gitignored `reports/` directory; an explicit `LANTERN_REPORTS_DIR` always wins; the path resolver never changes the file name. | `published_reports_are_visible_and_named_for_the_target` |
+| Structured autonomous rows | Model-step counters never enter the transcript; a tool call is one row from start to finish; a worker finish merges with its start; repeated findings keep the first title. | `autonomous_events_render_as_typed_rows`, `repeated_findings_keep_their_title` |
 
 ## Counterexamples the properties found
 

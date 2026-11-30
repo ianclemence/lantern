@@ -488,6 +488,14 @@ enum Kind {
     Success,
     Error,
     Finding,
+    Intent,
+    Fact,
+    Plan,
+    Worker,
+    Proof,
+    Goal,
+    Retest,
+    Steer,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
@@ -500,6 +508,27 @@ enum Status {
     Failed,
 }
 
+/// Structured fields for one autonomous-graph event. The transcript keeps the
+/// type and worker/tool identity separate from the human text so each line can
+/// be rendered as a labelled row rather than a raw event log.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+struct EntryMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    worker: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tool: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    severity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    detail: Option<String>,
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct Entry {
     kind: Kind,
@@ -509,6 +538,8 @@ struct Entry {
     /// Optional speaker label (the role that produced an assistant block).
     #[serde(default)]
     tag: Option<String>,
+    #[serde(default)]
+    meta: EntryMeta,
 }
 
 impl Entry {
@@ -518,6 +549,7 @@ impl Entry {
             text: text.into(),
             status: Status::Idle,
             tag: None,
+            meta: EntryMeta::default(),
         }
     }
 
@@ -527,18 +559,27 @@ impl Entry {
             text: text.into(),
             status: Status::Running,
             tag: None,
+            meta: EntryMeta::default(),
         }
     }
 
     fn glyph(&self) -> (&'static str, Color, &'static str) {
         match self.kind {
-            Kind::User => ("❯", ACCENT, "you"),
-            Kind::Assistant => ("◆", GREEN, "lantern"),
-            Kind::System => ("·", MUTED, "system"),
-            Kind::Tool => ("→", AMBER, "tool"),
-            Kind::Success => ("✓", GREEN, "done"),
-            Kind::Error => ("!", RED, "error"),
-            Kind::Finding => ("▲", RED, "finding"),
+            Kind::User => ("❯", ACCENT, "YOU"),
+            Kind::Assistant => ("◆", GREEN, "LANTERN"),
+            Kind::System => ("·", MUTED, "SYSTEM"),
+            Kind::Tool => ("→", AMBER, "TOOL"),
+            Kind::Success => ("✓", GREEN, "DONE"),
+            Kind::Error => ("!", RED, "ERROR"),
+            Kind::Finding => ("▲", RED, "FINDING"),
+            Kind::Intent => ("▸", ACCENT, "TASK"),
+            Kind::Fact => ("·", MUTED, "FACT"),
+            Kind::Plan => ("◇", MUTED, "PLAN"),
+            Kind::Worker => ("┌", ACCENT, "WORKER"),
+            Kind::Proof => ("✓", GREEN, "PROOF"),
+            Kind::Goal => ("◆", ACCENT, "GOAL"),
+            Kind::Retest => ("↻", AMBER, "RETEST"),
+            Kind::Steer => ("❯", AMBER, "STEER"),
         }
     }
 }
@@ -698,6 +739,9 @@ struct Ui {
     /// entry on every 50 ms tick made a long session spend its time in
     /// Unicode-width measurement instead of drawing.
     wrap_cache: Option<WrapCache>,
+    /// Finding id -> title, so a later "already recorded" event can still
+    /// name the issue instead of only printing a row id.
+    finding_titles: Vec<(i64, String)>,
 }
 
 impl Ui {
@@ -739,6 +783,7 @@ impl Ui {
             streaming: false,
             startup,
             wrap_cache: None,
+            finding_titles: Vec::new(),
         }
     }
 
@@ -817,6 +862,183 @@ impl Ui {
             self.entries.remove(0);
         }
         self.follow = true;
+    }
+
+    fn push_entry(&mut self, entry: Entry) {
+        self.entries.push(entry);
+        while self.entries.len() > ENTRY_CAP {
+            self.entries.remove(0);
+        }
+        self.follow = true;
+    }
+
+    /// One structured autonomous event. The engine sends a stable label plus
+    /// already-human text; parsing it here keeps the wire format unchanged
+    /// while the transcript gets typed rows, merged tool calls, and a readable
+    /// finding/worker/intent vocabulary.
+    fn auto_event(&mut self, label: &str, text: &str, ok: bool) {
+        match label {
+            // The model-step counter is already shown in the activity bar.
+            // A transcript row that just says "model: step 86" is noise.
+            "model" => {}
+            "tool" => self.auto_tool(text, ok),
+            "worker" => self.auto_worker(text, ok),
+            "finding" => self.auto_finding(text, ok),
+            "intent" => self.auto_row(Kind::Intent, text),
+            "fact" => self.auto_row(Kind::Fact, text),
+            "goal" => self.auto_row(Kind::Goal, text),
+            "plan" => self.auto_plain(Kind::Plan, text),
+            "proof" => self.auto_row(Kind::Proof, text),
+            "retest" => self.auto_row(Kind::Retest, text),
+            "steer" => {
+                self.seal_stream();
+                self.trail.push(format!("❯ {}", clip(text, 48)));
+                self.push(Kind::Steer, text.to_string());
+            }
+            _ => self.auto_plain(if ok { Kind::System } else { Kind::Error }, text),
+        }
+    }
+
+    fn auto_plain(&mut self, kind: Kind, text: &str) {
+        self.seal_stream();
+        self.trail.push(format!("· {}", clip(text, 48)));
+        self.push(kind, text.to_string());
+    }
+
+    fn auto_row(&mut self, kind: Kind, text: &str) {
+        self.seal_stream();
+        let (id, body) = parse_event_id(text);
+        // Planner intent titles often start "Advance goal #N: <goal>". The
+        // goal text is already visible above; the row should name the action.
+        let body = if kind == Kind::Intent {
+            body.strip_prefix("Advance goal ")
+                .and_then(|rest| rest.split_once(": "))
+                .map(|(_, title)| title)
+                .unwrap_or(body)
+        } else {
+            body
+        };
+        let limit = if kind == Kind::Intent { 110 } else { 160 };
+        let mut entry = Entry::new(kind, clip(body, limit));
+        entry.meta.id = id;
+        self.trail.push(format!("· {}", clip(body, 48)));
+        self.push_entry(entry);
+    }
+
+    fn auto_tool(&mut self, text: &str, ok: bool) {
+        if let Some((worker, tool, target)) = parse_tool_start(text) {
+            self.seal_stream();
+            let mut entry = Entry::running(Kind::Tool, String::new());
+            entry.tag = Some(worker.clone());
+            entry.meta.worker = Some(worker);
+            entry.meta.tool = Some(tool.clone());
+            if !target.is_empty() {
+                entry.meta.target = Some(target);
+            }
+            self.trail.push(format!("→ {tool}"));
+            self.push_entry(entry);
+            return;
+        }
+        if let Some((worker, tool, duration_ms, detail)) = parse_tool_finish(text, ok) {
+            // A tool has one row for its whole life. Replace the running row
+            // in place when it finishes; fall back to a new row if the start
+            // was evicted or never arrived.
+            let found = self.entries.iter_mut().rev().find(|e| {
+                e.kind == Kind::Tool
+                    && e.status == Status::Running
+                    && e.meta.worker.as_deref() == Some(worker.as_str())
+                    && e.meta.tool.as_deref() == Some(tool.as_str())
+            });
+            if let Some(entry) = found {
+                entry.status = if ok { Status::Done } else { Status::Failed };
+                entry.meta.duration_ms = duration_ms;
+                if !ok {
+                    entry.text = detail;
+                }
+            } else {
+                let mut entry = Entry::new(Kind::Tool, if ok { String::new() } else { detail });
+                entry.status = if ok { Status::Done } else { Status::Failed };
+                entry.tag = Some(worker.clone());
+                entry.meta.worker = Some(worker);
+                entry.meta.tool = Some(tool.clone());
+                entry.meta.duration_ms = duration_ms;
+                self.push_entry(entry);
+            }
+            let mark = if ok { "✓" } else { "!" };
+            self.trail
+                .push(format!("{mark} {tool}{}", duration_suffix(duration_ms)));
+            return;
+        }
+        self.auto_plain(if ok { Kind::System } else { Kind::Error }, text);
+    }
+
+    fn auto_worker(&mut self, text: &str, ok: bool) {
+        if let Some((worker, id, status, detail)) = parse_worker_finish(text) {
+            let found = self.entries.iter_mut().rev().find(|e| {
+                e.kind == Kind::Worker
+                    && e.status == Status::Running
+                    && e.meta.worker.as_deref() == Some(worker.as_str())
+            });
+            if let Some(entry) = found {
+                entry.status = if ok { Status::Done } else { Status::Failed };
+                entry.meta.id = Some(id);
+                entry.meta.detail = Some(detail);
+            } else {
+                let mut entry = Entry::new(Kind::Worker, status);
+                entry.status = if ok { Status::Done } else { Status::Failed };
+                entry.meta.worker = Some(worker.clone());
+                entry.meta.id = Some(id);
+                entry.meta.detail = Some(detail);
+                entry.tag = Some(worker);
+                self.push_entry(entry);
+            }
+            self.trail
+                .push(format!("{} worker finished", if ok { "✓" } else { "!" }));
+            return;
+        }
+        if let Some((worker, id, title)) = parse_worker_start(text) {
+            self.seal_stream();
+            let mut entry = Entry::running(Kind::Worker, clip(&title, 160));
+            entry.tag = Some(worker.clone());
+            entry.meta.worker = Some(worker.clone());
+            entry.meta.id = Some(id);
+            self.trail.push(format!("┌ {worker} · intent #{id}"));
+            self.push_entry(entry);
+            return;
+        }
+        self.auto_plain(if ok { Kind::System } else { Kind::Error }, text);
+    }
+
+    fn auto_finding(&mut self, text: &str, ok: bool) {
+        self.seal_stream();
+        let (id, body) = parse_event_id(text);
+        let mut entry = Entry::new(Kind::Finding, body.to_string());
+        entry.status = if ok { Status::Done } else { Status::Failed };
+        entry.meta.id = id;
+        if body.contains("already recorded") {
+            if let Some(id) = id {
+                if let Some((_, title)) = self.finding_titles.iter().find(|(fid, _)| *fid == id) {
+                    entry.text = title.clone();
+                }
+            }
+            entry.meta.detail = Some(body.to_string());
+        } else {
+            let (title, severity) = split_severity(body);
+            entry.text = title;
+            entry.meta.severity = severity;
+            if let Some(id) = id {
+                self.finding_titles.push((id, entry.text.clone()));
+            }
+        }
+        self.trail.push(format!(
+            "▲ {}",
+            entry
+                .meta
+                .id
+                .map(|id| format!("#{id} {}", clip(&entry.text, 36)))
+                .unwrap_or_else(|| clip(&entry.text, 44))
+        ));
+        self.push_entry(entry);
     }
 
     /// Apply one progress event: a live transcript line plus the sidebar
@@ -977,23 +1199,114 @@ impl Ui {
                 self.push(Kind::System, delegate_finished_line(steps, error));
             }
             ProgressEvent::Auto { label, text, ok } => {
-                let kind = match label.as_str() {
-                    "finding" => Kind::Finding,
-                    "proof" => Kind::Success,
-                    "tool" | "worker" => Kind::Tool,
-                    _ => Kind::System,
-                };
-                self.trail.push(format!("{label}: {}", clip(&text, 48)));
-                self.push(
-                    if ok { kind } else { Kind::Error },
-                    format!("{label}: {text}"),
-                );
+                self.auto_event(&label, &text, ok);
             }
         }
         while self.trail.len() > TRAIL_CAP {
             self.trail.remove(0);
         }
     }
+}
+
+/// `#42 rest of the text` -> `(Some(42), "rest of the text")`.
+fn parse_event_id(text: &str) -> (Option<i64>, &str) {
+    let Some(rest) = text.strip_prefix('#') else {
+        return (None, text);
+    };
+    let digits = rest.chars().take_while(|c| c.is_ascii_digit()).count();
+    if digits == 0 {
+        return (None, text);
+    }
+    let id = rest[..digits].parse().ok();
+    let body = rest[digits..].trim_start_matches([' ', '·']).trim_start();
+    (id, body)
+}
+
+/// `worker-1 → http_probe nida.go.tz`
+fn parse_tool_start(text: &str) -> Option<(String, String, String)> {
+    let (worker, rest) = text.split_once(" → ")?;
+    let (tool, target) = rest.split_once(' ').unwrap_or((rest, ""));
+    Some((
+        worker.trim().to_string(),
+        tool.trim().to_string(),
+        target.trim().to_string(),
+    ))
+}
+
+/// `worker-1 ✓ http_probe · 1439ms` or `worker-1 ! http_probe: error`.
+fn parse_tool_finish(text: &str, ok: bool) -> Option<(String, String, Option<u64>, String)> {
+    let (worker, rest) = if ok {
+        text.split_once(" ✓ ")?
+    } else {
+        text.split_once(" ! ")?
+    };
+    let (tool, tail) = if ok {
+        rest.split_once(" · ").unwrap_or((rest, ""))
+    } else {
+        rest.split_once(':').unwrap_or((rest, ""))
+    };
+    let duration_ms = tail
+        .trim()
+        .strip_suffix("ms")
+        .and_then(|n| n.trim().parse::<u64>().ok());
+    Some((
+        worker.trim().to_string(),
+        tool.trim().to_string(),
+        duration_ms,
+        tail.trim().to_string(),
+    ))
+}
+
+/// `worker-1 · #97 Some intent title`
+fn parse_worker_start(text: &str) -> Option<(String, i64, String)> {
+    let (worker, rest) = text.split_once(" · #")?;
+    let digits = rest.chars().take_while(|c| c.is_ascii_digit()).count();
+    if digits == 0 {
+        return None;
+    }
+    let id = rest[..digits].parse().ok()?;
+    let title = rest[digits..].trim();
+    Some((worker.trim().to_string(), id, title.to_string()))
+}
+
+/// `worker-1 · #97 done · 18 tool(s), 0 fact(s)`
+fn parse_worker_finish(text: &str) -> Option<(String, i64, String, String)> {
+    let (worker, rest) = text.split_once(" · #")?;
+    let digits = rest.chars().take_while(|c| c.is_ascii_digit()).count();
+    if digits == 0 {
+        return None;
+    }
+    let id = rest[..digits].parse().ok()?;
+    let tail = rest[digits..].trim();
+    let (status, counts) = tail.split_once(" · ")?;
+    if status != "done" && status != "blocked" {
+        return None;
+    }
+    Some((
+        worker.trim().to_string(),
+        id,
+        status.to_string(),
+        counts.trim().to_string(),
+    ))
+}
+
+/// Split a trailing ` (info|low|medium|high|critical)` from a finding title.
+fn split_severity(text: &str) -> (String, Option<String>) {
+    const LEVELS: &[&str] = &["critical", "high", "medium", "low", "info"];
+    if let Some((title, level)) = text.rsplit_once(" (") {
+        if let Some(level) = level.strip_suffix(')') {
+            let level = level.trim().to_ascii_lowercase();
+            if LEVELS.contains(&level.as_str()) {
+                return (title.trim().to_string(), Some(level));
+            }
+        }
+    }
+    (text.to_string(), None)
+}
+
+fn duration_suffix(ms: Option<u64>) -> String {
+    ms.map(|ms| format!(" · {}", duration(ms)))
+        .unwrap_or_default()
 }
 
 /// Insert a bracketed-paste payload at the composer cursor. A paste is an
@@ -1595,6 +1908,14 @@ fn kind_code(kind: Kind) -> u8 {
         Kind::Success => 4,
         Kind::Error => 5,
         Kind::Finding => 6,
+        Kind::Intent => 7,
+        Kind::Fact => 8,
+        Kind::Plan => 9,
+        Kind::Worker => 10,
+        Kind::Proof => 11,
+        Kind::Goal => 12,
+        Kind::Retest => 13,
+        Kind::Steer => 14,
     }
 }
 
@@ -1632,12 +1953,157 @@ fn transcript_fingerprint(ui: &Ui, width: usize, compact: bool) -> u64 {
     h
 }
 
+fn severity_style(level: Option<&str>) -> (Style, String) {
+    let level = level.unwrap_or("info").to_ascii_uppercase();
+    let color = match level.as_str() {
+        "CRITICAL" | "HIGH" => RED,
+        "MEDIUM" => AMBER,
+        "LOW" => LINK,
+        _ => MUTED,
+    };
+    (
+        Style::default().fg(color).add_modifier(Modifier::BOLD),
+        level,
+    )
+}
+
+fn detail_short(detail: &str) -> Option<String> {
+    let digits = detail
+        .split("bound ")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .filter(|n| n.chars().all(|c| c.is_ascii_digit()));
+    match digits {
+        Some(n) => Some(format!("+{n} exchange(s)")),
+        None => Some(detail.to_string()),
+    }
+}
+
+/// Typed, multi-colour body for one autonomous event. Returning an empty vec
+/// means "render this as a literal line" (user text, system notices, failures).
+fn event_spans(entry: &Entry) -> Vec<Span<'static>> {
+    let dim = Style::default().fg(DIM);
+    let muted = Style::default().fg(MUTED);
+    let accent = Style::default().fg(ACCENT).add_modifier(Modifier::BOLD);
+    let text = Style::default().fg(TEXT);
+    let sep = || Span::styled(" · ", Style::default().fg(DIM));
+    let mut out: Vec<Span<'static>> = Vec::new();
+    match entry.kind {
+        Kind::Tool => {
+            if let Some(worker) = &entry.meta.worker {
+                out.push(Span::styled(worker.clone(), muted));
+                out.push(sep());
+            }
+            if let Some(tool) = &entry.meta.tool {
+                out.push(Span::styled(tool.clone(), accent));
+            } else if !entry.text.is_empty() {
+                out.push(Span::styled(entry.text.clone(), text));
+            }
+            if let Some(target) = &entry.meta.target {
+                out.push(sep());
+                out.push(Span::styled(target.clone(), text));
+            }
+            if let Some(ms) = entry.meta.duration_ms {
+                out.push(sep());
+                out.push(Span::styled(duration(ms), muted));
+            }
+            if entry.status == Status::Failed && !entry.text.is_empty() {
+                out.push(sep());
+                out.push(Span::styled(entry.text.clone(), Style::default().fg(RED)));
+            }
+        }
+        Kind::Finding => {
+            let (severity_style, level) = severity_style(entry.meta.severity.as_deref());
+            out.push(Span::styled(level, severity_style));
+            if let Some(id) = entry.meta.id {
+                out.push(sep());
+                out.push(Span::styled(format!("#{id}"), dim));
+            }
+            if !entry.text.is_empty() {
+                out.push(sep());
+                out.push(Span::styled(
+                    clip(&entry.text, 180),
+                    Style::default().fg(TEXT),
+                ));
+            }
+            if let Some(detail) = &entry.meta.detail {
+                if let Some(short) = detail_short(detail) {
+                    out.push(sep());
+                    out.push(Span::styled(short, muted));
+                }
+            }
+        }
+        Kind::Worker => {
+            if let Some(worker) = &entry.meta.worker {
+                out.push(Span::styled(worker.clone(), accent));
+            }
+            if let Some(id) = entry.meta.id {
+                out.push(sep());
+                out.push(Span::styled(format!("#{id}"), dim));
+            }
+            if entry.status == Status::Running {
+                if !entry.text.is_empty() {
+                    out.push(sep());
+                    out.push(Span::styled(clip(&entry.text, 160), text));
+                }
+            } else if !entry.text.is_empty() {
+                out.push(sep());
+                out.push(Span::styled(entry.text.clone(), muted));
+            }
+            if let Some(detail) = &entry.meta.detail {
+                out.push(sep());
+                out.push(Span::styled(detail.clone(), muted));
+            }
+        }
+        Kind::Intent | Kind::Fact | Kind::Goal | Kind::Proof | Kind::Retest => {
+            if let Some(id) = entry.meta.id {
+                let id_color = match entry.kind {
+                    Kind::Proof => GREEN,
+                    Kind::Retest => AMBER,
+                    _ => ACCENT,
+                };
+                out.push(Span::styled(
+                    format!("#{id}"),
+                    Style::default().fg(id_color).add_modifier(Modifier::BOLD),
+                ));
+            }
+            if !entry.text.is_empty() {
+                out.push(sep());
+                let color = match entry.kind {
+                    Kind::Fact => MUTED,
+                    Kind::Proof => GREEN,
+                    Kind::Retest | Kind::Goal => AMBER,
+                    _ => TEXT,
+                };
+                out.push(Span::styled(
+                    clip(&entry.text, 180),
+                    Style::default().fg(color),
+                ));
+            }
+        }
+        Kind::Plan => {
+            out.push(Span::styled(entry.text.clone(), muted));
+        }
+        Kind::Steer => {
+            out.push(Span::styled("❯ ", Style::default().fg(AMBER)));
+            out.push(Span::styled(entry.text.clone(), Style::default().fg(AMBER)));
+        }
+        _ => {}
+    }
+    out
+}
+
 fn wrap_entry_text(entry: &Entry, body_w: usize, _compact: bool) -> Vec<StyledLine> {
-    // Model prose is markdown and gets the real renderer. User, tool and
-    // system lines stay literal: a tool name or a header value must never be
-    // reinterpreted as emphasis or a link.
+    // Model prose is markdown and gets the real renderer. User and system
+    // lines stay literal: a tool name or a header value must never be
+    // reinterpreted as emphasis or a link. Typed graph events get structured
+    // spans so the worker, tool, severity and duration remain distinguishable.
     if entry.kind == Kind::Assistant {
         return markdown::render(&entry.text, body_w, markdown_theme());
+    }
+    let spans = event_spans(entry);
+    if !spans.is_empty() {
+        return markdown::wrap_spans(spans, body_w);
     }
     let mut pieces = Vec::new();
     if entry.text.is_empty() {
@@ -1708,11 +2174,19 @@ fn build_entry_line(
     compact: bool,
 ) -> Line<'static> {
     let (idle_glyph, idle_color, idle_label) = entry.glyph();
-    let label = entry.tag.as_deref().unwrap_or(idle_label);
+    // The gutter names the kind of row. Assistant prose keeps its role tag so
+    // a multi-role run still shows which role is speaking; every event row
+    // uses its stable type label (TOOL, FINDING, INTENT, ...).
+    let label = match entry.kind {
+        Kind::Assistant => entry.tag.as_deref().unwrap_or(idle_label),
+        _ => idle_label,
+    };
     let (glyph, color) = match entry.status {
         Status::Running => (spinner(ui.tick).to_string(), AMBER),
         Status::Done if entry.kind == Kind::Tool => ("✓".to_string(), GREEN),
         Status::Failed if entry.kind == Kind::Tool => ("!".to_string(), RED),
+        Status::Done if entry.kind == Kind::Worker => ("└".to_string(), GREEN),
+        Status::Failed if entry.kind == Kind::Worker => ("!".to_string(), RED),
         _ => (idle_glyph.to_string(), idle_color),
     };
     let text_color = match (entry.kind, entry.status) {
@@ -1723,6 +2197,11 @@ fn build_entry_line(
         (Kind::Tool, _) | (Kind::Success, _) => MUTED,
         (Kind::System, _) => MUTED,
         (Kind::Finding, _) => Color::Rgb(240, 178, 178),
+        (Kind::Fact, _) => MUTED,
+        (Kind::Intent, _) | (Kind::Goal, _) => TEXT,
+        (Kind::Plan, _) | (Kind::Worker, _) => MUTED,
+        (Kind::Proof, _) => GREEN,
+        (Kind::Retest, _) | (Kind::Steer, _) => AMBER,
     };
     let bubble = entry.kind == Kind::User && !compact;
     let bg = if bubble { BUBBLE } else { PANEL_BG };
@@ -4070,6 +4549,130 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    #[ignore = "manual appearance probe"]
+    fn probe_structured_event_rows() {
+        let mut ui = test_ui();
+        ui.entries.clear();
+        ui.push(Kind::User, "Assess nida.go.tz and its subdomains.");
+        ui.auto_event("plan", "round 5: 5 open goal(s)", true);
+        ui.auto_event(
+            "worker",
+            "worker-1 · #97 Fingerprint every in-scope host",
+            true,
+        );
+        ui.auto_event("tool", "worker-1 → http_probe nida.go.tz", true);
+        ui.auto_event("tool", "worker-1 ✓ http_probe · 1439ms", true);
+        ui.auto_event("tool", "worker-1 → http_request services.nida.go.tz", true);
+        ui.auto_event("tool", "worker-1 ! http_request: connection reset", false);
+        ui.auto_event("finding", "#1 Missing HTTP security headers (info)", true);
+        ui.auto_event(
+            "finding",
+            "#1 already recorded; bound 1 new exchange(s)",
+            true,
+        );
+        ui.auto_event(
+            "intent",
+            "#116 Advance goal #15: Which subdomains resolve and expose services?",
+            true,
+        );
+        ui.auto_event(
+            "fact",
+            "#53 services.nida.go.tz is an ASP.NET host behind IIS",
+            true,
+        );
+        ui.auto_event(
+            "worker",
+            "worker-1 · #97 done · 18 tool(s), 0 fact(s)",
+            true,
+        );
+        ui.auto_event("proof", "#15 proven by evidence #89", true);
+        let backend = TestBackend::new(120, 26);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| draw(&mut ui, f)).unwrap();
+        let buffer = terminal.backend().buffer();
+        for y in 0..26 {
+            let mut line = String::new();
+            for x in 0..120 {
+                line.push_str(buffer[(x, y)].symbol());
+            }
+            println!("{line}");
+        }
+    }
+
+    #[test]
+    fn autonomous_events_render_as_typed_rows() {
+        let mut ui = test_ui();
+        ui.entries.clear();
+
+        // Model-step counters are activity-bar state, not transcript rows.
+        ui.auto_event("model", "step 86", true);
+        assert!(
+            ui.entries.is_empty(),
+            "model step leaked into the transcript"
+        );
+
+        // A tool call is one row: start opens it, finish closes it in place.
+        ui.auto_event("tool", "worker-1 → http_probe nida.go.tz", true);
+        assert_eq!(ui.entries.len(), 1);
+        assert_eq!(ui.entries[0].kind, Kind::Tool);
+        assert_eq!(ui.entries[0].status, Status::Running);
+        ui.auto_event("tool", "worker-1 ✓ http_probe · 1439ms", true);
+        assert_eq!(ui.entries.len(), 1, "tool finish must merge, not append");
+        assert_eq!(ui.entries[0].status, Status::Done);
+        assert_eq!(ui.entries[0].meta.duration_ms, Some(1439));
+        let flat = flat_transcript(&ui);
+        assert!(flat.contains("TOOL"), "type label missing: {flat}");
+        assert!(flat.contains("http_probe"), "{flat}");
+        assert!(flat.contains("nida.go.tz"), "{flat}");
+        assert!(flat.contains("1.4s"), "{flat}");
+        assert!(!flat.contains("model:"), "{flat}");
+
+        // Worker start/finish also repair in place.
+        ui.auto_event("worker", "worker-1 · #97 Fingerprint the hosts", true);
+        ui.auto_event("tool", "worker-1 → dns_lookup nida.go.tz", true);
+        ui.auto_event("tool", "worker-1 ✓ dns_lookup · 12ms", true);
+        ui.auto_event(
+            "worker",
+            "worker-1 · #97 done · 18 tool(s), 0 fact(s)",
+            true,
+        );
+        let flat = flat_transcript(&ui);
+        assert!(flat.contains("WORKER"), "{flat}");
+        assert!(flat.contains("18 tool(s)"), "{flat}");
+        assert_eq!(
+            ui.entries.iter().filter(|e| e.kind == Kind::Worker).count(),
+            1,
+            "worker finish must merge with its start"
+        );
+
+        // Findings and intents carry their type, id, and severity.
+        ui.auto_event("finding", "#1 Missing security headers (info)", true);
+        ui.auto_event("intent", "#116 Resolve every in-scope subdomain", true);
+        let flat = flat_transcript(&ui);
+        assert!(flat.contains("FINDING"), "{flat}");
+        assert!(flat.contains("INFO"), "{flat}");
+        assert!(flat.contains("#1"), "{flat}");
+        assert!(flat.contains("TASK"), "{flat}");
+        assert!(flat.contains("#116"), "{flat}");
+    }
+
+    #[test]
+    fn repeated_findings_keep_their_title() {
+        let mut ui = test_ui();
+        ui.entries.clear();
+        ui.auto_event("finding", "#1 Missing security headers (info)", true);
+        ui.auto_event(
+            "finding",
+            "#1 already recorded; bound 2 new exchange(s)",
+            true,
+        );
+        let flat = flat_transcript(&ui);
+        assert!(flat.contains("Missing security headers"), "{flat}");
+        assert!(flat.contains("+2 exchange(s)"), "{flat}");
+        assert!(!flat.contains("already recorded; bound"), "{flat}");
     }
 
     #[test]

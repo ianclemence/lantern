@@ -161,7 +161,6 @@ async fn auto_chat(shared: &Shared<'_>, request: ChatRequest) -> anyhow::Result<
         anyhow::bail!("aborted by operator");
     }
     let step = shared.turns.fetch_add(1, Ordering::Relaxed) + 1;
-    emit(shared.opts, "model", format!("step {step}"), true);
     if let Some(sink) = &shared.opts.progress {
         sink(ProgressEvent::ModelCall {
             role: RoleId::Orchestrator,

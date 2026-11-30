@@ -4,6 +4,21 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [Unreleased]
+
+### Changed
+
+- **Structured autonomous transcript rows.** The chat no longer prints raw
+  `tool:` / `finding:` / `model:` event strings. Each row now has a stable
+  type label (`TOOL`, `FINDING`, `TASK`, `FACT`, `PLAN`, `WORKER`, `PROOF`,
+  `RETEST`, `STEER`), with worker, tool, target, duration and severity
+  separated into their own columns. A tool call is one row from start to
+  finish, and a worker's finish merges into its start row.
+- Model-step counters no longer appear in the transcript; the activity bar
+  already shows the live step.
+- Repeated finding events keep the first title and show only the new exchange
+  count, instead of printing `already recorded; bound ...`.
+
 ## [0.6.0] - 2026-11-30
 
 ### Added
