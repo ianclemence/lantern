@@ -167,11 +167,32 @@ impl Tool for TlsInspect {
                 if self_signed { ", self-signed" } else { "" },
             );
 
+            let traffic_id = ctx
+                .capture_http(
+                    "tls_inspect",
+                    "TLS",
+                    &format!("tls://{host}:{port}"),
+                    json!({}),
+                    "",
+                    0,
+                    json!({
+                        "subject": &subject,
+                        "issuer": &issuer,
+                        "not_after": not_after.timestamp(),
+                        "hostname_matches": matched,
+                    }),
+                    &summary,
+                    "application/x-tls",
+                    false,
+                )
+                .ok()
+                .flatten();
             Ok(ToolOutput::ok(
                 summary,
                 json!({
                     "host": host,
                     "port": port,
+                    "traffic_id": traffic_id,
                     "servername": servername,
                     "subject": subject,
                     "subject_cn": cn,

@@ -13,3 +13,6 @@
 
 __pycache__/
 *.pyc
+
+# Published assessment reports: engagement data, never committed.
+/reports/

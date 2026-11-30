@@ -10,6 +10,7 @@
 //! Flows run on their own thread and stream progress events into the sidebar;
 //! a typed line while a flow runs is queued as steering for its later roles.
 
+use crate::markdown::{self, StyledLine};
 use lantern_agent::{intent, run_flow, AgentCtx, FlowOptions, ProgressEvent, RoleId};
 use lantern_core::budget::{dir_size, Budget};
 use lantern_core::config::Config;
@@ -65,6 +66,21 @@ const DIM: Color = Color::Rgb(70, 80, 94);
 const PANEL_BG: Color = Color::Rgb(18, 22, 28);
 const BUBBLE: Color = Color::Rgb(27, 37, 47);
 const KEY_BG: Color = Color::Rgb(34, 44, 56);
+const TEXT: Color = Color::Rgb(220, 228, 238);
+const CODE_BG: Color = Color::Rgb(24, 30, 38);
+const LINK: Color = Color::Rgb(130, 200, 255);
+
+fn markdown_theme() -> markdown::Theme {
+    markdown::Theme {
+        text: TEXT,
+        heading: ACCENT,
+        accent: ACCENT,
+        code: GREEN,
+        code_bg: CODE_BG,
+        muted: MUTED,
+        link: LINK,
+    }
+}
 
 // --- session ---------------------------------------------------------------
 
@@ -1565,7 +1581,7 @@ struct WrapCache {
     compact: bool,
     fingerprint: u64,
     body_w: usize,
-    pieces: Vec<Vec<String>>,
+    pieces: Vec<Vec<StyledLine>>,
     blank_after: Vec<bool>,
     total: usize,
 }
@@ -1616,17 +1632,27 @@ fn transcript_fingerprint(ui: &Ui, width: usize, compact: bool) -> u64 {
     h
 }
 
-fn wrap_entry_text(entry: &Entry, body_w: usize) -> Vec<String> {
+fn wrap_entry_text(entry: &Entry, body_w: usize, _compact: bool) -> Vec<StyledLine> {
+    // Model prose is markdown and gets the real renderer. User, tool and
+    // system lines stay literal: a tool name or a header value must never be
+    // reinterpreted as emphasis or a link.
+    if entry.kind == Kind::Assistant {
+        return markdown::render(&entry.text, body_w, markdown_theme());
+    }
     let mut pieces = Vec::new();
     if entry.text.is_empty() {
-        pieces.push(String::new());
+        pieces.push(StyledLine::default());
     } else {
         for raw in entry.text.lines() {
-            pieces.extend(wrap_line(raw, body_w));
+            for piece in wrap_line(raw, body_w) {
+                pieces.push(StyledLine {
+                    spans: vec![Span::raw(piece)],
+                });
+            }
         }
     }
     if pieces.is_empty() {
-        pieces.push(String::new());
+        pieces.push(StyledLine::default());
     }
     pieces
 }
@@ -1642,7 +1668,7 @@ fn wrap_entries(ui: &Ui, width: usize, compact: bool, fingerprint: u64) -> WrapC
     let mut blank_after = Vec::with_capacity(ui.entries.len());
     let mut total = 0usize;
     for entry in &ui.entries {
-        let entry_pieces = wrap_entry_text(entry, body_w);
+        let entry_pieces = wrap_entry_text(entry, body_w, compact);
         let blank = !matches!(entry.kind, Kind::Tool);
         total += entry_pieces.len() + usize::from(blank);
         pieces.push(entry_pieces);
@@ -1676,7 +1702,7 @@ fn transcript_total(ui: &mut Ui, width: usize, compact: bool) -> usize {
 fn build_entry_line(
     ui: &Ui,
     entry: &Entry,
-    piece: &str,
+    body: &StyledLine,
     first: bool,
     body_w: usize,
     compact: bool,
@@ -1691,7 +1717,7 @@ fn build_entry_line(
     };
     let text_color = match (entry.kind, entry.status) {
         (Kind::User, _) => Color::Rgb(238, 242, 248),
-        (Kind::Assistant, _) => Color::Rgb(220, 228, 238),
+        (Kind::Assistant, _) => TEXT,
         (Kind::Tool, Status::Running) => Color::Rgb(238, 228, 200),
         (Kind::Tool, Status::Failed) | (Kind::Error, _) => Color::Rgb(240, 178, 178),
         (Kind::Tool, _) | (Kind::Success, _) => MUTED,
@@ -1701,49 +1727,60 @@ fn build_entry_line(
     let bubble = entry.kind == Kind::User && !compact;
     let bg = if bubble { BUBBLE } else { PANEL_BG };
 
-    // A user instruction is a quiet band, like a chat bubble: the
-    // background runs to the edge of the message column, not to
-    // the end of the last word.
-    let padded = if bubble {
-        let pad = body_w.saturating_sub(UnicodeWidthStr::width(piece));
-        format!("{piece}{}", " ".repeat(pad))
-    } else {
-        piece.to_string()
-    };
+    let mut spans: Vec<Span<'static>> = Vec::with_capacity(body.spans.len() + 3);
     if compact {
         let prefix = if first {
             format!(" {glyph} ")
         } else {
             "   ".into()
         };
-        Line::from(vec![
-            Span::styled(prefix, Style::default().fg(color).bg(bg)),
-            Span::styled(padded, Style::default().fg(text_color).bg(bg)),
-        ])
+        spans.push(Span::styled(prefix, Style::default().fg(color).bg(bg)));
     } else if first {
-        Line::from(vec![
-            Span::styled(
-                format!(" {glyph} "),
-                Style::default()
-                    .fg(color)
-                    .bg(bg)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                format!("{label:<10} "),
-                Style::default()
-                    .fg(color)
-                    .bg(bg)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(padded, Style::default().fg(text_color).bg(bg)),
-        ])
+        spans.push(Span::styled(
+            format!(" {glyph} "),
+            Style::default()
+                .fg(color)
+                .bg(bg)
+                .add_modifier(Modifier::BOLD),
+        ));
+        spans.push(Span::styled(
+            format!("{label:<10} "),
+            Style::default()
+                .fg(color)
+                .bg(bg)
+                .add_modifier(Modifier::BOLD),
+        ));
     } else {
-        Line::from(vec![
-            Span::styled(format!("   {:<11}", ""), Style::default().bg(bg)),
-            Span::styled(padded, Style::default().fg(text_color).bg(bg)),
-        ])
+        spans.push(Span::styled(
+            format!("   {:<11}", ""),
+            Style::default().bg(bg),
+        ));
     }
+
+    // Markdown spans bring their own foreground and, for code, their own
+    // background. Literal entries inherit the row colour. Everything else
+    // gets the panel band so a wide user bubble or code block is continuous.
+    for span in &body.spans {
+        let mut style = span.style;
+        if style.fg.is_none() {
+            style = style.fg(text_color);
+        }
+        if style.bg.is_none() {
+            style = style.bg(bg);
+        }
+        spans.push(Span::styled(span.content.clone(), style));
+    }
+
+    // A user instruction is a quiet band, like a chat bubble: the
+    // background runs to the edge of the message column, not to
+    // the end of the last word.
+    if bubble {
+        let pad = body_w.saturating_sub(body.width());
+        if pad > 0 {
+            spans.push(Span::styled(" ".repeat(pad), Style::default().bg(bg)));
+        }
+    }
+    Line::from(spans)
 }
 
 fn append_caret(line: &mut Line<'static>) {
@@ -1821,7 +1858,7 @@ fn transcript_lines(ui: &Ui, width: usize, compact: bool) -> Vec<Line<'static>> 
     let mut lines: Vec<Line<'static>> = Vec::new();
     let last_idx = ui.entries.len().saturating_sub(1);
     for (idx, entry) in ui.entries.iter().enumerate() {
-        let pieces = wrap_entry_text(entry, body_w);
+        let pieces = wrap_entry_text(entry, body_w, compact);
         let n = pieces.len();
         for (i, piece) in pieces.iter().enumerate() {
             let mut line = build_entry_line(ui, entry, piece, i == 0, body_w, compact);

@@ -22,7 +22,11 @@ Reproduce with `scripts/bench.sh`.
 
 The first frame after a transcript change is slower (it builds the wrap
 cache); the 0.73 ms figure is the steady-state frame the 50 ms UI tick
-actually pays.
+actually pays. The 0.6.0 markdown probe (400 long assistant entries, all
+rendered as markdown) measured a **0.723 ms** steady-state median and a
+**35.9 ms** worst case on the frame that builds the cache. That cost is paid
+once per content change, not per tick, and is the same order as the previous
+plain-text cache build.
 
 ## What changed
 
@@ -65,6 +69,16 @@ content fingerprint (width, entry kind/status/tag, and text length) and builds
 styled `Line`s only for the lines inside the scroll viewport. The fingerprint
 is O(entries), not O(bytes), because transcript text only grows by streaming
 or is replaced together with a status change.
+
+### Markdown is parsed once per change, not once per frame
+
+The 0.6.0 transcript renderer turns assistant prose into styled spans
+(headings, lists, quotes, code, inline emphasis). It runs while the wrap cache
+is rebuilt, which already happens only when an entry's text or status changes
+or the terminal width changes. Steady-state frames still reuse the cached
+lines; a streaming token that changes the length rebuilds only that entry's
+wrap cache. The renderer itself is a single pass with no regex compilation and
+no full-document tree, and it never allocates a line wider than the viewport.
 
 ### Scoring reads only the vector
 

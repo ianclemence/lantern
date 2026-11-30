@@ -271,7 +271,8 @@ lantern report flw_1a0eb8865620000 --out report.md
 ```
 
 Each completed flow also publishes a report at
-`~/lantern-reports/<target>/<timestamp>_<flow>.md`. The report is assembled
+`reports/<target>/<timestamp>_<flow>.md` in a source checkout (gitignored),
+or `~/lantern-reports/...` for an installed build. The report is assembled
 from the database and records what the run actually did: status, model steps,
 tool invocations, token usage, and context peak. Rendering does not make a
 model call:
@@ -353,7 +354,8 @@ defaults**.
 
 Run state is stored under `~/.local/share/lantern`: the SQLite database,
 audit traces, logs, artifacts, and per-flow working directories. Reports are
-published separately under `~/lantern-reports/<target>/`, named for the target
+published separately under `reports/<target>/` in a checkout (gitignored),
+or `~/lantern-reports/<target>/` for an installed build, named for the target
 and creation time. `lantern reports [--open]` lists them. `LANTERN_DATA_ROOT`
 moves the state root, and `LANTERN_REPORTS_DIR` moves the report folder.
 `lantern reports` prints the report folder, and `lantern doctor` prints the

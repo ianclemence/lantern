@@ -4,6 +4,52 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.6.0] - 2026-11-30
+
+### Added
+
+- **TLS evidence capture.** `tls_inspect` now stores the certificate handshake
+  as a captured exchange and returns its `traffic_id`, so a TLS fact can prove
+  a TLS goal without weakening the live-evidence gate.
+- **Deterministic missing-header findings.** A 200 response missing
+  X-Content-Type-Options, Referrer-Policy, or Permissions-Policy is recorded as
+  an informational finding with evidence, not just a fact.
+- **Markdown-transcript rendering.** Model prose now renders headings, bold,
+  italic, inline code, links, quotes, rules, bullet/ordered/task lists, and
+  fenced or indented code with a distinct code band. Malformed markdown is
+  data: the renderer never panics and never exceeds the column width. The
+  rendered result is cached by width and content fingerprint, so the 50 ms
+  redraw path is unchanged.
+- **Reports live in the checkout.** A source build publishes to the
+  gitignored `reports/` directory; installed builds keep `~/lantern-reports`.
+  `LANTERN_REPORTS_DIR` still wins, and `lantern reports` follows the same
+  resolver.
+- **A complete operating contract.** The system prompt now defines the
+  authorization boundary, hard rules, orient/plan/observe/verify/record/
+  conclude loop, evidence standard, tool discipline, untrusted-output rule,
+  rate-limit behavior, and communication style. Delegated sub-tasks inherit
+  the same scope, evidence, and untrusted-data rules.
+- **Property tests for the 0.6.0 fixes.** Limitations can never score as
+  proof, every budget cut keeps tool request/reply pairs, and markdown
+  rendering is total and width-bounded. `docs/INVARIANTS.md` maps them to the
+  defects they guard.
+
+### Fixed
+
+- **Subdomain scope inference.** An instruction that says “and its subdomains”
+  now infers `*.example.com` instead of an apex-only scope.
+- **Fail-closed proof matching.** Facts that record a testing limitation
+  (“scope gate rejected”, “could not run”, “no conclusion”) can no longer prove
+  a goal. Auto-proof now scores positive, goal-specific evidence and chooses
+  the best fact instead of the first one.
+- **Orphan tool replies after context trimming.** The autonomous worker now
+  drops leading tool messages whose requesting assistant message was trimmed,
+  eliminating the provider 400 “tool must be a response to tool_calls”.
+- **`ask_operator` is hidden from non-interactive workers**, so chat runs no
+  longer burn turns asking questions that cannot be answered.
+- The report now labels the context peak as request tokens with the
+  working-set budget separately, instead of appearing to exceed its own budget.
+
 ## [0.5.1] - 2026-11-30
 
 ### Fixed

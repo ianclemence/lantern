@@ -81,18 +81,20 @@ fn the_fixed_overhead_of_a_call_stays_small() {
     }
 
     // The conversation has to own most of the budget: schemas plus system
-    // prompt must leave a healthy share of the default 6,000 for what the
-    // role actually says and sees. The pentester's cap sits above the other
-    // roles' because it alone carries the AD/Impacket-style tool set
+    // prompt sit on top of the 6,000-token working set, so the cap keeps the
+    // fixed prefix from dominating the request. The pentester's cap sits above
+    // the other roles' because it alone carries the AD/Impacket-style tool set
     // (host_getuserspns/host_getnpusers/host_crackmapexec/host_bloodhound),
     // kube-hunter, and the cloud/container exposure checks on top of
     // everything it already had - real, intentional capability cost, not
     // drift. The pentester also gained the skill index and `skill_load` (the
-    // audit and reverse-engineering methodologies are core to its mission),
-    // which is real, intentional capability cost. 5,000 still leaves a sixth
-    // of the budget for the conversation itself.
+    // audit and reverse-engineering methodologies are core to its mission).
+    // The 0.6.0 operating contract (scope, working loop, evidence standard,
+    // untrusted tool output, communication) adds ~500 tokens per role; 5,600
+    // keeps that growth bounded while leaving the whole working set available
+    // for the conversation.
     assert!(
-        worst <= 5_000,
+        worst <= 5_600,
         "the fixed overhead of a call is now {worst} tokens - either shrink the \
          prompts, narrow a role's focus, or move LANTERN_TOKEN_BUDGET"
     );

@@ -490,7 +490,10 @@ While a flow is running, the transcript shows what the agent is doing as it
 happens:
 
 - Model text from each step is appended to the current block, with a caret
-  while the block is still being written.
+  while the block is still being written. Assistant prose renders as markdown:
+  headings, emphasis, inline code, links, quotes, rules, bullet/ordered/task
+  lists, and fenced code with its own band. Malformed markdown is shown as
+  data, never interpreted as styling that could break the layout.
 - Each tool call appears with its primary argument, such as `http_probe
   http://127.0.0.1:8765/`. When the call returns, the running line is replaced
   by its result, duration, and a short summary (`✓ tool · 65ms · 200 OK`).
@@ -503,7 +506,8 @@ happens:
 The sidebar repeats this information under `RUNNING` and `ACTIVITY`, which is
 useful when the transcript is scrolled back. `/auto on` and `/auto off` switch
 the chat session between the autonomous engine and the fixed pipeline. Reports are written separately to
-`~/lantern-reports/<target>/<timestamp>_<flow>.md`. `lantern reports` lists
+`reports/<target>/<timestamp>_<flow>.md` in a source checkout (gitignored),
+or `~/lantern-reports/...` for an installed build. `lantern reports` lists
 them, and `lantern reports --open` opens the folder.
 
 ## Detectability and the agent's own attack surface
@@ -552,7 +556,7 @@ defaults**.
 | `OLLAMA_URL` / `OLLAMA_EMBED_MODEL` | `http://127.0.0.1:11434` / `nomic-embed-text` | local embeddings |
 | `LANTERN_EMBED` | `1` | set to `0` for keyword-only memory search |
 | `LANTERN_DATA_ROOT` | `~/.local/share/lantern` | state root for the database, logs, traces, and artifacts |
-| `LANTERN_REPORTS_DIR` | `~/lantern-reports` | published report folder |
+| `LANTERN_REPORTS_DIR` | `./reports` in a checkout, else `~/lantern-reports` | published report folder |
 | `LANTERN_DATA_CAP_MB` / `LANTERN_LOG_CAP_MB` | `1280` / `200` | maximum size of the data root and log directory |
 | `LANTERN_DISK_FLOOR_PERCENT` | `0` | minimum free space `lantern setup` requires (`0` disables the floor) |
 | `LANTERN_CONCURRENCY` | device-derived (`3` on the reference device) | number of parallel tasks |
@@ -640,8 +644,10 @@ default.
 └── reports/             # legacy location; new reports go to the published folder
 ```
 
-Reports are deliverables, so they are published outside the hidden data root
-at `~/lantern-reports/<target>/<timestamp>_<flow>.md`. Each file is named for
+Reports are deliverables, so they are published outside the hidden data root.
+In a source checkout they land in the gitignored `reports/` directory at
+`reports/<target>/<timestamp>_<flow>.md`; an installed build uses
+`~/lantern-reports/<target>/<timestamp>_<flow>.md`. Each file is named for
 its target and creation time. `lantern reports` lists the files, and
 `lantern reports --open` opens the folder in the desktop file manager.
 `LANTERN_REPORTS_DIR` changes the location.

@@ -1516,7 +1516,7 @@ mod tests {
             "quoted step counter: {body}"
         );
         assert!(
-            body.contains("Context peaked at"),
+            body.contains("Request context peaked at"),
             "spend is recorded: {body}"
         );
         assert!(body.contains("tokens"), "token line: {body}");

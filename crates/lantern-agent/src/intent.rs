@@ -203,6 +203,18 @@ pub fn infer_target(text: &str) -> Option<InferredTarget> {
         .map(trim_token)
         .filter(|t| !t.is_empty())
         .collect();
+    // "assess example.com and its subdomains" must infer `*.example.com`.
+    // A bare host otherwise stays an apex-only scope, which is the safer
+    // default for an instruction that did not ask for the wider surface.
+    let wants_subdomains = text.to_ascii_lowercase().contains("subdomain");
+    let scope_for = |host: &str| {
+        let host = host.trim_end_matches('.').to_ascii_lowercase();
+        if wants_subdomains && host.parse::<std::net::IpAddr>().is_err() {
+            format!("*.{host}")
+        } else {
+            host
+        }
+    };
 
     // 1. Explicit URLs are unambiguous.
     for token in &tokens {
@@ -214,7 +226,7 @@ pub fn infer_target(text: &str) -> Option<InferredTarget> {
             if valid_host(host) {
                 return Some(InferredTarget {
                     target: token.to_string(),
-                    scope: host.trim_end_matches('.').to_ascii_lowercase(),
+                    scope: scope_for(host),
                 });
             }
         }
@@ -252,7 +264,7 @@ pub fn infer_target(text: &str) -> Option<InferredTarget> {
         if token.contains('.') && !token.contains('@') && valid_host(host) {
             return Some(InferredTarget {
                 target: token.to_string(),
-                scope: host.trim_end_matches('.').to_ascii_lowercase(),
+                scope: scope_for(host),
             });
         }
     }
@@ -898,6 +910,25 @@ mod tests {
         // Api is declared after WebApp in PROFILE_SIGNALS.
         let i = parse_intent("Assess this web app and its api security surface");
         assert_eq!(i.engagement_profile, EngagementProfile::Api);
+    }
+
+    #[test]
+    fn subdomain_language_widens_the_inferred_scope() {
+        let host = infer_target("assess nida.go.tz and its subdomains").unwrap();
+        assert_eq!(host.target, "nida.go.tz");
+        assert_eq!(host.scope, "*.nida.go.tz");
+
+        let url = infer_target("test https://nida.go.tz/ and its subdomains").unwrap();
+        assert_eq!(url.scope, "*.nida.go.tz");
+
+        let apex = infer_target("assess nida.go.tz").unwrap();
+        assert_eq!(
+            apex.scope, "nida.go.tz",
+            "silence keeps the safer apex scope"
+        );
+
+        let ip = infer_target("scan 41.73.194.225 and its subdomains").unwrap();
+        assert_eq!(ip.scope, "41.73.194.225", "an IP has no wildcard scope");
     }
 
     #[test]

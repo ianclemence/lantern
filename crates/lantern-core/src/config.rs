@@ -56,8 +56,41 @@ impl EmbedConfig {
 pub struct Paths {
     pub root: PathBuf,
     /// Test/embedding override for the published report directory. `None`
-    /// means `$LANTERN_REPORTS_DIR`, then `~/lantern-reports`.
+    /// means `$LANTERN_REPORTS_DIR`, then `<checkout>/reports`, then
+    /// `~/lantern-reports`.
     published_reports: Option<PathBuf>,
+}
+
+/// The Lantern source checkout, if this process is running inside one. A
+/// checkout is recognized by the workspace manifest plus the CLI crate; the
+/// current directory and its ancestors are checked first, then `~/lantern`
+/// (where the README puts a fresh clone). Nothing is written until the caller
+/// creates the `reports/` directory, and the repository ignores it.
+fn source_checkout() -> Option<PathBuf> {
+    if let Some(repo) = std::env::current_dir()
+        .ok()
+        .and_then(|dir| checkout_ancestor(&dir))
+    {
+        return Some(repo);
+    }
+    let home = std::env::var_os("HOME")?;
+    let repo = PathBuf::from(home).join("lantern");
+    looks_like_checkout(&repo).then_some(repo)
+}
+
+fn looks_like_checkout(dir: &Path) -> bool {
+    dir.join("Cargo.toml").is_file() && dir.join("crates/lantern-cli/Cargo.toml").is_file()
+}
+
+fn checkout_ancestor(start: &Path) -> Option<PathBuf> {
+    let mut dir = Some(start);
+    while let Some(current) = dir {
+        if looks_like_checkout(current) {
+            return Some(current.to_path_buf());
+        }
+        dir = current.parent();
+    }
+    None
 }
 
 impl Paths {
@@ -91,6 +124,11 @@ impl Paths {
     /// deliberately outside the hidden data root: a report is a deliverable,
     /// and opening one should not require knowing where lantern keeps SQLite.
     /// `LANTERN_REPORTS_DIR` overrides it for shared/team locations.
+    ///
+    /// When Lantern is running from a source checkout, reports land in that
+    /// checkout's gitignored `reports/` directory. That keeps engagement data
+    /// next to the work without ever being committed. Installed builds keep
+    /// the historical `~/lantern-reports` location.
     pub fn reports_public(&self) -> PathBuf {
         if let Some(dir) = &self.published_reports {
             return dir.clone();
@@ -99,6 +137,9 @@ impl Paths {
             if !dir.is_empty() {
                 return PathBuf::from(dir);
             }
+        }
+        if let Some(repo) = source_checkout() {
+            return repo.join("reports");
         }
         std::env::var_os("HOME")
             .map(PathBuf::from)
@@ -556,6 +597,31 @@ mod tests {
 
         let cidr = p.report_path("10.0.0.0/8", 1_700_000_000, "flw_abcdef");
         assert!(cidr.to_string_lossy().contains("/10.0.0.0-8/"));
+    }
+
+    #[test]
+    fn checkout_ancestor_finds_the_workspace_and_ignores_a_plain_directory() {
+        let root = std::env::temp_dir().join(format!(
+            "lantern-checkout-{}-{}",
+            std::process::id(),
+            std::thread::current()
+                .name()
+                .unwrap_or("t")
+                .replace("::", "_")
+        ));
+        let repo = root.join("repo");
+        let nested = repo.join("crates/lantern-cli/src");
+        std::fs::create_dir_all(&nested).unwrap();
+        assert_eq!(checkout_ancestor(&nested), None);
+        std::fs::write(repo.join("Cargo.toml"), "[workspace]\n").unwrap();
+        std::fs::create_dir_all(repo.join("crates/lantern-cli")).unwrap();
+        std::fs::write(
+            repo.join("crates/lantern-cli/Cargo.toml"),
+            "[package]\nname = \"lantern-cli\"\n",
+        )
+        .unwrap();
+        assert_eq!(checkout_ancestor(&nested).as_deref(), Some(repo.as_path()));
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]
