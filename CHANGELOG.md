@@ -4,6 +4,17 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.6.7] - 2026-12-01
+
+### Fixed
+
+- **Semantic finding deduplication.** Titles that describe the same
+  deterministic issue are merged even when the model words them differently:
+  missing security headers, verbose ASP.NET error pages, missing HSTS, and
+  DMARC policy. The stored key is the issue class plus the asset, not the
+  sentence, so a report no longer contains several near-identical findings for
+  one host.
+
 ## [0.6.6] - 2026-12-01
 
 ### Fixed

@@ -1460,9 +1460,19 @@ async fn handle_graph_call(
                 .finding_keys_for_flow(shared.flow_id)
                 .unwrap_or_default()
                 .into_iter()
-                .map(|(id, title, asset)| ((asset.to_ascii_lowercase(), normalized(&title)), id))
+                .map(|(id, title, asset, description)| {
+                    let key = finding_class(&title, &description)
+                        .map(str::to_string)
+                        .unwrap_or_else(|| normalized(&title));
+                    ((asset.to_ascii_lowercase(), key), id)
+                })
                 .collect();
-            let key = (asset.to_ascii_lowercase(), normalized(&finding.title));
+            let key = (
+                asset.to_ascii_lowercase(),
+                finding_class(&finding.title, &finding.description)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| normalized(&finding.title)),
+            );
             if let Some(&existing_id) = existing.get(&key) {
                 for (traffic_id, role, note) in &refs {
                     let _ = db.link_finding_traffic(existing_id, *traffic_id, role, note);
@@ -1769,6 +1779,35 @@ fn proof_score(goal: &str, fact: &str) -> Option<usize> {
     }
     let score = positive_score(goal, fact);
     (score >= 2).then_some(score)
+}
+
+/// Collapse title variants that describe the same deterministic issue. The
+/// model often words a missing-header finding differently on each host; the
+/// stored key must be the issue class, not the sentence.
+fn finding_class(title: &str, description: &str) -> Option<&'static str> {
+    let text = format!("{title} {description}").to_ascii_lowercase();
+    let has = |needle: &str| text.contains(needle);
+    if has("x-content-type-options")
+        || has("referrer-policy")
+        || has("permissions-policy")
+        || has("security headers")
+    {
+        Some("missing-security-headers")
+    } else if (has("asp.net") || has("aspnet"))
+        && (has("stack trace")
+            || has("customerrors")
+            || has("verbose")
+            || has("error page")
+            || has("framework version"))
+    {
+        Some("verbose-aspnet-error")
+    } else if has("hsts") || has("strict-transport-security") {
+        Some("missing-hsts")
+    } else if has("dmarc") {
+        Some("dmarc-policy")
+    } else {
+        None
+    }
 }
 
 fn prove_goal(shared: &Shared<'_>, goal_id: i64, evidence_id: i64, reason: &str) -> String {
@@ -2216,6 +2255,38 @@ mod tests {
             .create_flow(id, "example.com", "example.com", &json!({}))
             .unwrap();
         id.to_string()
+    }
+
+    #[test]
+    fn finding_titles_collapse_to_one_issue_class() {
+        for (title, description) in [
+            (
+                "Missing HTTP security headers",
+                "X-Content-Type-Options, Referrer-Policy",
+            ),
+            (
+                "Missing security response headers",
+                "missing X-Content-Type-Options and Permissions-Policy",
+            ),
+            (
+                "services root response headers",
+                "Referrer-Policy is absent",
+            ),
+        ] {
+            assert_eq!(
+                finding_class(title, description),
+                Some("missing-security-headers"),
+                "{title}"
+            );
+        }
+        assert_eq!(
+            finding_class(
+                "Verbose ASP.NET error page",
+                "customErrors mode Off with full stack trace"
+            ),
+            Some("verbose-aspnet-error")
+        );
+        assert_eq!(finding_class("An open port", "nothing else"), None);
     }
 
     #[test]
