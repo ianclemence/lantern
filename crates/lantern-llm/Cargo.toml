@@ -16,3 +16,6 @@ tracing.workspace = true
 time.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

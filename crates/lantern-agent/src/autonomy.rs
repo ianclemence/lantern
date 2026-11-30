@@ -248,7 +248,9 @@ fn trim_messages(messages: &mut Vec<Message>, budget: usize) {
 fn graph_brief(shared: &Shared<'_>) -> String {
     let db = &shared.agent.db;
     let goals = db.goals_for_flow(shared.flow_id).unwrap_or_default();
-    let assets = db.assets_for_flow(shared.flow_id).unwrap_or_default();
+    let assets = db
+        .assets_for_flow_limited(shared.flow_id, 40)
+        .unwrap_or_default();
     let facts = db
         .nodes_for_flow(shared.flow_id, Some("fact"), Some("confirmed"), 20)
         .unwrap_or_default();
@@ -1067,17 +1069,20 @@ async fn handle_graph_call(
                 .filter(|g| g.status == "open")
                 .map(|g| g.id)
                 .collect();
+            // Read the existing intents once, and add each accepted title to
+            // the set so a batch cannot duplicate itself either.
+            let mut existing: std::collections::HashSet<String> = db
+                .nodes_for_flow(shared.flow_id, Some("intent"), None, 500)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|n| n.title)
+                .collect();
             for (index, item) in items.iter().enumerate() {
                 if let Some(summary) = item.get("summary").and_then(|v| v.as_str()) {
                     if summary.trim().is_empty() {
                         continue;
                     }
-                    let duplicate = db
-                        .nodes_for_flow(shared.flow_id, Some("intent"), None, 500)
-                        .unwrap_or_default()
-                        .iter()
-                        .any(|n| n.title == summary.trim());
-                    if duplicate {
+                    if !existing.insert(summary.trim().to_string()) {
                         continue;
                     }
                     let priority = item.get("priority").and_then(|v| v.as_i64()).unwrap_or(5);
@@ -1319,34 +1324,32 @@ async fn handle_graph_call(
                     .map(|c| c.to_ascii_lowercase())
                     .collect::<String>()
             };
-            if let Some(existing) = db
-                .findings_for_flow(shared.flow_id)
+            // Normalize each existing title once, not once per comparison.
+            let existing: std::collections::HashMap<(String, String), i64> = db
+                .finding_keys_for_flow(shared.flow_id)
                 .unwrap_or_default()
                 .into_iter()
-                .find(|f| {
-                    f.asset.eq_ignore_ascii_case(&asset)
-                        && normalized(&f.title) == normalized(&finding.title)
-                })
-            {
+                .map(|(id, title, asset)| ((asset.to_ascii_lowercase(), normalized(&title)), id))
+                .collect();
+            let key = (asset.to_ascii_lowercase(), normalized(&finding.title));
+            if let Some(&existing_id) = existing.get(&key) {
                 for (traffic_id, role, note) in &refs {
-                    let _ = db.link_finding_traffic(existing.id, *traffic_id, role, note);
+                    let _ = db.link_finding_traffic(existing_id, *traffic_id, role, note);
                 }
                 for asset_id in &asset_ids {
-                    let _ = db.link_finding_asset(existing.id, *asset_id);
+                    let _ = db.link_finding_asset(existing_id, *asset_id);
                 }
                 emit(
                     shared.opts,
                     "finding",
                     format!(
-                        "#{} already recorded; bound {} new exchange(s)",
-                        existing.id,
+                        "#{existing_id} already recorded; bound {} new exchange(s)",
                         refs.len()
                     ),
                     true,
                 );
                 return Some(format!(
-                    "finding already recorded as id {}; {} new exchange(s) bound",
-                    existing.id,
+                    "finding already recorded as id {existing_id}; {} new exchange(s) bound",
                     refs.len()
                 ));
             }
@@ -2098,6 +2101,110 @@ mod tests {
         assert!(out.goals_total >= 2, "{out:?}");
         assert!(!agent.db.assets_for_flow(&flow).unwrap().is_empty());
         assert!(out.summary.contains("goal(s)"));
+        // 0.2.1: a scripted goal names the target, not the prompt.
+        let goals = agent.db.goals_for_flow(&flow).unwrap();
+        assert!(
+            goals.iter().any(|g| g.text.contains("example.com")),
+            "dry-run goals must name the target: {goals:?}"
+        );
+    }
+
+    fn evidence(url: &str) -> lantern_core::storage::models::NewTraffic {
+        lantern_core::storage::models::NewTraffic {
+            node_id: None,
+            source: "http_probe".into(),
+            method: "GET".into(),
+            url: url.into(),
+            request_headers: json!({}),
+            request_body: String::new(),
+            status: 200,
+            response_headers: json!({}),
+            response_body: "ok".into(),
+            content_type: "text/html".into(),
+            request_hash: "a".into(),
+            response_hash: "b".into(),
+            request_bytes: 0,
+            response_bytes: 2,
+            truncated: false,
+        }
+    }
+
+    /// 0.2.0: the same normalized title on the same asset is one finding; a
+    /// second report binds its new exchange instead of making a second row.
+    #[tokio::test]
+    async fn duplicate_findings_merge_and_bind_new_evidence() {
+        let root = std::env::temp_dir().join(format!(
+            "lantern-dup-{}-{}",
+            std::process::id(),
+            std::thread::current()
+                .name()
+                .unwrap_or("t")
+                .replace("::", "_")
+        ));
+        let agent = agent(&root, vec![]);
+        let flow = flow(&agent, "flw_dup");
+        let tc = agent.tool_ctx(Some(&flow), false).unwrap();
+        let opts = FlowOptions::new("example.com", "example.com");
+        let shared = Shared {
+            agent: &agent,
+            flow_id: &flow,
+            target: "example.com",
+            scope: "example.com",
+            opts: &opts,
+            tool_ctx: &tc,
+            memory: agent.memory("example.com"),
+            nonce: "n".into(),
+            turns: AtomicUsize::new(0),
+            governor: NoiseGovernor::new(0),
+            warnings: Mutex::new(Vec::new()),
+        };
+        let t1 = agent
+            .db
+            .add_traffic(&flow, &evidence("https://example.com/a"))
+            .unwrap()
+            .id;
+        let t2 = agent
+            .db
+            .add_traffic(&flow, &evidence("https://example.com/b"))
+            .unwrap()
+            .id;
+        let first = handle_graph_call(
+            &shared,
+            None,
+            "report_finding",
+            &json!({
+                "title": "Missing HSTS",
+                "severity": "low",
+                "asset": "example.com",
+                "description": "no HSTS",
+                "traffic_ids": [t1]
+            }),
+            &mut Vec::new(),
+        )
+        .await
+        .unwrap();
+        assert!(first.contains("recorded"), "{first}");
+        let second = handle_graph_call(
+            &shared,
+            None,
+            "report_finding",
+            &json!({
+                "title": "missing  hsts!",
+                "severity": "low",
+                "asset": "Example.com",
+                "description": "still no HSTS",
+                "traffic_ids": [t2]
+            }),
+            &mut Vec::new(),
+        )
+        .await
+        .unwrap();
+        assert!(second.contains("already recorded"), "{second}");
+        let findings = agent.db.findings_for_flow(&flow).unwrap();
+        assert_eq!(findings.len(), 1, "duplicate created a second finding");
+        let linked = agent.db.traffic_for_finding(findings[0].id).unwrap();
+        let ids: Vec<i64> = linked.iter().map(|t| t.id).collect();
+        assert!(ids.contains(&t1) && ids.contains(&t2), "{ids:?}");
     }
 
     struct HangingProvider {

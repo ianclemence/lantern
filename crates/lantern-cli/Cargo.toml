@@ -32,3 +32,6 @@ zip.workspace = true
 ratatui.workspace = true
 crossterm.workspace = true
 unicode-width.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

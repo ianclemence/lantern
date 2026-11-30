@@ -26,7 +26,13 @@ fn millis() -> u64 {
 /// process (which only ever exercises one pid and a counter that was never
 /// reset, and so could never have caught the bug this replaced).
 fn format_id(prefix: &str, millis: u64, pid: u32, tick: u64) -> String {
-    format!("{prefix}_{millis:x}{pid:x}{:04x}", tick & 0xffff)
+    // Every field is fixed-width and delimited. The old concatenation was
+    // ambiguous: (millis=0x1, pid=0x23) and (millis=0x12, pid=0x3) both
+    // rendered as "123", so two different processes could still collide.
+    // Fixed widths over the whole u64/u32 domain are what make this encoding
+    // both injective and order-preserving; variable-width hex is neither
+    // (0xf sorts after 0x10 as text).
+    format!("{prefix}_{millis:016x}_{pid:08x}_{tick:016x}")
 }
 
 /// Short, sortable id with a type prefix, unique across concurrent
@@ -64,6 +70,34 @@ pub fn new_session() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        /// The historical collision was formalized as a function: an id is a
+        /// rendering of (millis, pid, counter). That rendering must be
+        /// injective over the whole input domain, not just over one axis.
+        #[test]
+        fn id_encoding_is_injective(
+            m1 in any::<u64>(), p1 in any::<u32>(), t1 in any::<u64>(),
+            m2 in any::<u64>(), p2 in any::<u32>(), t2 in any::<u64>(),
+        ) {
+            prop_assume!((m1, p1, t1) != (m2, p2, t2));
+            prop_assert_ne!(format_id("flw", m1, p1, t1), format_id("flw", m2, p2, t2));
+        }
+
+        /// Fixed-width, delimited fields mean the tuple order and the string
+        /// order agree; ids stay sortable by time.
+        #[test]
+        fn id_order_matches_tuple_order(
+            m1 in any::<u64>(), p1 in any::<u32>(), t1 in any::<u64>(),
+            m2 in any::<u64>(), p2 in any::<u32>(), t2 in any::<u64>(),
+        ) {
+            prop_assert_eq!(
+                format_id("flw", m1, p1, t1).cmp(&format_id("flw", m2, p2, t2)),
+                (m1, p1, t1).cmp(&(m2, p2, t2))
+            );
+        }
+    }
 
     #[test]
     fn unique_and_prefixed() {

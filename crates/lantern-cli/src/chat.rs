@@ -678,6 +678,10 @@ struct Ui {
     /// near-empty bubbles.
     streaming: bool,
     startup: String,
+    /// Wrapped transcript text, reused across frames. Re-wrapping every
+    /// entry on every 50 ms tick made a long session spend its time in
+    /// Unicode-width measurement instead of drawing.
+    wrap_cache: Option<WrapCache>,
 }
 
 impl Ui {
@@ -718,6 +722,7 @@ impl Ui {
             autonomous: true,
             streaming: false,
             startup,
+            wrap_cache: None,
         }
     }
 
@@ -1041,6 +1046,7 @@ fn save_session(ui: &mut Ui) {
 fn apply_row(ui: &mut Ui, row: SessionRow) {
     ui.session = config_from_row(&row);
     ui.entries = serde_json::from_str(&row.transcript).unwrap_or_default();
+    ui.wrap_cache = None;
     while ui.entries.len() > ENTRY_CAP {
         ui.entries.remove(0);
     }
@@ -1550,100 +1556,284 @@ fn draw_header(ui: &Ui, frame: &mut Frame, area: Rect, compact: bool) {
     );
 }
 
-fn transcript_lines(ui: &Ui, width: usize, compact: bool) -> Vec<Line<'static>> {
+/// Wrapped transcript pieces, keyed by terminal width and transcript content.
+/// Only the pieces in the visible window are turned into styled lines on a
+/// frame; re-wrapping every entry on every tick was the dominant UI cost in a
+/// long session.
+struct WrapCache {
+    width: usize,
+    compact: bool,
+    fingerprint: u64,
+    body_w: usize,
+    pieces: Vec<Vec<String>>,
+    blank_after: Vec<bool>,
+    total: usize,
+}
+
+fn kind_code(kind: Kind) -> u8 {
+    match kind {
+        Kind::User => 0,
+        Kind::Assistant => 1,
+        Kind::System => 2,
+        Kind::Tool => 3,
+        Kind::Success => 4,
+        Kind::Error => 5,
+        Kind::Finding => 6,
+    }
+}
+
+fn status_code(status: Status) -> u8 {
+    match status {
+        Status::Idle => 0,
+        Status::Running => 1,
+        Status::Done => 2,
+        Status::Failed => 3,
+    }
+}
+
+fn fnv1a(hash: &mut u64, bytes: &[u8]) {
+    for &b in bytes {
+        *hash ^= u64::from(b);
+        *hash = hash.wrapping_mul(0x100_0000_01b3);
+    }
+}
+
+fn transcript_fingerprint(ui: &Ui, width: usize, compact: bool) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    fnv1a(&mut h, &(width as u64).to_le_bytes());
+    fnv1a(&mut h, &[compact as u8]);
+    fnv1a(&mut h, &(ui.entries.len() as u64).to_le_bytes());
+    for entry in &ui.entries {
+        fnv1a(&mut h, &[kind_code(entry.kind), status_code(entry.status)]);
+        if let Some(tag) = &entry.tag {
+            fnv1a(&mut h, tag.as_bytes());
+        }
+        // Text only grows (streaming) or is replaced together with a status
+        // change (tool finish), so the length is the content signal. Hashing
+        // the body on every tick cost more than the wrapping it protected.
+        fnv1a(&mut h, &(entry.text.len() as u64).to_le_bytes());
+    }
+    h
+}
+
+fn wrap_entry_text(entry: &Entry, body_w: usize) -> Vec<String> {
+    let mut pieces = Vec::new();
+    if entry.text.is_empty() {
+        pieces.push(String::new());
+    } else {
+        for raw in entry.text.lines() {
+            pieces.extend(wrap_line(raw, body_w));
+        }
+    }
+    if pieces.is_empty() {
+        pieces.push(String::new());
+    }
+    pieces
+}
+
+fn wrap_entries(ui: &Ui, width: usize, compact: bool, fingerprint: u64) -> WrapCache {
     let width = width.max(12);
     // The role column gives every line a stable left edge, the thing that
     // makes a long stream of tool calls scannable. Continuation lines keep
     // the same gutter instead of starting at column zero.
     let gutter = if compact { 3 } else { 14 };
     let body_w = width.saturating_sub(gutter + 1).max(8);
+    let mut pieces = Vec::with_capacity(ui.entries.len());
+    let mut blank_after = Vec::with_capacity(ui.entries.len());
+    let mut total = 0usize;
+    for entry in &ui.entries {
+        let entry_pieces = wrap_entry_text(entry, body_w);
+        let blank = !matches!(entry.kind, Kind::Tool);
+        total += entry_pieces.len() + usize::from(blank);
+        pieces.push(entry_pieces);
+        blank_after.push(blank);
+    }
+    WrapCache {
+        width,
+        compact,
+        fingerprint,
+        body_w,
+        pieces,
+        blank_after,
+        total,
+    }
+}
+
+fn transcript_total(ui: &mut Ui, width: usize, compact: bool) -> usize {
+    let fingerprint = transcript_fingerprint(ui, width, compact);
+    let valid = ui
+        .wrap_cache
+        .as_ref()
+        .map(|c| c.width == width && c.compact == compact && c.fingerprint == fingerprint)
+        .unwrap_or(false);
+    if !valid {
+        let cache = wrap_entries(ui, width, compact, fingerprint);
+        ui.wrap_cache = Some(cache);
+    }
+    ui.wrap_cache.as_ref().map(|c| c.total).unwrap_or(0)
+}
+
+fn build_entry_line(
+    ui: &Ui,
+    entry: &Entry,
+    piece: &str,
+    first: bool,
+    body_w: usize,
+    compact: bool,
+) -> Line<'static> {
+    let (idle_glyph, idle_color, idle_label) = entry.glyph();
+    let label = entry.tag.as_deref().unwrap_or(idle_label);
+    let (glyph, color) = match entry.status {
+        Status::Running => (spinner(ui.tick).to_string(), AMBER),
+        Status::Done if entry.kind == Kind::Tool => ("✓".to_string(), GREEN),
+        Status::Failed if entry.kind == Kind::Tool => ("!".to_string(), RED),
+        _ => (idle_glyph.to_string(), idle_color),
+    };
+    let text_color = match (entry.kind, entry.status) {
+        (Kind::User, _) => Color::Rgb(238, 242, 248),
+        (Kind::Assistant, _) => Color::Rgb(220, 228, 238),
+        (Kind::Tool, Status::Running) => Color::Rgb(238, 228, 200),
+        (Kind::Tool, Status::Failed) | (Kind::Error, _) => Color::Rgb(240, 178, 178),
+        (Kind::Tool, _) | (Kind::Success, _) => MUTED,
+        (Kind::System, _) => MUTED,
+        (Kind::Finding, _) => Color::Rgb(240, 178, 178),
+    };
+    let bubble = entry.kind == Kind::User && !compact;
+    let bg = if bubble { BUBBLE } else { PANEL_BG };
+
+    // A user instruction is a quiet band, like a chat bubble: the
+    // background runs to the edge of the message column, not to
+    // the end of the last word.
+    let padded = if bubble {
+        let pad = body_w.saturating_sub(UnicodeWidthStr::width(piece));
+        format!("{piece}{}", " ".repeat(pad))
+    } else {
+        piece.to_string()
+    };
+    if compact {
+        let prefix = if first {
+            format!(" {glyph} ")
+        } else {
+            "   ".into()
+        };
+        Line::from(vec![
+            Span::styled(prefix, Style::default().fg(color).bg(bg)),
+            Span::styled(padded, Style::default().fg(text_color).bg(bg)),
+        ])
+    } else if first {
+        Line::from(vec![
+            Span::styled(
+                format!(" {glyph} "),
+                Style::default()
+                    .fg(color)
+                    .bg(bg)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("{label:<10} "),
+                Style::default()
+                    .fg(color)
+                    .bg(bg)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(padded, Style::default().fg(text_color).bg(bg)),
+        ])
+    } else {
+        Line::from(vec![
+            Span::styled(format!("   {:<11}", ""), Style::default().bg(bg)),
+            Span::styled(padded, Style::default().fg(text_color).bg(bg)),
+        ])
+    }
+}
+
+fn append_caret(line: &mut Line<'static>) {
+    line.spans.push(Span::styled(
+        "▊",
+        Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+    ));
+}
+
+/// Build only the lines inside the visible window. `total` and the new scroll
+/// position are returned so the scrollbar and the follow indicator agree with
+/// what was drawn.
+fn transcript_window(
+    ui: &mut Ui,
+    width: usize,
+    compact: bool,
+    view: usize,
+) -> (Vec<Line<'static>>, usize, usize) {
+    let total = transcript_total(ui, width, compact);
+    let max_scroll = total.saturating_sub(view);
+    if ui.follow {
+        ui.scroll = max_scroll;
+    } else {
+        ui.scroll = ui.scroll.min(max_scroll);
+    }
+    let start = ui.scroll;
+    let end = (start + view).min(total);
+    let last_idx = ui.entries.len().saturating_sub(1);
+    let streaming = ui.streaming;
+    let tick = ui.tick;
+    let cache = ui.wrap_cache.as_ref().expect("cache was just ensured");
+    let body_w = cache.body_w;
+    let mut lines = Vec::with_capacity(end.saturating_sub(start));
+    let mut offset = 0usize;
+    for (idx, entry) in ui.entries.iter().enumerate() {
+        let pieces = &cache.pieces[idx];
+        let count = pieces.len() + usize::from(cache.blank_after[idx]);
+        let entry_start = offset;
+        let entry_end = offset + count;
+        offset = entry_end;
+        if entry_end <= start || entry_start >= end {
+            continue;
+        }
+        let local_start = start.saturating_sub(entry_start);
+        let local_end = (end - entry_start).min(count);
+        for local in local_start..local_end {
+            if local < pieces.len() {
+                let first = local == 0;
+                let last = local + 1 == pieces.len();
+                let mut line = build_entry_line(ui, entry, &pieces[local], first, body_w, compact);
+                if last
+                    && idx == last_idx
+                    && streaming
+                    && entry.kind == Kind::Assistant
+                    && tick % 10 < 6
+                {
+                    append_caret(&mut line);
+                }
+                lines.push(line);
+            } else {
+                lines.push(Line::default());
+            }
+        }
+    }
+    (lines, total, ui.scroll)
+}
+
+/// Build the whole transcript. Used by the tests and by callers that need the
+/// textual view; the live draw path uses `transcript_window` instead.
+#[cfg(test)]
+fn transcript_lines(ui: &Ui, width: usize, compact: bool) -> Vec<Line<'static>> {
+    let width = width.max(12);
+    let gutter = if compact { 3 } else { 14 };
+    let body_w = width.saturating_sub(gutter + 1).max(8);
     let mut lines: Vec<Line<'static>> = Vec::new();
     let last_idx = ui.entries.len().saturating_sub(1);
-
     for (idx, entry) in ui.entries.iter().enumerate() {
-        let (idle_glyph, idle_color, idle_label) = entry.glyph();
-        let label = entry.tag.as_deref().unwrap_or(idle_label);
-        let (glyph, color) = match entry.status {
-            Status::Running => (spinner(ui.tick).to_string(), AMBER),
-            Status::Done if entry.kind == Kind::Tool => ("✓".to_string(), GREEN),
-            Status::Failed if entry.kind == Kind::Tool => ("!".to_string(), RED),
-            _ => (idle_glyph.to_string(), idle_color),
-        };
-        let text_color = match (entry.kind, entry.status) {
-            (Kind::User, _) => Color::Rgb(238, 242, 248),
-            (Kind::Assistant, _) => Color::Rgb(220, 228, 238),
-            (Kind::Tool, Status::Running) => Color::Rgb(238, 228, 200),
-            (Kind::Tool, Status::Failed) | (Kind::Error, _) => Color::Rgb(240, 178, 178),
-            (Kind::Tool, _) | (Kind::Success, _) => MUTED,
-            (Kind::System, _) => MUTED,
-            (Kind::Finding, _) => Color::Rgb(240, 178, 178),
-        };
-        let bubble = entry.kind == Kind::User && !compact;
-        let bg = if bubble { BUBBLE } else { PANEL_BG };
-
-        let mut first = true;
-        for raw in entry.text.lines() {
-            for piece in wrap_line(raw, body_w) {
-                // A user instruction is a quiet band, like a chat bubble: the
-                // background runs to the edge of the message column, not to
-                // the end of the last word.
-                let padded = if bubble {
-                    let pad = body_w.saturating_sub(UnicodeWidthStr::width(piece.as_str()));
-                    format!("{piece}{}", " ".repeat(pad))
-                } else {
-                    piece
-                };
-                if compact {
-                    let prefix = if first {
-                        format!(" {glyph} ")
-                    } else {
-                        "   ".into()
-                    };
-                    lines.push(Line::from(vec![
-                        Span::styled(prefix, Style::default().fg(color).bg(bg)),
-                        Span::styled(padded, Style::default().fg(text_color).bg(bg)),
-                    ]));
-                } else if first {
-                    lines.push(Line::from(vec![
-                        Span::styled(
-                            format!(" {glyph} "),
-                            Style::default()
-                                .fg(color)
-                                .bg(bg)
-                                .add_modifier(Modifier::BOLD),
-                        ),
-                        Span::styled(
-                            format!("{label:<10} "),
-                            Style::default()
-                                .fg(color)
-                                .bg(bg)
-                                .add_modifier(Modifier::BOLD),
-                        ),
-                        Span::styled(padded, Style::default().fg(text_color).bg(bg)),
-                    ]));
-                } else {
-                    lines.push(Line::from(vec![
-                        Span::styled(format!("   {:<11}", ""), Style::default().bg(bg)),
-                        Span::styled(padded, Style::default().fg(text_color).bg(bg)),
-                    ]));
-                }
-                first = false;
+        let pieces = wrap_entry_text(entry, body_w);
+        let n = pieces.len();
+        for (i, piece) in pieces.iter().enumerate() {
+            let mut line = build_entry_line(ui, entry, piece, i == 0, body_w, compact);
+            if i + 1 == n
+                && idx == last_idx
+                && ui.streaming
+                && entry.kind == Kind::Assistant
+                && ui.tick % 10 < 6
+            {
+                append_caret(&mut line);
             }
-        }
-        if entry.text.is_empty() {
-            lines.push(Line::default());
-        }
-        // A blinking caret is the cheapest honest "stream is live" signal:
-        // no fake token timing, just the block that is still being written.
-        if idx == last_idx && ui.streaming && entry.kind == Kind::Assistant {
-            if let Some(line) = lines.last_mut() {
-                if ui.tick % 10 < 6 {
-                    line.spans.push(Span::styled(
-                        "▊",
-                        Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
-                    ));
-                }
-            }
+            lines.push(line);
         }
         if !matches!(entry.kind, Kind::Tool) {
             lines.push(Line::default());
@@ -1656,15 +1846,9 @@ fn draw_transcript(ui: &mut Ui, frame: &mut Frame, area: Rect, compact: bool) {
     if area.height == 0 || area.width == 0 {
         return;
     }
-    let lines = transcript_lines(ui, area.width as usize, compact);
-    let total = lines.len();
     let view = area.height as usize;
+    let (lines, total, scroll) = transcript_window(ui, area.width as usize, compact, view);
     let max_scroll = total.saturating_sub(view);
-    if ui.follow {
-        ui.scroll = max_scroll;
-    } else {
-        ui.scroll = ui.scroll.min(max_scroll);
-    }
     let show_bar = total > view && area.width > 2;
     let text_area = Rect {
         x: area.x,
@@ -1674,8 +1858,9 @@ fn draw_transcript(ui: &mut Ui, frame: &mut Frame, area: Rect, compact: bool) {
     };
     let paragraph = Paragraph::new(lines)
         .style(Style::default().bg(PANEL_BG))
-        .scroll((ui.scroll.min(u16::MAX as usize) as u16, 0));
+        .scroll((0, 0));
     frame.render_widget(paragraph, text_area);
+    ui.scroll = scroll;
 
     if show_bar {
         let mut state = ScrollbarState::new(total)
@@ -2866,7 +3051,7 @@ fn run_command(
             } else {
                 let mut text = String::from("flow                       status     target\n");
                 for f in flows {
-                    text.push_str(&format!("{:<26} {:<10} {}\n", f.id, f.status, f.target));
+                    text.push_str(&format!("{:<46} {:<10} {}\n", f.id, f.status, f.target));
                 }
                 ui.push(Kind::System, text.trim_end());
             }
@@ -3655,6 +3840,7 @@ fn submit_instruction(ui: &mut Ui, config: &Config, line: String, handle: tokio:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
 
@@ -4244,5 +4430,221 @@ mod tests {
             .collect();
         assert!(text.contains("active testing requested"));
         assert!(text.contains("Allow once"));
+    }
+
+    #[test]
+    #[ignore = "empirical performance probe"]
+    fn probe_transcript_render() {
+        let mut ui = test_ui();
+        ui.entries.clear();
+        // A full entry ring (ENTRY_CAP) with long tool/assistant text is the
+        // worst case the draw loop sees in a long session.
+        for i in 0..ENTRY_CAP {
+            let text = format!(
+                "entry {i}: {}",
+                "the scanner returned a long response body with headers and detail ".repeat(24)
+            );
+            ui.push(Kind::Assistant, text);
+        }
+        assert_eq!(ui.entries.len(), ENTRY_CAP);
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+        let mut samples = Vec::new();
+        for _ in 0..100 {
+            let t = std::time::Instant::now();
+            terminal.draw(|f| draw(&mut ui, f)).unwrap();
+            samples.push(t.elapsed().as_secs_f64() * 1_000.0);
+        }
+        samples.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        println!(
+            "\n== chat render probe: {} entries\nframe median {:9.3} ms (min {:.3}, max {:.3})",
+            ui.entries.len(),
+            samples[samples.len() / 2],
+            samples[0],
+            samples[samples.len() - 1]
+        );
+    }
+
+    proptest! {
+        /// The cursor is a byte index into UTF-8. No sequence of edits may
+        /// leave it past the end or inside a character.
+        #[test]
+        fn composer_cursor_is_always_a_char_boundary(
+            ops in prop::collection::vec((0u8..5, "[a-zA-Z0-9é ]{0,4}"), 0..300),
+        ) {
+            let mut c = Composer::default();
+            for (op, s) in ops {
+                match op {
+                    0 => c.insert(&s),
+                    1 => c.move_left(),
+                    2 => c.move_right(),
+                    3 => c.backspace(),
+                    _ => c.kill_line(),
+                }
+                prop_assert!(c.cursor <= c.text.len());
+                prop_assert!(c.text.is_char_boundary(c.cursor));
+            }
+        }
+
+        /// Paste is an edit, never a submit: the result is one line, contains
+        /// no control character, and never exceeds the byte cap.
+        #[test]
+        fn paste_is_flat_control_free_and_bounded(
+            text in ".{0,400}",
+            max in 0usize..300,
+        ) {
+            let (out, truncated) = sanitize_paste(&text, max);
+            prop_assert!(out.len() <= max);
+            prop_assert!(!out.chars().any(|c| c.is_control()));
+            prop_assert!(!out.contains('\n'));
+            if !truncated {
+                let full = sanitize_paste(&text, usize::MAX).0;
+                prop_assert_eq!(out, full);
+            }
+        }
+
+        /// Palette search is deterministic and only returns commands that
+        /// actually match the typed query.
+        #[test]
+        fn palette_search_is_stable(query in "[a-z/-]{0,10}") {
+            let a = palette_matches(&query);
+            let b = palette_matches(&query);
+            prop_assert_eq!(&a, &b);
+            let q = query.trim().to_ascii_lowercase();
+            for i in &a {
+                prop_assert!(q.is_empty() || fuzzy_match(COMMANDS[*i].name, &q));
+            }
+        }
+    }
+
+    /// The palette table and the command dispatcher drifted apart in 0.1.15:
+    /// session commands worked but were missing from the table. Every command
+    /// that can run is listed, and an exact name either runs (no arguments
+    /// needed) or completes with a trailing space.
+    #[test]
+    fn palette_lists_every_implemented_command() {
+        let mut names = std::collections::HashSet::new();
+        for cmd in COMMANDS {
+            assert!(
+                names.insert(cmd.name),
+                "duplicate palette entry {}",
+                cmd.name
+            );
+        }
+        for required in [
+            "help",
+            "target",
+            "scope",
+            "roles",
+            "offensive",
+            "dry-run",
+            "steps",
+            "auto",
+            "effort",
+            "model",
+            "models",
+            "status",
+            "sessions",
+            "resume",
+            "continue",
+            "new",
+            "rename",
+            "delete-session",
+            "clear",
+            "reports",
+            "quit",
+        ] {
+            assert!(names.contains(required), "palette is missing /{required}");
+        }
+        for cmd in COMMANDS {
+            let (text, run) = palette_enter(&format!("/{}", cmd.name), 0);
+            if cmd.needs_args {
+                assert!(!run, "/{} must not run without arguments", cmd.name);
+                assert_eq!(text, format!("/{} ", cmd.name));
+            } else {
+                assert!(run, "/{} should run when exact", cmd.name);
+            }
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(16))]
+
+        /// The entry ring is bounded; a long session drops the oldest entry
+        /// instead of growing without limit.
+        #[test]
+        fn entry_ring_never_exceeds_cap(ops in prop::collection::vec(0u8..4, 0..700)) {
+            let mut ui = test_ui();
+            ui.entries.clear();
+            for op in ops {
+                match op % 4 {
+                    0 => ui.push(Kind::Assistant, "assistant text"),
+                    1 => ui.tool_started("http_probe"),
+                    2 => ui.tool_finished("http_probe", "done", true),
+                    _ => ui.stream_text("researcher", "streamed text"),
+                }
+                prop_assert!(ui.entries.len() <= ENTRY_CAP);
+            }
+        }
+
+        /// A finished tool replaces its running row in place; it never leaves
+        /// a stale "running" entry behind (the 0.1.17 regression).
+        #[test]
+        fn tool_finish_replaces_the_running_row(text in ".{0,80}", ok: bool) {
+            let mut ui = test_ui();
+            ui.entries.clear();
+            ui.tool_started("http_probe");
+            let before = ui.entries.len();
+            ui.tool_finished("http_probe", &text, ok);
+            prop_assert_eq!(ui.entries.len(), before);
+            let last = ui.entries.last().unwrap();
+            prop_assert_eq!(last.kind, Kind::Tool);
+            prop_assert_eq!(&last.text, &text);
+            prop_assert_eq!(last.status, if ok { Status::Done } else { Status::Failed });
+        }
+
+        /// Session persistence is a JSON round-trip: every field survives,
+        /// including an optional speaker tag and status.
+        #[test]
+        fn transcript_json_round_trips(
+            kinds in prop::collection::vec(0u8..7, 0..30),
+            statuses in prop::collection::vec(0u8..4, 0..30),
+            texts in prop::collection::vec(".{0,60}", 0..30),
+        ) {
+            let n = kinds.len().min(statuses.len()).min(texts.len());
+            let kind = |v: u8| match v {
+                0 => Kind::User,
+                1 => Kind::Assistant,
+                2 => Kind::System,
+                3 => Kind::Tool,
+                4 => Kind::Success,
+                5 => Kind::Error,
+                _ => Kind::Finding,
+            };
+            let status = |v: u8| match v {
+                0 => Status::Idle,
+                1 => Status::Running,
+                2 => Status::Done,
+                _ => Status::Failed,
+            };
+            let entries: Vec<Entry> = (0..n)
+                .map(|i| {
+                    let mut e = Entry::new(kind(kinds[i]), texts[i].clone());
+                    e.status = status(statuses[i]);
+                    if i % 3 == 0 {
+                        e.tag = Some(format!("role{i}"));
+                    }
+                    e
+                })
+                .collect();
+            let json = serde_json::to_string(&entries).unwrap();
+            let back: Vec<Entry> = serde_json::from_str(&json).unwrap();
+            prop_assert_eq!(back.len(), entries.len());
+            for (a, b) in entries.iter().zip(back.iter()) {
+                prop_assert_eq!(a.kind, b.kind);
+                prop_assert_eq!(a.status, b.status);
+                prop_assert_eq!(&a.text, &b.text);
+                prop_assert_eq!(&a.tag, &b.tag);
+            }
+        }
     }
 }

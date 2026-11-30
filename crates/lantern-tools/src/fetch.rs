@@ -114,4 +114,46 @@ mod tests {
         assert!(!truncated);
         assert_eq!(text, "hello");
     }
+
+    async fn serve_body(body: Vec<u8>) -> std::net::SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut req = [0u8; 1024];
+            let _ = sock.read(&mut req).await;
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = sock.write_all(header.as_bytes()).await;
+            let _ = sock.write_all(&body).await;
+            let _ = sock.shutdown().await;
+        });
+        addr
+    }
+
+    /// The cap is a hard bound at every boundary, not only for a 2 MB body.
+    #[tokio::test]
+    async fn every_body_cap_pair_is_bounded() {
+        let client = reqwest::Client::new();
+        for size in [0usize, 1, 2, 1_023, 1_024, 1_025, 4_096, 65_536] {
+            for cap in [0usize, 1, 2, 1_024, 2_048, 65_536] {
+                let addr = serve_body(vec![b'a'; size]).await;
+                let resp = client.get(format!("http://{addr}/")).send().await.unwrap();
+                let (body, truncated) = read_capped_body(resp, cap).await;
+                assert!(
+                    body.len() <= cap,
+                    "size {size} cap {cap}: buffered {} bytes",
+                    body.len()
+                );
+                assert_eq!(
+                    truncated,
+                    size > cap,
+                    "size {size} cap {cap}: truncation flag was {truncated}"
+                );
+            }
+        }
+    }
 }

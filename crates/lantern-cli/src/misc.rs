@@ -18,12 +18,12 @@ pub fn flows(config: &Config, limit: i64) -> anyhow::Result<()> {
         return Ok(());
     }
     println!(
-        "{:<26} {:<10} {:<28} {:<21} SCOPE",
+        "{:<46} {:<10} {:<28} {:<21} SCOPE",
         "FLOW", "STATUS", "TARGET", "CREATED"
     );
     for f in flows {
         println!(
-            "{:<26} {:<10} {:<28} {:<21} {}",
+            "{:<46} {:<10} {:<28} {:<21} {}",
             f.id,
             f.status,
             clip(&f.target, 28),
@@ -87,9 +87,14 @@ pub fn delete_flow(config: &Config, flow_id: &str, yes: bool) -> anyhow::Result<
         .paths
         .report_path(&flow.target, flow.created_at, flow_id);
     let legacy = config.paths.reports().join(format!("{flow_id}.md"));
-    let report_removed = [published, legacy]
-        .iter()
-        .any(|p| p.is_file() && std::fs::remove_file(p).is_ok());
+    // Remove both locations. `.any()` short-circuits, so a flow that had a
+    // published report and an old legacy copy kept the legacy file forever.
+    let mut report_removed = false;
+    for path in [&published, &legacy] {
+        if path.is_file() && std::fs::remove_file(path).is_ok() {
+            report_removed = true;
+        }
+    }
 
     Ok(format!(
         "deleted {flow_id}: {} command(s), {} event(s), {} artifact row(s) ({} file(s) \
@@ -381,5 +386,48 @@ mod tests {
         assert_eq!(clip("a b", 10), "a b");
         assert!(clip(&"x ".repeat(80), 30).chars().count() <= 30);
         assert!(!clip("a\nb", 10).contains('\n'));
+    }
+
+    /// 0.1.17: deleting a flow removes the report from both the published
+    /// location and the legacy per-flow location, not only the database row.
+    #[test]
+    fn delete_flow_removes_the_published_and_legacy_reports() {
+        let root = std::env::temp_dir().join(format!(
+            "lantern-delete-report-{}-{}",
+            std::process::id(),
+            std::thread::current()
+                .name()
+                .unwrap_or("t")
+                .replace("::", "_")
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut config = Config::load().unwrap();
+        config.paths = lantern_core::config::Paths::new(root.clone());
+        config.paths.set_published_reports(root.join("published"));
+        config.paths.ensure().unwrap();
+        let db = Db::open(&config.paths.db()).unwrap();
+        let flow = db
+            .create_flow(
+                "flw_del",
+                "example.com",
+                "example.com",
+                &serde_json::json!({}),
+            )
+            .unwrap();
+        let published = config
+            .paths
+            .report_path(&flow.target, flow.created_at, &flow.id);
+        std::fs::create_dir_all(published.parent().unwrap()).unwrap();
+        std::fs::write(&published, "# report").unwrap();
+        let legacy = config.paths.reports().join(format!("{}.md", flow.id));
+        std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        std::fs::write(&legacy, "# old report").unwrap();
+
+        let message = delete_flow(&config, &flow.id, true).unwrap();
+        assert!(message.contains("report removed"), "{message}");
+        assert!(!published.exists());
+        assert!(!legacy.exists());
+        assert!(db.get_flow(&flow.id).unwrap().is_none());
+        let _ = std::fs::remove_dir_all(root);
     }
 }

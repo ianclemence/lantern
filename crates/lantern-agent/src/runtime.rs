@@ -1067,7 +1067,7 @@ async fn role_loop(
                     window.apply_summary(reply.text().to_string());
                     agent.counters.summarization();
                 }
-                Err(e) if aborted(opts) => anyhow::bail!("aborted by operator"),
+                Err(_) if aborted(opts) => anyhow::bail!("aborted by operator"),
                 Err(e) => {
                     tracing::warn!(error = %e, "summarization failed; keeping the transcript")
                 }

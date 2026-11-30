@@ -63,27 +63,31 @@ const NODE_COLUMNS: &str = "id, flow_id, goal_id, parent_id, kind, state, title,
 const TRAFFIC_COLUMNS: &str = "id, flow_id, node_id, source, method, url, request_headers, request_body, status, response_headers, response_body, content_type, request_hash, response_hash, request_bytes, response_bytes, truncated, created_at";
 
 fn traffic_from_row(r: &Row<'_>) -> rusqlite::Result<TrafficEvidence> {
+    traffic_from_row_offset(r, 0)
+}
+
+fn traffic_from_row_offset(r: &Row<'_>, o: usize) -> rusqlite::Result<TrafficEvidence> {
     Ok(TrafficEvidence {
-        id: r.get(0)?,
-        flow_id: r.get(1)?,
-        node_id: r.get(2)?,
-        source: r.get(3)?,
-        method: r.get(4)?,
-        url: r.get(5)?,
-        request_headers: serde_json::from_str(&r.get::<_, String>(6)?)
+        id: r.get(o)?,
+        flow_id: r.get(o + 1)?,
+        node_id: r.get(o + 2)?,
+        source: r.get(o + 3)?,
+        method: r.get(o + 4)?,
+        url: r.get(o + 5)?,
+        request_headers: serde_json::from_str(&r.get::<_, String>(o + 6)?)
             .unwrap_or_else(|_| json!({})),
-        request_body: r.get(7)?,
-        status: r.get(8)?,
-        response_headers: serde_json::from_str(&r.get::<_, String>(9)?)
+        request_body: r.get(o + 7)?,
+        status: r.get(o + 8)?,
+        response_headers: serde_json::from_str(&r.get::<_, String>(o + 9)?)
             .unwrap_or_else(|_| json!({})),
-        response_body: r.get(10)?,
-        content_type: r.get(11)?,
-        request_hash: r.get(12)?,
-        response_hash: r.get(13)?,
-        request_bytes: r.get(14)?,
-        response_bytes: r.get(15)?,
-        truncated: r.get::<_, i64>(16)? != 0,
-        created_at: r.get(17)?,
+        response_body: r.get(o + 10)?,
+        content_type: r.get(o + 11)?,
+        request_hash: r.get(o + 12)?,
+        response_hash: r.get(o + 13)?,
+        request_bytes: r.get(o + 14)?,
+        response_bytes: r.get(o + 15)?,
+        truncated: r.get::<_, i64>(o + 16)? != 0,
+        created_at: r.get(o + 17)?,
     })
 }
 
@@ -144,6 +148,18 @@ impl Db {
                  FROM assets WHERE flow_id=?1 ORDER BY id",
             )?;
             let rows = st.query_map(params![flow_id], asset_from_row)?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
+    /// The first `limit` assets, for a prompt brief that only quotes a few.
+    pub fn assets_for_flow_limited(&self, flow_id: &str, limit: i64) -> Result<Vec<Asset>> {
+        self.with(|c| {
+            let mut st = c.prepare(
+                "SELECT id, flow_id, kind, value, parent_id, attrs, source, first_seen, last_seen
+                 FROM assets WHERE flow_id=?1 ORDER BY id LIMIT ?2",
+            )?;
+            let rows = st.query_map(params![flow_id, limit.clamp(1, 1000)], asset_from_row)?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
         })
     }
@@ -512,6 +528,29 @@ impl Db {
         })
     }
 
+    /// Every captured exchange bound to any finding in a flow, in binding
+    /// order. The report renders the whole flow at once; asking per finding
+    /// issued two queries for every row.
+    pub fn traffic_for_flow_findings(&self, flow_id: &str) -> Result<Vec<(i64, TrafficEvidence)>> {
+        self.with(|c| {
+            let mut st = c.prepare(
+                "SELECT ft.finding_id, t.id, t.flow_id, t.node_id, t.source, t.method, t.url,
+                        t.request_headers, t.request_body, t.status, t.response_headers,
+                        t.response_body, t.content_type, t.request_hash, t.response_hash,
+                        t.request_bytes, t.response_bytes, t.truncated, t.created_at
+                 FROM finding_traffic ft
+                 JOIN traffic t ON t.id = ft.traffic_id
+                 JOIN findings f ON f.id = ft.finding_id
+                 WHERE f.flow_id = ?1
+                 ORDER BY ft.finding_id, ft.position, t.id",
+            )?;
+            let rows = st.query_map(params![flow_id], |r| {
+                Ok((r.get(0)?, traffic_from_row_offset(r, 1)?))
+            })?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
     pub fn finding_evidence(&self, finding_id: i64) -> Result<Vec<FindingEvidence>> {
         self.with(|c| {
             let mut st = c.prepare(
@@ -573,6 +612,23 @@ impl Db {
             )?;
             let rows = st.query_map(params![finding_id], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
+    /// Every retest for every finding in a flow, grouped by finding id.
+    pub fn retests_for_flow(&self, flow_id: &str) -> Result<Vec<(i64, String, String, i64)>> {
+        self.with(|c| {
+            let mut st = c.prepare(
+                "SELECT r.finding_id, r.verdict, r.notes, r.created_at
+                 FROM finding_retests r
+                 JOIN findings f ON f.id = r.finding_id
+                 WHERE f.flow_id = ?1
+                 ORDER BY r.finding_id, r.id",
+            )?;
+            let rows = st.query_map(params![flow_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
             })?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
         })
@@ -646,18 +702,27 @@ impl Db {
                 )?;
                 let id = c.last_insert_rowid();
                 for (position, (traffic_id, role, note)) in traffic_refs.iter().enumerate() {
+                    // The binding must name an exchange from this flow. An
+                    // id from another flow still satisfies the foreign key,
+                    // so the ownership check has to be explicit here.
                     c.execute(
                         "INSERT OR IGNORE INTO finding_traffic
                          (finding_id, traffic_id, role, note, position)
-                         VALUES (?1,?2,?3,?4,?5)",
-                        params![id, traffic_id, role, note, position as i64],
+                         SELECT ?1,?2,?3,?4,?5
+                         WHERE EXISTS (
+                             SELECT 1 FROM traffic WHERE id=?2 AND flow_id=?6
+                         )",
+                        params![id, traffic_id, role, note, position as i64, flow_id],
                     )?;
                 }
                 for asset_id in asset_ids {
                     c.execute(
                         "INSERT OR IGNORE INTO finding_assets (finding_id, asset_id)
-                         VALUES (?1,?2)",
-                        params![id, asset_id],
+                         SELECT ?1,?2
+                         WHERE EXISTS (
+                             SELECT 1 FROM assets WHERE id=?2 AND flow_id=?3
+                         )",
+                        params![id, asset_id, flow_id],
                     )?;
                 }
                 Ok(id)

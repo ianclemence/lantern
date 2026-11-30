@@ -66,8 +66,14 @@ impl Scope {
             self.entries.push(ScopeEntry::Net { ip, prefix });
             return Ok(());
         }
-        self.entries
-            .push(ScopeEntry::Host(entry.to_ascii_lowercase()));
+        // A trailing dot is the DNS root label: `example.com.` and
+        // `example.com` name the same host. Normalize once here so every
+        // match is comparison of the same shape.
+        let host = entry.trim_end_matches('.').to_ascii_lowercase();
+        if host.is_empty() {
+            return Ok(());
+        }
+        self.entries.push(ScopeEntry::Host(host));
         Ok(())
     }
 
@@ -126,7 +132,7 @@ impl Scope {
         // Strip a URL-ish prefix so `https://host/path` still matches `host`.
         let bare = after_scheme.split('/').next().unwrap_or(after_scheme);
         let bare = bare.split('@').next_back().unwrap_or(bare);
-        let bare = strip_port(bare);
+        let bare = strip_port(bare).trim_end_matches('.');
 
         if let Ok(ip) = bare.parse::<IpAddr>() {
             for e in &self.entries {

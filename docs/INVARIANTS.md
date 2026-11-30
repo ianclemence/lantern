@@ -1,0 +1,96 @@
+# Invariants behind the fixes
+
+Every fixed defect in `CHANGELOG.md` with an expressible invariant is
+represented by a test that states the general rule the defect violated. Pure
+functions use `proptest`; lifecycle and terminal behavior use model-based or
+scenario tests where a generator would only re-create the same state machine.
+Terminal/process-boundary defects (alternate-screen corruption, closed pipes,
+pty input bursts) are covered by the pty verification described in the
+changelog and the existing UI tests, not by a generator. Test names are exact
+and can be run individually.
+
+## Map
+
+| Fixed defect | Invariant | Test |
+|---|---|---|
+| CIDR scope bypass (`69341b2`) | A CIDR target is allowed iff the whole target range is inside one declared network; a plain address is allowed iff the reference bit test says so. | `cidr_target_is_a_subset`, `ipv4_membership_is_exact`, `ipv6_membership_is_exact` |
+| Scope render drift | Reparsing `Scope::render()` accepts exactly the same probes as the original. | `render_round_trip_preserves_membership` |
+| Wildcard over-match | `*.example.com` covers the apex and true subdomains, never `notexample.com` or `example.com.evil`. | `wildcard_matches_apex_and_subdomains_only` |
+| URL/port/trailing-dot shape | A URL, a port, or the DNS root dot never changes scope membership. | `fqdn_and_url_shapes_do_not_change_membership` |
+| Flow-id collision (`c43acbf`) | The id encoding is injective over `(millis, pid, counter)` and preserves tuple order as text order. | `id_encoding_is_injective`, `id_order_matches_tuple_order` |
+| Partial finding (`0.2.0`) | A finding row, every same-flow exchange binding, and every same-flow asset anchor are written together; invalid or cross-flow refs are never bound. | `finding_evidence_is_all_or_nothing` |
+| Duplicate finding (`0.2.0`) | Same normalized title on the same asset is one finding; a second report binds new evidence. | `duplicate_findings_merge_and_bind_new_evidence` |
+| Fail-closed proof (`0.2.0`) | A finding proves a goal only with a bound exchange whose host matches the finding asset. | `proof_requires_matching_live_traffic` |
+| Delete cascade (`0.2.0`) | Deleting one flow leaves no owned row in any table and leaves a sibling flow unchanged. | `delete_cascade_is_exact` |
+| Delete report (`0.1.17`) | Deletion removes the published report and the legacy report file. | `delete_flow_removes_the_published_and_legacy_reports` |
+| Stale running tool (`0.1.17`) | A finish event replaces the running row in place; the entry ring never exceeds its cap. | `tool_finish_replaces_the_running_row`, `entry_ring_never_exceeds_cap` |
+| Typing/Enter (`0.1.15`) | No edit sequence leaves the byte cursor past the end or inside a UTF-8 character. | `composer_cursor_is_always_a_char_boundary` |
+| Approval default (`2779ea3`) | A freshly raised active-testing card selects deny; Esc denies and Enter cannot silently allow. | `approval_card_defaults_to_deny_not_allow`, `approval_keys_decide_or_move` |
+| Empty reasoning reply (`bf397e5`) | A blank completion is retried once with more budget; a second blank is an error, never an empty plan. | `complete_asks_again_when_thinking_eats_the_whole_budget`, `complete_reports_a_model_that_never_answers` |
+| Report counters (`bf397e5`) | A report quotes the measured steps and tool calls, falling back to rows only for older flows. | `summary_quotes_the_counters_recorded_at_completion`, `summary_falls_back_to_the_rows_when_no_counters_were_recorded` |
+| Delegation bounds (`058bd8a`, `85657a6`) | A delegated task cannot use a tool the parent lacks, cannot delegate again, and cannot exceed the shared step budget; its events render nested. | `delegation_cannot_grant_a_tool_the_parent_does_not_have`, `delegation_cannot_delegate_itself`, `total_delegate_budget_is_enforced_across_calls`, `delegation_renders_as_a_distinct_nested_block` |
+| Palette drift (`0.1.15`) | Every command that can run is listed; an exact no-argument command runs, a command that needs arguments completes instead. | `palette_lists_every_implemented_command` |
+| Paste (`0.1.13`) | Paste is one line, control-free, and never exceeds the byte cap; it is an edit, never a submit. | `paste_is_flat_control_free_and_bounded` |
+| Palette scrolling (`0.1.12`) | Search is deterministic and returns only matching commands; the selected row stays visible. | `palette_search_is_stable`, `palette_window_keeps_the_selection_visible` |
+| Session persistence (`0.1.14`) | Every transcript field survives a JSON round-trip. | `transcript_json_round_trips` |
+| Embedding failure (`0.1.7`) | A dead embedder degrades to keyword recall and is not retried for the rest of the process. | `a_dead_embedder_falls_back_to_keywords_once` |
+| Schema migration (`0.1.7`) | Reopening a database is idempotent, leaves `user_version` current, and keeps every flow. | `reopening_is_idempotent` |
+| Retention (`0.1.7`) | Compression and deletion touch only expired artifacts and never remove live ones. | `compress_then_delete_artifacts`, `artifacts_expiry_query` |
+| Orphan tool reply (`bf397e5`) | A rendered window starts with the system prompt, never a bare tool reply, and keeps every request/reply pair. | `render_keeps_the_system_prompt_and_never_opens_with_a_reply`, `summarising_never_leaves_an_orphan_and_keeps_recent` |
+| Context budget | The rendered request fits the configured token budget. | `render_stays_inside_the_budget` |
+| Tool-output clipping | A clipped string keeps the tail and never splits UTF-8. | `clip_keeps_the_tail_and_never_splits_utf8` |
+| HTTP body cap | A body is never buffered past the cap; truncation is reported exactly when the body is larger. | `every_body_cap_pair_is_bounded` |
+| Secret masking | A masked secret never contains the full secret. | `mask_never_returns_the_full_secret` |
+| Dry-run goal (`0.2.1`) | A scripted goal names the target, not the operator instruction. | `a_scripted_run_creates_goals_intents_and_traces` |
+| Abort (`0.2.3`, `0.2.4`) | An abort cancels an in-flight model call and is checked before the next call. | `abort_cancels_an_in_flight_model_call`, `abort_is_honoured_before_the_next_model_call` |
+| Steering (`0.2.3`) | A queued line reaches the next model call and is drained from the queue. | `steering_reaches_the_next_model_call` |
+| Interrupted flow (`0.2.3`) | Startup marks only `running` flows aborted, blocks their claimed intents, and is idempotent. | `interrupted_flows_are_abandoned` |
+| Offensive resolution | A stated restraint wins over the flag; a request without the flag stays defensive. | `offensive_resolution_is_monotone` |
+| Inferred target | The inferred scope always contains the inferred target. | `inferred_scope_always_contains_the_target` |
+| Finding extraction | Arbitrary text never panics, never invents a finding, and every returned finding is bounded and in the stored vocabulary. | `extraction_is_total_and_bounded`, `extraction_never_invents` |
+| Report completeness | A report contains every finding, every bound exchange, and every retest; an empty flow says so. | `report_is_complete` |
+| Report repeatability | Writing the same report twice targets the same file and leaves a valid report. | `report_write_is_repeatable` |
+
+## Counterexamples the properties found
+
+The point of writing the rule rather than replaying the bug is that the
+generator can find a case nobody wrote down.
+
+1. **ID encoding was not injective.** The old concatenation mapped
+   `(millis=0x1, pid=0x23)` and `(millis=0x12, pid=0x3)` to the same text, so
+   a cross-process collision was still possible after the original pid fix.
+   The property also showed that variable-width hex is not order-preserving
+   (`0xf` sorts after `0x10`). The encoding is now fixed-width
+   `millis:016x`, `pid:08x`, `counter:016x`.
+
+2. **A trailing DNS dot put a host out of scope.** `Scope::parse("example.com")`
+   rejected `example.com.`, although both name the same host. `add` and
+   `allows` now strip the root dot before comparing.
+
+3. **Deleting a flow removed only one report.** The code used
+   `[published, legacy].iter().any(...)`: when the published report existed and
+   was deleted first, `.any()` short-circuited and the legacy copy survived.
+   The deletion test found it; both paths are now removed in a loop.
+
+4. **A finding could bind evidence from another flow.** A traffic or asset id
+   from a sibling flow satisfied the foreign key, so the storage API would
+   bind it even though the finding belonged to a different flow. The property
+   test added a sibling flow's exchange and asset; the write now filters both
+   by the finding's `flow_id` and never binds them.
+
+5. **A summary can grow a tiny window.** `apply_summary` is only claimed to
+   shrink a window that actually crossed `summarize_at`; below that threshold
+   adding a summary can add tokens. The property now states that precondition
+   instead of asserting a false rule.
+
+## How to run
+
+```sh
+cargo test --workspace
+cargo test -p lantern-core --test invariants
+cargo test -p lantern-llm --test invariants
+cargo test -p lantern-agent --test invariants
+```
+
+`PROPTEST_CASES=2000 cargo test ...` raises the search depth. A failing case
+prints the minimal shrinking input.

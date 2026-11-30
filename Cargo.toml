@@ -11,7 +11,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.4"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.85"
 license = "Apache-2.0"
@@ -82,6 +82,9 @@ time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
 # error handling
 anyhow = "1"
 thiserror = "1"
+
+# property tests (dev only)
+proptest = "1"
 
 # release signing: `lantern-release` makes the artifacts, `lantern update`
 # verifies them before it will replace the running binary.

@@ -6,7 +6,7 @@
 //! - Embeddings live as little-endian f32 BLOBs; similarity is computed in Rust.
 //! - FTS5 gives keyword search; it degrades to `LIKE` if unavailable.
 
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 
 pub const DDL: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -127,6 +127,7 @@ CREATE TABLE IF NOT EXISTS artifacts (
     compressed  INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_artifacts_expiry ON artifacts(expires_at);
+CREATE INDEX IF NOT EXISTS idx_artifacts_flow ON artifacts(flow_id);
 
 -- L1 memory: distilled, durable statements. The columns after created_at are
 -- the layered-memory additions (priority, scene, provenance, version); the
@@ -149,6 +150,10 @@ CREATE TABLE IF NOT EXISTS memory (
 CREATE INDEX IF NOT EXISTS idx_memory_scope ON memory(scope);
 CREATE INDEX IF NOT EXISTS idx_memory_scene ON memory(scope, scene);
 CREATE INDEX IF NOT EXISTS idx_memory_priority ON memory(scope, priority DESC, updated_at DESC);
+-- The dedup lookup compares `lower(trim(text))`; without this expression
+-- index every `remember` scans the whole scope, which is quadratic over a
+-- flow's lifetime.
+CREATE INDEX IF NOT EXISTS idx_memory_dedup ON memory(scope, kind, lower(trim(text)));
 
 -- L0: the raw observation stream. Roles and tools append here while a flow
 -- runs; consolidation reads it, turns useful fragments into L1, and advances
@@ -238,6 +243,7 @@ CREATE TABLE IF NOT EXISTS assets (
     UNIQUE (flow_id, kind, value)
 );
 CREATE INDEX IF NOT EXISTS idx_assets_flow ON assets(flow_id, kind);
+CREATE INDEX IF NOT EXISTS idx_assets_flow_id ON assets(flow_id, id);
 CREATE INDEX IF NOT EXISTS idx_assets_parent ON assets(parent_id);
 
 CREATE TABLE IF NOT EXISTS goals (
@@ -279,6 +285,7 @@ CREATE TABLE IF NOT EXISTS exploration_edges (
     PRIMARY KEY (flow_id, src_id, rel, dst_id)
 );
 CREATE INDEX IF NOT EXISTS idx_edges_dst ON exploration_edges(dst_id, rel);
+CREATE INDEX IF NOT EXISTS idx_edges_src ON exploration_edges(src_id);
 
 CREATE TABLE IF NOT EXISTS exploration_anchors (
     node_id  INTEGER NOT NULL REFERENCES exploration_nodes(id) ON DELETE CASCADE,
@@ -322,6 +329,9 @@ CREATE TABLE IF NOT EXISTS traffic (
 );
 CREATE INDEX IF NOT EXISTS idx_traffic_flow ON traffic(flow_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_traffic_node ON traffic(node_id);
+-- `traffic_for_flow` reads the newest N by id. The `(flow_id, created_at)`
+-- index cannot satisfy that order, so SQLite used to sort every row.
+CREATE INDEX IF NOT EXISTS idx_traffic_flow_id ON traffic(flow_id, id DESC);
 
 CREATE TABLE IF NOT EXISTS finding_traffic (
     finding_id INTEGER NOT NULL REFERENCES findings(id) ON DELETE CASCADE,
@@ -332,12 +342,16 @@ CREATE TABLE IF NOT EXISTS finding_traffic (
     PRIMARY KEY (finding_id, traffic_id)
 );
 CREATE INDEX IF NOT EXISTS idx_finding_traffic ON finding_traffic(finding_id, position);
+-- The primary key covers finding_id; deleting a traffic or asset row cascades
+-- through the other column, so each needs its own index or the cascade scans.
+CREATE INDEX IF NOT EXISTS idx_finding_traffic_traffic ON finding_traffic(traffic_id);
 
 CREATE TABLE IF NOT EXISTS finding_assets (
     finding_id INTEGER NOT NULL REFERENCES findings(id) ON DELETE CASCADE,
     asset_id   INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
     PRIMARY KEY (finding_id, asset_id)
 );
+CREATE INDEX IF NOT EXISTS idx_finding_assets_asset ON finding_assets(asset_id);
 
 CREATE TABLE IF NOT EXISTS finding_retests (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -349,6 +363,7 @@ CREATE TABLE IF NOT EXISTS finding_retests (
     created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_retests_finding ON finding_retests(finding_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_retests_traffic ON finding_retests(traffic_id);
 "#;
 
 pub const PRAGMAS: &[(&str, &str)] = &[

@@ -50,12 +50,12 @@ pub fn queue_list(config: &Config, status: Option<String>) -> anyhow::Result<()>
         return Ok(());
     }
     println!(
-        "{:<6} {:<9} {:<28} {:<21} {:<26} ERROR",
+        "{:<6} {:<9} {:<28} {:<21} {:<46} ERROR",
         "ID", "STATUS", "TARGET", "CREATED", "FLOW"
     );
     for j in jobs {
         println!(
-            "{:<6} {:<9} {:<28} {:<21} {:<26} {}",
+            "{:<6} {:<9} {:<28} {:<21} {:<46} {}",
             j.id,
             j.status,
             clip(&j.target, 28),

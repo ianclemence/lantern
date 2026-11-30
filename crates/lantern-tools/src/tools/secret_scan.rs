@@ -223,6 +223,18 @@ impl Tool for SecretScan {
 mod tests {
     use super::*;
     use crate::tools::test_ctx;
+    use proptest::prelude::*;
+
+    proptest! {
+        /// A mask may show that a secret exists, never the whole value. This
+        /// is the invariant the tool's whole design rests on.
+        #[test]
+        fn mask_never_returns_the_full_secret(secret in "[A-Za-z0-9_\\-]{1,120}") {
+            let masked = mask(&secret);
+            prop_assert!(!masked.contains(&secret));
+            prop_assert_ne!(masked, secret);
+        }
+    }
 
     #[tokio::test]
     async fn finds_an_aws_key_and_masks_it() {

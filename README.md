@@ -225,6 +225,12 @@ directly from SQLite without a model call, and `--dry-run` runs the full
 pipeline against a scripted provider, which makes the loop testable without
 incurring API costs.
 
+Measured hot paths and their before/after numbers are in
+[`docs/PERFORMANCE.md`](docs/PERFORMANCE.md); the invariants behind historical
+fixes and their property tests are in
+[`docs/INVARIANTS.md`](docs/INVARIANTS.md). `scripts/bench.sh` reproduces the
+measurements.
+
 ## Autonomous assessment
 
 Prompt-first runs (`lantern "..."`) and `lantern chat` use the autonomous

@@ -433,6 +433,17 @@ impl Db {
         })
     }
 
+    /// `(id, title, asset)` only. Duplicate detection needs no body,
+    /// remediation, or evidence, and the full rows are expensive to build.
+    pub fn finding_keys_for_flow(&self, flow_id: &str) -> Result<Vec<(i64, String, String)>> {
+        self.with(|c| {
+            let mut st =
+                c.prepare("SELECT id, title, asset FROM findings WHERE flow_id = ?1 ORDER BY id")?;
+            let rows = st.query_map(params![flow_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
     pub fn findings_for_flow(&self, flow_id: &str) -> Result<Vec<Finding>> {
         self.with(|c| {
             let mut st = c.prepare(
@@ -509,6 +520,17 @@ impl Db {
                  FROM artifacts WHERE expires_at <= ?1 ORDER BY expires_at",
             )?;
             let rows = st.query_map(params![before], Self::artifact_from_row)?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
+    pub fn artifacts_for_flow(&self, flow_id: &str) -> Result<Vec<ArtifactRow>> {
+        self.with(|c| {
+            let mut st = c.prepare(
+                "SELECT id, flow_id, kind, path, bytes, created_at, expires_at, compressed
+                 FROM artifacts WHERE flow_id = ?1 ORDER BY created_at",
+            )?;
+            let rows = st.query_map(params![flow_id], Self::artifact_from_row)?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
         })
     }
@@ -845,44 +867,75 @@ impl Db {
     }
 
     /// Vector search over the same rows; returns cosine scores.
+    ///
+    /// Only `id` and the embedding blob are read while scoring. Deserializing
+    /// the text and metadata of every row made recall allocate the whole
+    /// scope just to throw all but `limit` rows away.
     pub fn memory_vector(
         &self,
         scope: &str,
         query_vec: &[f32],
         limit: i64,
     ) -> Result<Vec<MemoryRow>> {
-        let mut rows = self.with(|c| {
-            let mut st = c.prepare(&format!(
-                "SELECT {}, m.embedding FROM memory m WHERE m.scope = ?1 OR m.scope = 'global'",
-                Self::MEMORY_COLUMNS
-            ))?;
+        let limit = limit.max(0) as usize;
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let mut scored: Vec<(i64, f32)> = self.with(|c| {
+            let mut st = c.prepare(
+                "SELECT id, embedding FROM memory
+                 WHERE (scope = ?1 OR scope = 'global') AND embedding IS NOT NULL",
+            )?;
             let mut cur = st.query(params![scope])?;
-            let mut out: Vec<(MemoryRow, Option<Vec<u8>>)> = Vec::new();
+            let mut out = Vec::new();
             while let Some(r) = cur.next()? {
-                out.push((Self::memory_from_row(r)?, r.get::<_, Option<Vec<u8>>>(9)?));
-            }
-            Ok(out)
-        })?;
-
-        let mut scored: Vec<MemoryRow> = Vec::new();
-        for (mut row, blob) in rows.drain(..) {
-            if let Some(blob) = blob {
+                let id: i64 = r.get(0)?;
+                let blob: Vec<u8> = r.get(1)?;
                 if let Some(vec) = decode_embedding(&blob) {
                     let s = cosine(query_vec, &vec);
                     if s > 0.0 {
-                        row.score = Some(f64::from(s));
-                        scored.push(row);
+                        out.push((id, s));
                     }
                 }
             }
+            Ok(out)
+        })?;
+        if scored.len() > limit {
+            // Keep the best `limit` without sorting the whole scope.
+            scored.select_nth_unstable_by(limit - 1, |a, b| {
+                b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal)
+            });
+            scored.truncate(limit);
         }
-        scored.sort_by(|a, b| {
+        if scored.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids: Vec<i64> = scored.iter().map(|(id, _)| *id).collect();
+        let placeholders = std::iter::repeat("?")
+            .take(ids.len())
+            .collect::<Vec<_>>()
+            .join(",");
+        let mut rows = self.with(|c| {
+            let mut st = c.prepare(&format!(
+                "SELECT {} FROM memory m WHERE m.id IN ({placeholders})",
+                Self::MEMORY_COLUMNS
+            ))?;
+            let rows = st.query_map(
+                rusqlite::params_from_iter(ids.iter()),
+                Self::memory_from_row,
+            )?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })?;
+        let scores: std::collections::HashMap<i64, f32> = scored.into_iter().collect();
+        for row in &mut rows {
+            row.score = scores.get(&row.id).map(|s| f64::from(*s));
+        }
+        rows.sort_by(|a, b| {
             b.score
                 .partial_cmp(&a.score)
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
-        scored.truncate(limit as usize);
-        Ok(scored)
+        Ok(rows)
     }
 
     /// Hybrid retrieval: keyword and vector lists fused with Reciprocal Rank

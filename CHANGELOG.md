@@ -4,6 +4,59 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.3.0] - 2026-11-30
+
+### Added
+
+- **Empirical performance probes and a benchmark script.** `scripts/bench.sh`
+  runs release-mode probes for storage, report rendering, chat rendering, and
+  the CLI. Results and method are in `docs/PERFORMANCE.md`.
+- **Property-test suites for the invariants behind historical fixes.**
+  `docs/INVARIANTS.md` maps every fixed defect in this changelog to the rule it
+  violated and the test that now states the rule. Pure functions use
+  `proptest`; lifecycle and terminal behavior use model-based tests where a
+  generator would only recreate the same state machine.
+- **Counterexamples found by the properties.** The id encoding was still
+  ambiguous for different `(millis, pid)` pairs and variable-width hex did not
+  preserve order; it is now fixed-width. A trailing DNS dot put an otherwise
+  in-scope host out of scope; `Scope` now normalizes the root dot. Deleting a
+  flow with both a published and a legacy report left the legacy file behind
+  because `.any()` short-circuited; both are now removed. A finding could
+  also bind a traffic exchange or asset from a sibling flow because the
+  foreign key only checked existence; the write now requires the same
+  `flow_id`.
+
+### Changed
+
+- **Schema v7 adds query-shaped indexes.** Memory dedup is indexed on
+  `(scope, kind, lower(trim(text)))`; traffic has `(flow_id, id DESC)`;
+  artifacts and assets have their flow-leading lookup indexes; and every
+  foreign-key cascade now has an index on the child column. Existing
+  databases migrate in place with `CREATE INDEX IF NOT EXISTS`.
+- **Reports batch their evidence queries.** `report::build` reads all finding
+  evidence and retests in two queries instead of two per finding.
+- **The chat transcript renders only the visible window.** Wrapped text is
+  cached by width and content, so a 400-entry session no longer re-wraps every
+  entry on every 50 ms tick.
+- **Vector recall scores ids and embeddings, then fetches only the winners.**
+  It no longer deserializes every memory row to throw all but `limit` away.
+- **The autonomous graph brief reads 40 assets, not the whole asset graph.**
+
+### Performance
+
+Measured on the target device with the probes in `scripts/bench.sh`:
+
+- memory dedup lookup: 11.52 ms → 0.04 ms (288×)
+- newest-100 traffic query at 10k exchanges: 12.33 ms → 0.24 ms (51×)
+- graph-brief asset slice at 5k assets: 7.77 ms → 0.06 ms (129×)
+- delete-flow cascade at 34k child rows: 2,931 ms → 169.5 ms (17×)
+- report at 1k findings: 59.27 ms → 14.12 ms (4.2×)
+- chat frame at 400 entries: 14.03 ms → 0.731 ms (19×)
+- vector recall at 10k memories: 41.25 ms → 23.27 ms (1.8×)
+
+The dominant cost of a live assessment remains provider and network latency;
+these numbers cover the local work the engine controls.
+
 ## [0.2.4] - 2026-11-30
 
 ### Fixed

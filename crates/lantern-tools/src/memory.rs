@@ -184,7 +184,9 @@ impl Memory {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lantern_llm::embed::NoEmbedder;
+    use lantern_llm::embed::{Embedder, NoEmbedder};
+    use lantern_llm::provider::BoxFuture;
+    use std::sync::atomic::AtomicUsize;
 
     fn db() -> Arc<Db> {
         let root = std::env::temp_dir().join(format!(
@@ -244,6 +246,59 @@ mod tests {
         // ...while the first scope still reads from both namespaces.
         assert_eq!(first.recall_async("8080", 5).await.len(), 1);
         assert_eq!(first.recall_async("sqlmap", 5).await.len(), 1);
+    }
+
+    struct FailingEmbedder {
+        calls: AtomicUsize,
+    }
+
+    impl Embedder for FailingEmbedder {
+        fn name(&self) -> &str {
+            "failing"
+        }
+        fn dims(&self) -> usize {
+            4
+        }
+        fn embed<'a>(&'a self, _text: &'a str) -> BoxFuture<'a, anyhow::Result<Vec<f32>>> {
+            Box::pin(async move {
+                self.calls.fetch_add(1, Ordering::Relaxed);
+                anyhow::bail!("embedding backend down")
+            })
+        }
+    }
+
+    /// Fix: an embedding failure degrades to keyword recall for the rest of
+    /// the process instead of failing recall or retrying the dead backend on
+    /// every call.
+    #[tokio::test]
+    async fn a_dead_embedder_falls_back_to_keywords_once() {
+        let db = db();
+        let embedder = Arc::new(FailingEmbedder {
+            calls: AtomicUsize::new(0),
+        });
+        let mem = Memory::new(db, "example.com", embedder.clone());
+        assert!(
+            mem.semantic(),
+            "the failing backend still declares dimensions"
+        );
+        assert!(mem
+            .remember("recon", "port 443 is open on example.com")
+            .await
+            .is_some());
+        assert!(!mem.semantic(), "the failure must be remembered");
+        let first = embedder.calls.load(Ordering::Relaxed);
+        assert!(first >= 1, "the embedder was never attempted");
+
+        let rows = mem.recall_async("port", 5).await;
+        assert_eq!(rows.len(), 1, "keyword fallback must still find the note");
+        assert_eq!(
+            embedder.calls.load(Ordering::Relaxed),
+            first,
+            "a broken embedder must not be retried"
+        );
+        let again = mem.recall_async("443", 5).await;
+        assert_eq!(again.len(), 1);
+        assert_eq!(embedder.calls.load(Ordering::Relaxed), first);
     }
 
     #[tokio::test]

@@ -2,8 +2,10 @@
 //! SQLite so it always matches what actually happened (and costs nothing).
 
 use lantern_core::config::Config;
+use lantern_core::storage::models::TrafficEvidence;
 use lantern_core::storage::Db;
 use lantern_core::timeutil;
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 fn severity_order(s: &str) -> u8 {
@@ -33,11 +35,21 @@ pub fn build(db: &Db, flow_id: &str) -> anyhow::Result<String> {
     let tasks = db.tasks_for_flow(flow_id)?;
     let commands = db.commands_for_flow(flow_id)?;
     let events = db.events_for_flow(flow_id)?;
-    let artifacts: Vec<_> = db
-        .all_artifacts()?
-        .into_iter()
-        .filter(|a| a.flow_id.as_deref() == Some(flow_id))
-        .collect();
+    let artifacts = db.artifacts_for_flow(flow_id)?;
+
+    // One query per relation for the whole report. Asking per finding made a
+    // report with N findings issue 2N queries.
+    let mut retests: HashMap<i64, Vec<(String, String, i64)>> = HashMap::new();
+    for (finding_id, verdict, notes, ts) in db.retests_for_flow(flow_id)? {
+        retests
+            .entry(finding_id)
+            .or_default()
+            .push((verdict, notes, ts));
+    }
+    let mut evidence: HashMap<i64, Vec<TrafficEvidence>> = HashMap::new();
+    for (finding_id, row) in db.traffic_for_flow_findings(flow_id)? {
+        evidence.entry(finding_id).or_default().push(row);
+    }
 
     let mut s = String::new();
     s.push_str("# Lantern assessment report\n\n");
@@ -228,16 +240,17 @@ pub fn build(db: &Db, flow_id: &str) -> anyhow::Result<String> {
                         .unwrap_or_default()
                 ));
             }
-            let retests = db.retests_for_finding(f.id).unwrap_or_default();
-            for (verdict, notes, ts) in retests {
-                s.push_str(&format!(
-                    "- Retest {}: {} — {}\n",
-                    timeutil::rfc3339(ts),
-                    verdict,
-                    notes.replace('\n', " ")
-                ));
+            if let Some(retests) = retests.get(&f.id) {
+                for (verdict, notes, ts) in retests {
+                    s.push_str(&format!(
+                        "- Retest {}: {} — {}\n",
+                        timeutil::rfc3339(*ts),
+                        verdict,
+                        notes.replace('\n', " ")
+                    ));
+                }
             }
-            let linked = db.traffic_for_finding(f.id).unwrap_or_default();
+            let linked = evidence.get(&f.id).map(Vec::as_slice).unwrap_or(&[]);
             if linked.is_empty() {
                 s.push_str("- Captured evidence: none (this finding cannot prove a goal)\n");
             } else {
