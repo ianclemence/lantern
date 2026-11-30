@@ -28,6 +28,7 @@ use lantern_tools::ctx::ToolCtx;
 use lantern_tools::memory::Memory;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -109,7 +110,55 @@ fn emit(opts: &FlowOptions, label: &str, text: impl Into<String>, ok: bool) {
     }
 }
 
+fn aborted(opts: &FlowOptions) -> bool {
+    opts.abort
+        .as_ref()
+        .map(|a| a.load(Ordering::Relaxed))
+        .unwrap_or(false)
+}
+
+/// Take everything the operator typed since the last model call.
+fn drain_steering(shared: &Shared<'_>) -> Vec<String> {
+    shared
+        .opts
+        .steering
+        .as_ref()
+        .map(|queue| {
+            let mut queued = queue.lock().unwrap_or_else(|e| e.into_inner());
+            queued.drain(..).collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Await a model or tool call while watching the operator's abort flag.
+///
+/// A long provider call is the one place where Esc otherwise looks dead: the
+/// worker only noticed the flag at its next turn boundary, so an abort could
+/// take a minute or more. Dropping the future cancels the in-flight request
+/// instead of waiting for it to finish.
+async fn abortable<F, T>(shared: &Shared<'_>, future: F) -> anyhow::Result<T>
+where
+    F: Future<Output = anyhow::Result<T>>,
+{
+    let Some(flag) = shared.opts.abort.clone() else {
+        return future.await;
+    };
+    let mut future = std::pin::pin!(future);
+    loop {
+        if flag.load(Ordering::Relaxed) {
+            anyhow::bail!("aborted by operator");
+        }
+        tokio::select! {
+            result = &mut future => return result,
+            _ = tokio::time::sleep(Duration::from_millis(40)) => {}
+        }
+    }
+}
+
 async fn auto_chat(shared: &Shared<'_>, request: ChatRequest) -> anyhow::Result<ChatReply> {
+    if aborted(shared.opts) {
+        anyhow::bail!("aborted by operator");
+    }
     let step = shared.turns.fetch_add(1, Ordering::Relaxed) + 1;
     emit(shared.opts, "model", format!("step {step}"), true);
     if let Some(sink) = &shared.opts.progress {
@@ -118,7 +167,17 @@ async fn auto_chat(shared: &Shared<'_>, request: ChatRequest) -> anyhow::Result<
             step,
         });
     }
-    let reply = shared.agent.chat(request).await?;
+    // Live steering joins this model call. The line is also written to
+    // cross-role memory so later planners and workers can act on it.
+    let mut request = request;
+    for line in drain_steering(shared) {
+        shared.memory.remember("operator", &line).await;
+        emit(shared.opts, "steer", format!("operator: {line}"), true);
+        request
+            .messages
+            .push(Message::user(format!("OPERATOR (live steering): {line}")));
+    }
+    let reply = abortable(shared, shared.agent.chat(request)).await?;
     if let Some(usage) = reply.usage {
         if let Some(sink) = &shared.opts.progress {
             sink(ProgressEvent::Tokens {
@@ -736,6 +795,13 @@ async fn run_worker(
             warn(shared, "autonomous turn ceiling reached");
             break;
         }
+        // Keep steering in this worker's own history, not just the one call
+        // that happened to drain it, so the intent stays on the new direction.
+        for line in drain_steering(shared) {
+            shared.memory.remember("operator", &line).await;
+            emit(shared.opts, "steer", format!("operator: {line}"), true);
+            messages.push(Message::user(format!("OPERATOR (live steering): {line}")));
+        }
         trim_messages(&mut messages, budget);
         let mut defs = shared.agent.registry.defs();
         defs.extend(worker_tools());
@@ -798,11 +864,14 @@ async fn run_worker(
                 true,
             );
             let started = Instant::now();
-            match shared
-                .agent
-                .registry
-                .execute(&call.name, args.clone(), shared.tool_ctx)
-                .await
+            match abortable(
+                shared,
+                shared
+                    .agent
+                    .registry
+                    .execute(&call.name, args.clone(), shared.tool_ctx),
+            )
+            .await
             {
                 Ok(out) => {
                     stats.tools += 1;
@@ -1646,7 +1715,11 @@ pub async fn run(
 
     // Goal decomposition.
     emit(opts, "goal", "decomposing the instruction into goals", true);
-    run_goals(&shared).await?;
+    if let Err(e) = run_goals(&shared).await {
+        if !aborted(opts) {
+            return Err(e);
+        }
+    }
     let goals = agent.db.goals_for_flow(flow_id)?;
     for goal in &goals {
         emit(opts, "goal", format!("#{} {}", goal.id, goal.text), true);
@@ -1654,18 +1727,18 @@ pub async fn run(
 
     let mut intents_done = 0usize;
     for round in 0..opts.rounds.max(1) {
-        if agent.db.open_goal_count(flow_id)? == 0 {
+        if aborted(opts) || agent.db.open_goal_count(flow_id)? == 0 {
             break;
         }
-        if opts
-            .abort
-            .as_ref()
-            .map(|a| a.load(Ordering::Relaxed))
-            .unwrap_or(false)
-        {
+        if let Err(e) = planner_round(&shared, round).await {
+            if aborted(opts) {
+                break;
+            }
+            return Err(e);
+        }
+        if aborted(opts) {
             break;
         }
-        planner_round(&shared, round).await?;
 
         let mut claimed: Vec<ExplorationNode> = Vec::new();
         for _ in 0..opts.workers.max(1) {
@@ -1691,12 +1764,23 @@ pub async fn run(
             match r {
                 Ok(s) if s.ok => intents_done += 1,
                 Ok(_) => {}
+                Err(e) if aborted(opts) => {
+                    // The operator stopped the flow; the cancelled model or
+                    // tool call is not a worker failure.
+                    let _ = e;
+                }
                 Err(e) => warn(&shared, format!("worker failed: {e:#}")),
             }
         }
     }
 
-    final_proof_round(&shared).await?;
+    if aborted(opts) {
+        emit(opts, "abort", "aborted by operator", false);
+    } else if let Err(e) = final_proof_round(&shared).await {
+        if !aborted(opts) {
+            return Err(e);
+        }
+    }
     auto_prove_evidenced_goals(&shared);
 
     let goals = agent.db.goals_for_flow(flow_id)?;
@@ -1742,6 +1826,8 @@ mod tests {
     use super::*;
     use lantern_core::config::{Config, Paths};
     use lantern_llm::mock::{MockProvider, Scripted};
+    use lantern_llm::provider::{BoxFuture, ChatProvider};
+    use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
 
     fn agent(root: &std::path::Path, script: Vec<Scripted>) -> AgentCtx {
@@ -2012,5 +2098,211 @@ mod tests {
         assert!(out.goals_total >= 2, "{out:?}");
         assert!(!agent.db.assets_for_flow(&flow).unwrap().is_empty());
         assert!(out.summary.contains("goal(s)"));
+    }
+
+    struct HangingProvider {
+        calls: AtomicUsize,
+    }
+
+    impl ChatProvider for HangingProvider {
+        fn name(&self) -> &str {
+            "hanging"
+        }
+
+        fn chat<'a>(&'a self, _request: ChatRequest) -> BoxFuture<'a, anyhow::Result<ChatReply>> {
+            Box::pin(async move {
+                self.calls.fetch_add(1, Ordering::Relaxed);
+                std::future::pending::<()>().await;
+                unreachable!("pending never resolves")
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn abort_cancels_an_in_flight_model_call() {
+        let root = std::env::temp_dir().join(format!(
+            "lantern-abort-{}-{}",
+            std::process::id(),
+            std::thread::current()
+                .name()
+                .unwrap_or("t")
+                .replace("::", "_")
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut c = Config::load().unwrap();
+        c.paths = Paths::new(root);
+        c.paths.ensure().unwrap();
+        let provider = Arc::new(HangingProvider {
+            calls: AtomicUsize::new(0),
+        });
+        let mut agent = AgentCtx::new(c, "example.com", true)
+            .unwrap()
+            .with_provider(provider.clone());
+        agent.dry_run = false;
+        let flow = flow(&agent, "flw_abort");
+
+        let flag = Arc::new(AtomicBool::new(false));
+        let mut opts = FlowOptions::new("example.com", "example.com")
+            .autonomous()
+            .workers(1)
+            .rounds(1);
+        opts.abort = Some(flag.clone());
+        let setter = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            flag.store(true, Ordering::Relaxed);
+        });
+
+        let started = Instant::now();
+        let out = tokio::time::timeout(
+            Duration::from_secs(2),
+            run(&agent, &flow, "example.com", "example.com", &opts),
+        )
+        .await
+        .expect("abort must cancel the hanging model call");
+        setter.await.unwrap();
+
+        assert!(out.is_ok(), "{out:?}");
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(
+            provider.calls.load(Ordering::Relaxed),
+            1,
+            "the model was called once and then cancelled"
+        );
+    }
+
+    #[tokio::test]
+    async fn abort_is_honoured_before_the_next_model_call() {
+        let root = std::env::temp_dir().join(format!(
+            "lantern-abort2-{}-{}",
+            std::process::id(),
+            std::thread::current()
+                .name()
+                .unwrap_or("t")
+                .replace("::", "_")
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut c = Config::load().unwrap();
+        c.paths = Paths::new(root);
+        c.paths.ensure().unwrap();
+        let provider = Arc::new(HangingProvider {
+            calls: AtomicUsize::new(0),
+        });
+        let agent = AgentCtx::new(c, "example.com", true)
+            .unwrap()
+            .with_provider(provider.clone());
+        let flow = flow(&agent, "flw_abort2");
+        let tc = agent.tool_ctx(Some(&flow), false).unwrap();
+        let flag = Arc::new(AtomicBool::new(true));
+        let mut opts = FlowOptions::new("example.com", "example.com");
+        opts.abort = Some(flag);
+        let shared = Shared {
+            agent: &agent,
+            flow_id: &flow,
+            target: "example.com",
+            scope: "example.com",
+            opts: &opts,
+            tool_ctx: &tc,
+            memory: agent.memory("example.com"),
+            nonce: "n".into(),
+            turns: AtomicUsize::new(0),
+            governor: NoiseGovernor::new(0),
+            warnings: Mutex::new(Vec::new()),
+        };
+
+        let err = auto_chat(&shared, ChatRequest::new(vec![Message::user("hello")]))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("aborted"), "{err}");
+        assert_eq!(provider.calls.load(Ordering::Relaxed), 0);
+    }
+
+    struct RecordingProvider {
+        seen: Mutex<Vec<Vec<Message>>>,
+        reply: String,
+    }
+
+    impl ChatProvider for RecordingProvider {
+        fn name(&self) -> &str {
+            "recording"
+        }
+
+        fn chat<'a>(&'a self, request: ChatRequest) -> BoxFuture<'a, anyhow::Result<ChatReply>> {
+            Box::pin(async move {
+                self.seen
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(request.messages.clone());
+                Ok(ChatReply {
+                    message: Message::assistant(self.reply.clone()),
+                    finish_reason: "stop".into(),
+                    usage: None,
+                    model: "recording".into(),
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn steering_reaches_the_next_model_call() {
+        let root = std::env::temp_dir().join(format!(
+            "lantern-steer-{}-{}",
+            std::process::id(),
+            std::thread::current()
+                .name()
+                .unwrap_or("t")
+                .replace("::", "_")
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut c = Config::load().unwrap();
+        c.paths = Paths::new(root);
+        c.paths.ensure().unwrap();
+        let provider = Arc::new(RecordingProvider {
+            seen: Mutex::new(Vec::new()),
+            reply: "ok".into(),
+        });
+        let agent = AgentCtx::new(c, "example.com", true)
+            .unwrap()
+            .with_provider(provider.clone());
+        let flow = flow(&agent, "flw_steer");
+        let tc = agent.tool_ctx(Some(&flow), false).unwrap();
+        let steering = Arc::new(Mutex::new(vec!["focus on /admin".to_string()]));
+        let mut opts = FlowOptions::new("example.com", "example.com");
+        opts.steering = Some(steering.clone());
+        let shared = Shared {
+            agent: &agent,
+            flow_id: &flow,
+            target: "example.com",
+            scope: "example.com",
+            opts: &opts,
+            tool_ctx: &tc,
+            memory: agent.memory("example.com"),
+            nonce: "n".into(),
+            turns: AtomicUsize::new(0),
+            governor: NoiseGovernor::new(0),
+            warnings: Mutex::new(Vec::new()),
+        };
+
+        let reply = auto_chat(
+            &shared,
+            ChatRequest::new(vec![Message::system("sys"), Message::user("go")]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(reply.text(), "ok");
+        assert!(
+            steering
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_empty(),
+            "the queued line must be drained"
+        );
+        let seen = provider.seen.lock().unwrap_or_else(|e| e.into_inner());
+        let last = seen.last().expect("one model call");
+        assert!(
+            last.iter().any(|m| m
+                .content
+                .contains("OPERATOR (live steering): focus on /admin")),
+            "{last:?}"
+        );
     }
 }

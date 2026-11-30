@@ -251,10 +251,12 @@ or worker, tool activity, and an input line. `/target`, `/scope`, `/roles`,
 `/auto off` switch between the autonomous engine and the fixed pipeline; the
 default is autonomous. Any other input is treated as an instruction. If the instruction requests active testing and the session does
 not permit it, an inline approval card appears: `1` allows it for one flow,
-while `2` or Esc keeps reconnaissance. A line typed during a flow is queued for
-roles that have not started. Esc stops the flow at the next step boundary, and
-the flow reports `aborted` with the work completed so far. Roles cannot pause
-for questions in chat, so flows run non-interactively there.
+while `2` or Esc keeps reconnaissance. A line typed during a flow steers the
+next model call: it joins the working set and cross-role memory, so the running
+worker and later planners can act on it. Esc or Ctrl-C cancels the in-flight
+model or tool call, and the flow reports `aborted` with the work completed so
+far. Roles cannot pause for questions in chat, so flows run non-interactively
+there.
 
 ## 5. Reading the results
 

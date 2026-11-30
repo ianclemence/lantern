@@ -3239,19 +3239,27 @@ fn handle_key(
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     match (&key.code, ctrl) {
         (KeyCode::Char('c'), true) | (KeyCode::Char('d'), true) => {
-            if let Some(running) = &ui.run {
-                running.abort.store(true, Ordering::Relaxed);
-                ui.trail.push("■ aborting…".into());
-            } else {
-                return Ok(true);
+            let abort = ui.run.as_ref().map(|running| running.abort.clone());
+            match abort {
+                Some(flag) => {
+                    // Only report the first press: a second Esc while the
+                    // cancellation is propagating should not spam the view.
+                    if !flag.swap(true, Ordering::Relaxed) {
+                        ui.trail.push("■ aborting…".into());
+                        ui.push(Kind::System, "aborting the running flow…".to_string());
+                    }
+                }
+                None => return Ok(true),
             }
         }
         (KeyCode::Esc, _) => {
             if ui.palette_open() {
                 ui.composer.kill_line();
-            } else if let Some(running) = &ui.run {
-                running.abort.store(true, Ordering::Relaxed);
-                ui.trail.push("■ aborting…".into());
+            } else if let Some(flag) = ui.run.as_ref().map(|running| running.abort.clone()) {
+                if !flag.swap(true, Ordering::Relaxed) {
+                    ui.trail.push("■ aborting…".into());
+                    ui.push(Kind::System, "aborting the running flow…".to_string());
+                }
             } else if ui.composer.text.is_empty() {
                 return Ok(true);
             } else {
@@ -3415,6 +3423,13 @@ fn ui_loop(
     let guard = Guard;
 
     let db = Arc::new(Db::open(&config.paths.db())?);
+    // No flow can still be live before the UI starts. Anything left in
+    // `running` belongs to a process that ended without finishing its abort.
+    if let Ok(n) = db.abandon_interrupted_flows() {
+        if n > 0 {
+            tracing::warn!(flows = n, "marked interrupted flows as aborted");
+        }
+    }
     let selected = match session_id {
         Some(id) => Some(db.get_session(&id)?.ok_or_else(|| {
             anyhow::anyhow!("no such session: {id} (see `lantern session list`)")

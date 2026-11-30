@@ -96,6 +96,43 @@ impl Db {
         })
     }
 
+    /// Mark flows a previous process left in `running`.
+    ///
+    /// A flow is only `running` while its process is alive; if the terminal is
+    /// closed or the process is killed before the abort path can run, the row
+    /// would otherwise stay `running` forever and make `lantern flows` lie.
+    /// The interactive UI calls this once at startup, when no flow can still
+    /// be live.
+    pub fn abandon_interrupted_flows(&self) -> Result<usize> {
+        let ids: Vec<String> = self.with(|c| {
+            let mut st = c.prepare("SELECT id FROM flows WHERE status = 'running'")?;
+            let rows = st.query_map([], |r| r.get(0))?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })?;
+        for id in &ids {
+            self.set_flow_status(id, "aborted")?;
+            // An intent claimed by the dead process must not stay `running` in
+            // the exploration graph.
+            self.with(|c| {
+                c.execute(
+                    "UPDATE exploration_nodes SET state = 'blocked', updated_at = ?1
+                     WHERE flow_id = ?2 AND state = 'running'",
+                    params![timeutil::now(), id],
+                )?;
+                Ok(())
+            })?;
+            self.add_event(
+                Some(id),
+                None,
+                "warn",
+                "flow",
+                "flow interrupted: the process ended before it could finish",
+                None,
+            )?;
+        }
+        Ok(ids.len())
+    }
+
     /// Merge one key into a flow's options, leaving the rest (offensive,
     /// roles, dry_run) alone.
     fn update_flow_options(
@@ -1384,6 +1421,57 @@ mod tests {
         assert_eq!(f.options["offensive"], true, "existing options survive");
 
         assert!(db.set_flow_stats("flw_missing", 1, 1).is_err());
+    }
+
+    #[test]
+    fn interrupted_flows_are_abandoned() {
+        let db = db("interrupted");
+        db.create_flow(
+            "flw_run",
+            "example.com",
+            "example.com",
+            &serde_json::json!({}),
+        )
+        .unwrap();
+        db.set_flow_status("flw_run", "running").unwrap();
+        db.create_flow(
+            "flw_done",
+            "example.com",
+            "example.com",
+            &serde_json::json!({}),
+        )
+        .unwrap();
+        db.set_flow_status("flw_done", "completed").unwrap();
+        let node = db
+            .add_node(
+                "flw_run",
+                None,
+                None,
+                "intent",
+                "running",
+                "stale intent",
+                &serde_json::json!({}),
+                "planner",
+                Some("worker-1"),
+            )
+            .unwrap();
+
+        assert_eq!(db.abandon_interrupted_flows().unwrap(), 1);
+        assert_eq!(db.get_flow("flw_run").unwrap().unwrap().status, "aborted");
+        assert_eq!(
+            db.get_flow("flw_done").unwrap().unwrap().status,
+            "completed"
+        );
+        assert_eq!(
+            db.node(node.id).unwrap().unwrap().state,
+            "blocked",
+            "a claimed intent from a dead process is not left running"
+        );
+        assert_eq!(
+            db.abandon_interrupted_flows().unwrap(),
+            0,
+            "recovery is idempotent"
+        );
     }
 
     #[test]

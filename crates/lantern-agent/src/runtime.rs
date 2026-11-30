@@ -18,6 +18,7 @@ use lantern_llm::ContextWindow;
 use lantern_tools::ctx::ToolCtx;
 use lantern_tools::memory::Memory;
 use serde_json::json;
+use std::future::Future;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -195,6 +196,27 @@ fn aborted(opts: &FlowOptions) -> bool {
         .as_ref()
         .map(|a| a.load(Ordering::Relaxed))
         .unwrap_or(false)
+}
+
+/// Await a model call while watching the operator's abort flag. Dropping the
+/// future cancels the request instead of waiting for a long completion.
+async fn abortable<F, T>(opts: &FlowOptions, future: F) -> anyhow::Result<T>
+where
+    F: Future<Output = anyhow::Result<T>>,
+{
+    let Some(flag) = opts.abort.clone() else {
+        return future.await;
+    };
+    let mut future = std::pin::pin!(future);
+    loop {
+        if flag.load(Ordering::Relaxed) {
+            anyhow::bail!("aborted by operator");
+        }
+        tokio::select! {
+            result = &mut future => return result,
+            _ = tokio::time::sleep(Duration::from_millis(40)) => {}
+        }
+    }
 }
 
 impl FlowOptions {
@@ -390,7 +412,9 @@ pub async fn run_flow(agent: &AgentCtx, opts: FlowOptions) -> anyhow::Result<Flo
     // Consolidate only a live, successful flow: a dry run produced no real
     // observations, and a failed one may have left a partial narrative. This
     // is best-effort - it must never turn a finished assessment into an error.
-    if outcome.is_ok() && !agent.dry_run && agent.config.memory_consolidate {
+    // An aborted flow must return to the operator immediately; consolidating
+    // memory would make another model call after the abort was requested.
+    if outcome.is_ok() && !agent.dry_run && agent.config.memory_consolidate && !aborted(&opts) {
         match crate::memory_extract::consolidate(agent, &scope, &flow_id).await {
             Ok(report) => {
                 if report.atoms_stored > 0 || report.scenes > 0 {
@@ -421,6 +445,9 @@ async fn run_inner(
         let started = std::time::Instant::now();
         let auto = crate::autonomy::run(agent, flow_id, target, scope, opts).await?;
         let mut warnings = auto.warnings.clone();
+        if aborted(opts) && !warnings.iter().any(|w| w.contains("aborted")) {
+            warnings.push("aborted by operator".to_string());
+        }
         let open = auto.goals_total.saturating_sub(auto.goals_proven);
         if open > 0 {
             warnings.push(format!(
@@ -510,8 +537,14 @@ async fn run_inner(
         }
     }
     emit(opts, ProgressEvent::PlanStarted);
-    let plan = match plan_phase(agent, target, scope, opts.directive.as_deref()).await {
+    let plan = match abortable(
+        opts,
+        plan_phase(agent, target, scope, opts.directive.as_deref()),
+    )
+    .await
+    {
         Ok(p) => p,
+        Err(_) if aborted(opts) => default_plan(target),
         Err(e) => {
             warnings.push(format!("planning failed, using the default plan: {e:#}"));
             default_plan(target)
@@ -534,10 +567,18 @@ async fn run_inner(
         if *id == RoleId::Orchestrator {
             continue; // already covered by the plan phase
         }
+        if aborted(opts) {
+            warnings.push("aborted by operator".to_string());
+            break;
+        }
         emit(opts, ProgressEvent::RoleStarted(*id));
         let res = match id {
             RoleId::Planner => {
-                let ordered = planner_phase(agent, flow_id, target, &tool_ctx.plan_text()).await;
+                let ordered = abortable(
+                    opts,
+                    planner_phase(agent, flow_id, target, &tool_ctx.plan_text()),
+                )
+                .await;
                 if let Ok(o) = &ordered {
                     // The planner's ordering becomes the live plan, so every
                     // later role - and every amendment - builds on it.
@@ -548,7 +589,9 @@ async fn run_inner(
                 }
                 ordered
             }
-            RoleId::Reflector => reflect_phase(agent, flow_id, &mut warnings).await,
+            RoleId::Reflector => {
+                abortable(opts, reflect_phase(agent, flow_id, &mut warnings)).await
+            }
             _ => {
                 let recalled = memory.recall(target, 5);
                 let plan_now = tool_ctx.plan_text();

@@ -4,6 +4,20 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.2.3] - 2026-11-29
+
+### Fixed
+
+- Esc and Ctrl-C now cancel an in-flight model or tool call in both the
+  autonomous engine and the fixed pipeline, instead of waiting for the next
+  turn boundary. An aborted flow no longer starts memory consolidation.
+- Typing while an autonomous flow runs now steers the next model call and is
+  written to cross-role memory. Previously only the fixed pipeline drained
+  the steering queue, so input typed during an autonomous run was ignored.
+- The chat UI marks flows left `running` by a process that ended before it
+  could abort as `aborted` at startup, so `lantern flows` no longer reports a
+  dead run as live.
+
 ## [0.2.2] - 2026-11-29
 
 ### Changed
