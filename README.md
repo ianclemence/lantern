@@ -229,7 +229,9 @@ Measured hot paths and their before/after numbers are in
 [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md); the invariants behind historical
 fixes and their property tests are in
 [`docs/INVARIANTS.md`](docs/INVARIANTS.md); the capability-to-tool mapping is
-in [`docs/CAPABILITY_MATRIX.md`](docs/CAPABILITY_MATRIX.md). `scripts/bench.sh`
+in [`docs/CAPABILITY_MATRIX.md`](docs/CAPABILITY_MATRIX.md). Ready-to-use
+engagement prompts are in
+[`docs/PROMPT_LIBRARY.md`](docs/PROMPT_LIBRARY.md). `scripts/bench.sh`
 reproduces the measurements.
 
 ## Autonomous assessment
