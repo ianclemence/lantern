@@ -4,6 +4,15 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.6.3] - 2026-11-30
+
+### Changed
+
+- The `lantern help` header now uses the evidence-first identity:
+  "Lantern: an evidence-first security assessment agent for your terminal."
+- `doctor` and its help describe the machine as the host, not a device, and the
+  context-management comment no longer implies a small-host requirement.
+
 ## [0.6.2] - 2026-11-30
 
 ### Added

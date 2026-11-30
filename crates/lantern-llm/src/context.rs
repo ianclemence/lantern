@@ -1,7 +1,7 @@
-//! Working-context management: chain summarization sized to the device.
+//! Working-context management: chain summarization sized to the budget.
 //!
-//! A small host cannot afford a large conversation, and an expensive API cannot
-//! afford resending one. When the working set passes `summarize_at` tokens the
+//! Every request resends the working set, so an unbounded conversation costs
+//! time and money. When the working set passes `summarize_at` tokens the
 //! runtime asks the model to compress the older portion, keeps the newest
 //! `keep_recent` tokens verbatim, and pins the summary as a system message.
 
