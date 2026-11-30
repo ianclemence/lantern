@@ -641,7 +641,7 @@ default.
 ├── traces/              # JSONL audit trace, pruned by age
 ├── artifacts/           # raw tool output per flow, gzip-compressed after 7 days
 ├── flows/<flow-id>/     # per-flow working directory (code_run's one writable path)
-└── reports/             # legacy location; new reports go to the published folder
+└── reports/             # legacy internal copies; published reports use ./reports
 ```
 
 Reports are deliverables, so they are published outside the hidden data root.
