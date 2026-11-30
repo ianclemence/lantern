@@ -122,7 +122,9 @@ pub fn build(db: &Db, flow_id: &str) -> anyhow::Result<String> {
     ));
     if footprint.and_then(|f| f.get("budget")).is_some() {
         s.push_str(&format!(
-            "Context peaked at {} of {} tokens: {} summarization(s), {} budget stop(s).\n\n",
+            "Request context peaked at {} tokens (working-set budget {}): \
+             {} summarization(s), {} budget stop(s). System and tool schemas are \
+             counted on top of the working set.\n\n",
             lantern_core::grouped(counter("peak_context")),
             lantern_core::grouped(counter("budget")),
             counter("summarizations"),

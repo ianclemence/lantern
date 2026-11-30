@@ -7,6 +7,7 @@ mod doctor;
 mod engagement;
 mod extras;
 mod hunt;
+mod markdown;
 mod misc;
 mod prefs;
 mod run;
@@ -135,7 +136,7 @@ enum Cmd {
         #[arg(long, default_value_t = 20)]
         limit: i64,
     },
-    /// List published reports (~/lantern-reports by default)
+    /// List published reports (./reports in a checkout, else ~/lantern-reports)
     Reports {
         /// Open the reports folder in the desktop file manager
         #[arg(long)]
@@ -553,7 +554,7 @@ const HELP: &str = concat!(
     "  flows       List recorded flows\n",
     "  graph       Asset and exploration graphs for one flow\n",
     "  evidence    Captured HTTP exchanges linked to findings\n",
-    "  reports     List published reports (~/lantern-reports)\n",
+    "  reports     List published reports (./reports or ~/lantern-reports)\n",
     "  report      Render a stored report\n",
     "  memory      Inspect, search, or consolidate layered memory\n",
     "  audit       Validate audit artifacts (findings, coverage ledger)\n",

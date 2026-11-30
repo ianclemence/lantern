@@ -50,6 +50,12 @@ and can be run individually.
 | Finding extraction | Arbitrary text never panics, never invents a finding, and every returned finding is bounded and in the stored vocabulary. | `extraction_is_total_and_bounded`, `extraction_never_invents` |
 | Report completeness | A report contains every finding, every bound exchange, and every retest; an empty flow says so. | `report_is_complete` |
 | Report repeatability | Writing the same report twice targets the same file and leaves a valid report. | `report_write_is_repeatable` |
+| Subdomain scope inference (`0.6.0`) | An instruction naming subdomains widens the inferred scope to a wildcard that contains the apex and every subdomain; an IP never becomes a wildcard. | `subdomain_language_widens_the_inferred_scope`, `inferred_scope_always_contains_the_target` |
+| Limitation-as-proof (`0.6.0`) | A fact containing a limitation marker is never proof, and an accepted fact scores at least the positive-evidence threshold. | `a_limitation_never_scores_as_proof`, `limitation_facts_cannot_prove_a_goal` |
+| Orphan tool reply (`0.6.0`) | After any context-budget cut, the first message is the system prompt and every `tool` reply is preceded by the assistant call that requested it. | `every_budget_cut_keeps_tool_pairs`, `trimming_never_leaves_an_orphaned_tool_reply` |
+| Missing security headers (`0.6.0`) | A 200 response missing X-Content-Type-Options, Referrer-Policy or Permissions-Policy becomes an informational finding bound to its traffic; no missing-header list means no finding. | `missing_security_headers_become_an_informational_finding` |
+| Markdown safety (`0.6.0`) | Arbitrary text renders without panic and no rendered line exceeds the requested column; fences never leak as source markers. | `rendering_is_total_and_width_bounded`, `fenced_code_never_leaks_a_marker` |
+| Report location (`0.6.0`) | A source checkout publishes into its gitignored `reports/` directory; an explicit `LANTERN_REPORTS_DIR` always wins; the path resolver never changes the file name. | `published_reports_are_visible_and_named_for_the_target` |
 
 ## Counterexamples the properties found
 
