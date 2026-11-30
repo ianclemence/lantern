@@ -81,6 +81,9 @@ impl Tool for TlsInspect {
                 .build()
                 .map_err(|e| anyhow::anyhow!("building tls connector: {e}"))?;
 
+            if let Ok(ips) = crate::tools::dns::resolve_addresses(&host).await {
+                ctx.note_resolved(&host, &ips);
+            }
             let addr = format!("{host}:{port}");
             let stream = tokio::time::timeout(
                 Duration::from_secs(10),

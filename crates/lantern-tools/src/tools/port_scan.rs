@@ -232,6 +232,7 @@ impl Tool for PortScan {
             let Some(ip) = addrs.first().copied() else {
                 return Ok(ToolOutput::failed(format!("could not resolve {host}")));
             };
+            ctx.note_resolved(&host, &addrs);
 
             let timeout = Duration::from_millis(timeout_ms);
             let sem = std::sync::Arc::new(Semaphore::new(concurrency));

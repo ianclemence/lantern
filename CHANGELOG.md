@@ -4,6 +4,26 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.6.6] - 2026-12-01
+
+### Fixed
+
+- **Resolved IPs carry hostname provenance.** When an in-scope hostname
+  resolves to an address, tools may use that address directly for the rest of
+  the flow without widening the declared scope to the whole network. An
+  out-of-scope hostname never registers its address, and a different address
+  is still refused. This removes the repeated `target outside of declared
+  scope` warnings for A/AAAA records while keeping the hostname as the
+  authority.
+- **Thinking-mode replies round-trip.** Assistant `reasoning_content` is now
+  preserved from the provider reply and sent back on the next request, so
+  DeepSeek thinking mode no longer returns the `reasoning_content` 400. The
+  `LANTERN_EFFORT=off` workaround is no longer required.
+- **Reachability failures are limitations, not warnings.** Connection
+  failures, DNS timeouts, resets, and TLS handshake failures still reach the
+  model as tool errors and can be recorded as limitations, but no longer fill
+  the operator warning list. Engine and scanner faults still warn.
+
 ## [0.6.5] - 2026-12-01
 
 ### Fixed

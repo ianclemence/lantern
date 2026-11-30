@@ -85,6 +85,7 @@ impl ChatProvider for MockProvider {
                         content: t,
                         tool_call_id: None,
                         tool_calls: Vec::new(),
+                        reasoning_content: None,
                     },
                     finish_reason: "stop".into(),
                     usage: Some(Usage {

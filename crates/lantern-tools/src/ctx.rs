@@ -11,8 +11,10 @@ use lantern_core::storage::models::CommandRow;
 use lantern_core::storage::Db;
 use lantern_core::timeutil;
 use lantern_llm::embed::{embedder_from, Embedder};
+use std::collections::HashSet;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 pub struct ToolCtx {
     pub config: Arc<Config>,
@@ -35,6 +37,30 @@ pub struct ToolCtx {
     /// testing needs to see the 3xx, its `Location`, and its `Set-Cookie`.
     pub http_no_redirect: reqwest::Client,
     pub embedder: Arc<dyn Embedder>,
+    /// Addresses observed by resolving an in-scope hostname in this flow.
+    /// A tool may use one of these IPs directly without widening the declared
+    /// hostname/CIDR scope to the whole address.
+    pub resolved_ips: Arc<Mutex<HashSet<IpAddr>>>,
+}
+
+/// Extract an IP literal from a bare address, URL, or host:port shape.
+fn target_ip(target: &str) -> Option<IpAddr> {
+    let t = target.trim();
+    if let Ok(ip) = t.parse::<IpAddr>() {
+        return Some(ip);
+    }
+    let after = t.split("://").nth(1).unwrap_or(t);
+    let host = after.split('/').next().unwrap_or(after);
+    let host = host.rsplit('@').next().unwrap_or(host);
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return Some(ip);
+    }
+    if let Some((addr, port)) = host.rsplit_once(':') {
+        if port.chars().all(|c| c.is_ascii_digit()) {
+            return addr.parse::<IpAddr>().ok();
+        }
+    }
+    None
 }
 
 impl ToolCtx {
@@ -85,6 +111,7 @@ impl ToolCtx {
             http,
             http_no_redirect,
             embedder,
+            resolved_ips: Arc::new(Mutex::new(HashSet::new())),
         })
     }
 
@@ -116,10 +143,38 @@ impl ToolCtx {
         crate::memory::Memory::new(self.db.clone(), self.scope.render(), self.embedder.clone())
     }
 
-    /// Refuse any target outside the flow's declared scope.
+    /// Refuse any target outside the flow's declared scope. An IP literal is
+    /// also accepted when it was observed resolving from an in-scope host in
+    /// this flow; the hostname remains the authority, not an arbitrary address.
     pub fn check_scope(&self, target: &str) -> anyhow::Result<()> {
+        if self.scope.allows(target) {
+            return Ok(());
+        }
+        if let Some(ip) = target_ip(target) {
+            let known = self
+                .resolved_ips
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(&ip);
+            if known {
+                return Ok(());
+            }
+        }
         self.scope.require(target)?;
         Ok(())
+    }
+
+    /// Record addresses that resolved from an in-scope hostname. This is the
+    /// provenance the IP fallback above requires; it never widens scope for a
+    /// hostname that was not itself allowed.
+    pub fn note_resolved(&self, host: &str, ips: &[IpAddr]) {
+        if !self.scope.allows(host) {
+            return;
+        }
+        let mut known = self.resolved_ips.lock().unwrap_or_else(|e| e.into_inner());
+        for ip in ips {
+            known.insert(*ip);
+        }
     }
 
     /// Per-flow artifact directory (always under the data root).
@@ -303,6 +358,25 @@ mod tests {
         assert!(c.check_scope("8.8.8.8").is_err());
         assert!(c.check_scope("example.com").is_ok());
         assert!(c.check_scope("evil.com").is_err());
+    }
+
+    #[test]
+    fn resolved_ips_extend_scope_with_provenance() {
+        let c = ctx();
+        let ip: IpAddr = "93.184.216.34".parse().unwrap();
+        assert!(c.check_scope("93.184.216.34").is_err());
+        c.note_resolved("evil.com", &[ip]);
+        assert!(
+            c.check_scope("93.184.216.34").is_err(),
+            "an out-of-scope hostname must not register its address"
+        );
+        c.note_resolved("example.com", &[ip]);
+        assert!(c.check_scope("93.184.216.34").is_ok());
+        assert!(c.check_scope("https://93.184.216.34/x").is_ok());
+        assert!(
+            c.check_scope("93.184.216.35").is_err(),
+            "a different address is still out of scope"
+        );
     }
 
     #[test]

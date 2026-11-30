@@ -373,6 +373,7 @@ impl ChatProvider for Anthropic {
                     content: text,
                     tool_call_id: None,
                     tool_calls: calls,
+                    reasoning_content: None,
                 },
                 finish_reason,
                 usage: resp.usage.map(|u| Usage {

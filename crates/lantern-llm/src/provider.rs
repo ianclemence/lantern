@@ -84,6 +84,11 @@ pub struct Message {
     pub tool_call_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_calls: Vec<ToolCall>,
+    /// Provider thinking text that must be sent back on the next turn for
+    /// thinking-mode models. It is data from the provider, never an
+    /// instruction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_content: Option<String>,
 }
 
 impl Message {
@@ -93,6 +98,7 @@ impl Message {
             content: content.into(),
             tool_call_id: None,
             tool_calls: Vec::new(),
+            reasoning_content: None,
         }
     }
     pub fn user(content: impl Into<String>) -> Self {
@@ -101,6 +107,7 @@ impl Message {
             content: content.into(),
             tool_call_id: None,
             tool_calls: Vec::new(),
+            reasoning_content: None,
         }
     }
     pub fn assistant(content: impl Into<String>) -> Self {
@@ -109,6 +116,7 @@ impl Message {
             content: content.into(),
             tool_call_id: None,
             tool_calls: Vec::new(),
+            reasoning_content: None,
         }
     }
     pub fn assistant_with_calls(content: impl Into<String>, calls: Vec<ToolCall>) -> Self {
@@ -117,6 +125,7 @@ impl Message {
             content: content.into(),
             tool_call_id: None,
             tool_calls: calls,
+            reasoning_content: None,
         }
     }
     pub fn tool(call_id: &str, content: impl Into<String>) -> Self {
@@ -125,6 +134,19 @@ impl Message {
             content: content.into(),
             tool_call_id: Some(call_id.to_string()),
             tool_calls: Vec::new(),
+            reasoning_content: None,
+        }
+    }
+
+    /// Rebuild an assistant message from a provider reply without losing the
+    /// thinking text the next request must carry back.
+    pub fn assistant_from(message: &Message) -> Self {
+        Self {
+            role: Role::Assistant,
+            content: message.content.clone(),
+            tool_call_id: None,
+            tool_calls: message.tool_calls.clone(),
+            reasoning_content: message.reasoning_content.clone(),
         }
     }
 
@@ -132,6 +154,9 @@ impl Message {
     /// for code and tool output), so we over-reserve rather than overflow.
     pub fn estimate_tokens(&self) -> usize {
         let mut n = (self.content.len() + 3) / 4;
+        if let Some(reasoning) = &self.reasoning_content {
+            n += (reasoning.len() + 3) / 4;
+        }
         for c in &self.tool_calls {
             n += (c.arguments.len() + 3) / 4 + 8;
         }

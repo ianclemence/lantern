@@ -966,14 +966,11 @@ async fn role_loop(
         }
 
         if reply.message.tool_calls.is_empty() {
-            window.push(Message::assistant(reply.message.content.clone()));
+            window.push(Message::assistant_from(&reply.message));
             break;
         }
 
-        window.push(Message::assistant_with_calls(
-            reply.message.content.clone(),
-            reply.message.tool_calls.clone(),
-        ));
+        window.push(Message::assistant_from(&reply.message));
 
         for call in &reply.message.tool_calls {
             if aborted(opts) {
@@ -1285,13 +1282,10 @@ async fn delegated_loop(
             text.push('\n');
         }
         if reply.message.tool_calls.is_empty() {
-            window.push(Message::assistant(reply.message.content.clone()));
+            window.push(Message::assistant_from(&reply.message));
             break;
         }
-        window.push(Message::assistant_with_calls(
-            reply.message.content.clone(),
-            reply.message.tool_calls.clone(),
-        ));
+        window.push(Message::assistant_from(&reply.message));
 
         for call in &reply.message.tool_calls {
             if aborted(opts) {
