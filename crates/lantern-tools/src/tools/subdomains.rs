@@ -34,8 +34,14 @@ struct CrtShEntry {
     name_value: String,
 }
 
-pub struct SubdomainEnum;
+/// Fixed DNS fallback labels. Small on purpose: this is not a wordlist brute
+/// force, it is the set a normal assessment checks when CT is unavailable.
+const DNS_CANDIDATES: &[&str] = &[
+    "www", "mail", "webmail", "smtp", "portal", "online", "api", "admin", "vpn", "secure",
+    "banking", "apps", "support", "dev", "staging", "test",
+];
 
+pub struct SubdomainEnum;
 impl Tool for SubdomainEnum {
     fn name(&self) -> &'static str {
         "subdomain_enum"
@@ -77,49 +83,69 @@ impl Tool for SubdomainEnum {
                 return Ok(ToolOutput::failed("subdomain_enum disabled: offline mode"));
             }
 
-            // crt.sh's query syntax: a literal `%` wildcard-matches the CT log
-            // index server-side; this is not a shell/SQL string built from
-            // operator input beyond the one scope-checked domain, and no
-            // interpolation happens anywhere else in the request.
-            let url = format!("https://crt.sh/?q=%25.{}&output=json", urlencode(&domain));
-
-            let resp = match ctx.http.get(&url).send().await {
-                Ok(r) => r,
-                Err(e) => {
-                    return Ok(ToolOutput::failed(format!(
-                        "subdomain_enum: request to crt.sh failed: {e}"
-                    )))
-                }
-            };
-            if !resp.status().is_success() {
-                let status = resp.status();
-                return Ok(ToolOutput::failed(format!(
-                    "subdomain_enum: crt.sh returned HTTP {status}"
-                )));
-            }
-            // crt.sh is a trusted third party, not the target itself, but
-            // still an external response this process must not buffer
-            // without bound - a heavily-certified domain can legitimately
-            // return a multi-megabyte response, so the cap here is generous
-            // (8 MB) rather than tight, but it is still a cap.
-            let (body, _truncated) = crate::fetch::read_capped_text(resp, 8 * 1024 * 1024).await;
-
-            // crt.sh has, at times, emitted back-to-back JSON arrays rather
-            // than one well-formed document under load; tolerate that by
-            // parsing every `[...]` array found in the body independently
-            // instead of failing the whole call on one malformed response.
             let mut names: BTreeSet<String> = BTreeSet::new();
-            for chunk in split_json_arrays(&body) {
-                if let Ok(entries) = serde_json::from_str::<Vec<CrtShEntry>>(chunk) {
-                    for e in entries {
-                        for line in e.name_value.split('\n') {
-                            let n = line.trim().trim_start_matches("*.").to_ascii_lowercase();
-                            if !n.is_empty() && n.contains('.') {
-                                names.insert(n);
+            let mut sources: Vec<&str> = Vec::new();
+            let mut ct_error: Option<String> = None;
+            if ctx.config.offline {
+                ct_error = Some("offline mode: certificate transparency skipped".into());
+            } else {
+                let url = format!("https://crt.sh/?q=%25.{}&output=json", urlencode(&domain));
+                match ctx.http.get(&url).send().await {
+                    Ok(resp) if resp.status().is_success() => {
+                        sources.push("crt.sh (certificate transparency)");
+                        // crt.sh is a trusted third party, not the target itself, but
+                        // still an external response this process must not buffer
+                        // without bound - a heavily-certified domain can legitimately
+                        // return a multi-megabyte response, so the cap here is generous
+                        // (8 MB) rather than tight, but it is still a cap.
+                        let (body, _truncated) =
+                            crate::fetch::read_capped_text(resp, 8 * 1024 * 1024).await;
+                        for chunk in split_json_arrays(&body) {
+                            if let Ok(entries) = serde_json::from_str::<Vec<CrtShEntry>>(chunk) {
+                                for e in entries {
+                                    for line in e.name_value.split('\n') {
+                                        let n = line
+                                            .trim()
+                                            .trim_start_matches("*.")
+                                            .to_ascii_lowercase();
+                                        if !n.is_empty() && n.contains('.') {
+                                            names.insert(n);
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
+                    Ok(resp) => {
+                        ct_error = Some(format!("crt.sh returned HTTP {}", resp.status()));
+                    }
+                    Err(e) => ct_error = Some(format!("crt.sh request failed: {e}")),
                 }
+            }
+
+            // A6: certificate transparency is one source, not the only one.
+            // Resolve a small, fixed candidate set so a CT outage does not
+            // turn "enumerate the domain" into an unexplained failure.
+            let mut dns_hits = Vec::new();
+            for label in DNS_CANDIDATES {
+                let candidate = format!("{label}.{domain}");
+                let addr = format!("{candidate}:443");
+                let resolved = tokio::time::timeout(
+                    std::time::Duration::from_millis(1_500),
+                    tokio::net::lookup_host(&addr),
+                )
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+                .map(|mut it| it.next().is_some())
+                .unwrap_or(false);
+                if resolved {
+                    names.insert(candidate.clone());
+                    dns_hits.push(candidate);
+                }
+            }
+            if !dns_hits.is_empty() {
+                sources.push("dns candidate resolution");
             }
 
             let total_found = names.len();
@@ -134,13 +160,14 @@ impl Tool for SubdomainEnum {
             }
 
             let summary = if total_found == 0 {
-                format!("subdomain_enum: no certificate-transparency records for {domain}")
+                format!("subdomain_enum: no records or DNS hits for {domain}")
             } else {
                 format!(
                     "subdomain_enum: {total_found} distinct name(s) for {domain} \
-                     ({} in scope, {} not){}",
+                     ({} in scope, {} not) via {}{}",
                     in_scope.len(),
                     out_of_scope.len(),
+                    sources.join(" + "),
                     if total_found > MAX_RESULTS {
                         format!(", capped at {MAX_RESULTS}")
                     } else {
@@ -154,7 +181,9 @@ impl Tool for SubdomainEnum {
                 "total_found": total_found,
                 "in_scope": in_scope,
                 "out_of_scope_sample": out_of_scope.into_iter().take(50).collect::<Vec<_>>(),
-                "source": "crt.sh (certificate transparency)",
+                "dns_hits": dns_hits,
+                "sources": sources,
+                "ct_error": ct_error,
                 "note": "candidates only; a name here is not authorization to scan it",
             });
 

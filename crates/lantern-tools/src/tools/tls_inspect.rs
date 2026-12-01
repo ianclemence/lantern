@@ -160,14 +160,46 @@ impl Tool for TlsInspect {
             let serial = parsed.raw_serial_as_string();
 
             let days_left = expires_in_days;
-            let summary =
-                format!(
-                "TLS {servername}:{port} - {} issued by {} ({}), expires in {days_left} day(s){}{}",
-                if expired { "EXPIRED cert" } else { "valid cert" },
+            // A2/A3: disclose what was actually negotiated and whether the
+            // presented chain validates. This is what makes a broken chain an
+            // observable fact instead of a mysterious transport failure.
+            let (host_for_tls, sni_for_tls) = (host.clone(), servername.clone());
+            let negotiation = tokio::task::spawn_blocking(move || {
+                crate::tools::tls_probe::handshake_default(
+                    &host_for_tls,
+                    port,
+                    &sni_for_tls,
+                    Duration::from_secs(8),
+                )
+            })
+            .await
+            .unwrap_or_else(|_| crate::tools::tls_probe::VersionResult {
+                version: "default".into(),
+                accepted: false,
+                negotiated: None,
+                cipher: None,
+                chain_verified: None,
+                chain_error: Some("handshake task failed".into()),
+                error: None,
+            });
+            let negotiated_version = negotiation.negotiated.clone();
+            let negotiated_cipher = negotiation.cipher.clone();
+            let chain_verified = negotiation.chain_verified;
+            let chain_error = negotiation.chain_error.clone();
+            let summary = format!(
+                "TLS {servername}:{port} - {} issued by {} ({}), expires in {days_left} day(s){}{}, version={}, cipher={}, chain_verified={}{}",
+                if expired { "EXPIRED cert" } else { "in-date cert" },
                 short(&issuer),
                 short(&subject),
                 if matched { "" } else { ", HOSTNAME MISMATCH" },
                 if self_signed { ", self-signed" } else { "" },
+                negotiated_version.clone().unwrap_or_else(|| "unknown".into()),
+                negotiated_cipher.clone().unwrap_or_else(|| "unknown".into()),
+                chain_verified.map(|v| v.to_string()).unwrap_or_else(|| "unknown".into()),
+                chain_error
+                    .as_ref()
+                    .map(|e| format!(" ({e})"))
+                    .unwrap_or_default(),
             );
 
             let traffic_id = ctx
@@ -183,6 +215,10 @@ impl Tool for TlsInspect {
                         "issuer": &issuer,
                         "not_after": not_after.timestamp(),
                         "hostname_matches": matched,
+                        "negotiated_version": negotiated_version.clone(),
+                        "negotiated_cipher": negotiated_cipher.clone(),
+                        "chain_verified": chain_verified,
+                        "chain_error": chain_error.clone(),
                     }),
                     &summary,
                     "application/x-tls",
@@ -214,6 +250,10 @@ impl Tool for TlsInspect {
                     "self_signed": self_signed,
                     "signature_algorithm": sig_alg,
                     "key_algorithm": key_alg,
+                    "negotiated_version": negotiated_version,
+                    "negotiated_cipher": negotiated_cipher,
+                    "chain_verified": chain_verified,
+                    "chain_error": chain_error,
                 }),
             ))
         })

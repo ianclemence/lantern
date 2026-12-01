@@ -36,11 +36,28 @@ pub struct ToolCtx {
     /// Same client policy, but a redirect is returned to the caller. Auth
     /// testing needs to see the 3xx, its `Location`, and its `Set-Cookie`.
     pub http_no_redirect: reqwest::Client,
+    /// Diagnostic clients that accept an invalid certificate chain. They are
+    /// used only after a strict request fails with a TLS error, so the app
+    /// layer remains testable when a target sends an incomplete chain; the
+    /// tool records `tls_verified: false` and the exact error. Never silent.
+    pub http_insecure: reqwest::Client,
+    pub http_insecure_no_redirect: reqwest::Client,
     pub embedder: Arc<dyn Embedder>,
     /// Addresses observed by resolving an in-scope hostname in this flow.
     /// A tool may use one of these IPs directly without widening the declared
     /// hostname/CIDR scope to the whole address.
     pub resolved_ips: Arc<Mutex<HashSet<IpAddr>>>,
+    /// Operator-supplied canary and test identities. `None` means no
+    /// data-access proof is possible; a response is never called clean.
+    pub canary: Arc<Mutex<Option<lantern_core::canary::Canary>>>,
+    /// Per-flow memo for deterministic, read-only tool calls. A planner that
+    /// asks the same question twice pays for it once.
+    pub tool_cache: Arc<Mutex<std::collections::HashMap<String, crate::registry::ToolOutput>>>,
+    pub cache_hits: std::sync::atomic::AtomicUsize,
+    /// Requests seen per host in this flow. `max_requests_per_host == 0` means
+    /// unlimited (the default); a positive value bounds a runaway planner.
+    pub host_requests: Arc<Mutex<std::collections::HashMap<String, u32>>>,
+    pub max_requests_per_host: std::sync::atomic::AtomicU32,
 }
 
 /// Extract an IP literal from a bare address, URL, or host:port shape.
@@ -61,6 +78,25 @@ fn target_ip(target: &str) -> Option<IpAddr> {
         }
     }
     None
+}
+
+/// Result of an HTTP send that records whether the certificate chain was
+/// verified. `tls_verified=false` means the app response is real but the chain
+/// was not trusted, which is itself a finding to record.
+pub struct HttpSend {
+    pub response: reqwest::Response,
+    pub tls_verified: bool,
+    pub tls_error: Option<String>,
+}
+
+/// Classify a reqwest error chain as a TLS/certificate failure.
+pub fn is_tls_error(text: &str) -> bool {
+    let t = text.to_ascii_lowercase();
+    t.contains("certificate")
+        || t.contains("tls")
+        || t.contains("handshake")
+        || t.contains("unknown issuer")
+        || t.contains("self-signed")
 }
 
 impl ToolCtx {
@@ -94,6 +130,21 @@ impl ToolCtx {
             .user_agent(config.user_agent.clone())
             .build()
             .context("building non-following http client")?;
+        let insecure = || {
+            reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(20))
+                .connect_timeout(std::time::Duration::from_secs(8))
+                .danger_accept_invalid_certs(true)
+                .user_agent(config.user_agent.clone())
+        };
+        let http_insecure = insecure()
+            .redirect(reqwest::redirect::Policy::limited(5))
+            .build()
+            .context("building diagnostic http client")?;
+        let http_insecure_no_redirect = insecure()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .context("building diagnostic non-following http client")?;
 
         let embedder = embedder_from(&config.embed);
 
@@ -110,8 +161,15 @@ impl ToolCtx {
             tool_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             http,
             http_no_redirect,
+            http_insecure,
+            http_insecure_no_redirect,
             embedder,
             resolved_ips: Arc::new(Mutex::new(HashSet::new())),
+            canary: Arc::new(Mutex::new(None)),
+            tool_cache: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            cache_hits: std::sync::atomic::AtomicUsize::new(0),
+            host_requests: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            max_requests_per_host: std::sync::atomic::AtomicU32::new(0),
         })
     }
 
@@ -177,6 +235,124 @@ impl ToolCtx {
         }
     }
 
+    /// Set the canary for this flow. Called once from the operator's flags.
+    pub fn set_canary(&self, canary: lantern_core::canary::Canary) {
+        *self.canary.lock().unwrap_or_else(|e| e.into_inner()) = Some(canary);
+    }
+
+    /// The configured canary, if any.
+    pub fn canary(&self) -> Option<lantern_core::canary::Canary> {
+        self.canary
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Per-flow tool memo. Only deterministic read-only calls are eligible;
+    /// `Registry::execute` owns the eligibility rule.
+    pub fn cache_get(&self, key: &str) -> Option<crate::registry::ToolOutput> {
+        let hit = self
+            .tool_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(key)
+            .cloned();
+        if hit.is_some() {
+            self.cache_hits
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        hit
+    }
+
+    pub fn cache_put(&self, key: String, out: crate::registry::ToolOutput) {
+        self.tool_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, out);
+    }
+
+    pub fn cache_hit_count(&self) -> usize {
+        self.cache_hits.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn set_request_budget(&self, max: u32) {
+        self.max_requests_per_host
+            .store(max, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Count a request against its host and refuse the over-budget one.
+    fn note_host_request(&self, host: &str) -> anyhow::Result<()> {
+        let max = self
+            .max_requests_per_host
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let mut counts = self.host_requests.lock().unwrap_or_else(|e| e.into_inner());
+        let count = counts.entry(host.to_string()).or_insert(0);
+        *count += 1;
+        if max > 0 && *count > max {
+            anyhow::bail!(
+                "per-host request budget exhausted for {host} ({max}); refusing request {count}"
+            );
+        }
+        Ok(())
+    }
+
+    /// Classify a response body against the configured canary. No canary means
+    /// `NotConfigured`, never a false "clean" result.
+    pub fn canary_verdict(&self, body: Option<&str>) -> lantern_core::canary::CanaryVerdict {
+        self.canary()
+            .map(|c| c.verdict(body))
+            .unwrap_or(lantern_core::canary::CanaryVerdict::NotConfigured)
+    }
+
+    /// Send a request, and if strict TLS verification fails, retry once with
+    /// the diagnostic client. The retry is explicit in the returned flags, so
+    /// a broken chain becomes recorded evidence instead of an invisible
+    /// transport failure that blocks every app-layer test (NMB A1).
+    pub async fn send_http(
+        &self,
+        request: reqwest::Request,
+        follow: bool,
+    ) -> anyhow::Result<HttpSend> {
+        if let Some(host) = request.url().host_str() {
+            self.note_host_request(host)?;
+        }
+        let clone = request.try_clone();
+        let strict_client = if follow {
+            &self.http
+        } else {
+            &self.http_no_redirect
+        };
+        match strict_client.execute(request).await {
+            Ok(response) => Ok(HttpSend {
+                response,
+                tls_verified: true,
+                tls_error: None,
+            }),
+            Err(err) => {
+                let debug = format!("{err:?}");
+                if !is_tls_error(&debug) {
+                    return Err(anyhow::anyhow!("{err}"));
+                }
+                let Some(retry) = clone else {
+                    return Err(anyhow::anyhow!("{err}"));
+                };
+                let insecure_client = if follow {
+                    &self.http_insecure
+                } else {
+                    &self.http_insecure_no_redirect
+                };
+                let response = insecure_client.execute(retry).await.map_err(|e| {
+                    anyhow::anyhow!("strict TLS failed ({err}); retry also failed: {e}")
+                })?;
+                Ok(HttpSend {
+                    response,
+                    tls_verified: false,
+                    tls_error: Some(format!("{err:?}")),
+                })
+            }
+        }
+    }
+
     /// Per-flow artifact directory (always under the data root).
     pub fn artifact_dir(&self) -> PathBuf {
         let dir = self
@@ -219,8 +395,8 @@ impl ToolCtx {
             }
             text[..end].to_string()
         };
-        let req = bound(request_body);
-        let resp = bound(response_body);
+        let req = lantern_core::canary::redact_secrets(&bound(request_body));
+        let resp = lantern_core::canary::redact_secrets(&bound(response_body));
         let hash = |s: &str| hex::encode(Sha256::digest(s.as_bytes()));
         let row = lantern_core::storage::models::NewTraffic {
             node_id: None,
@@ -243,6 +419,31 @@ impl ToolCtx {
         };
         let evidence = self.db.add_traffic(flow_id, &row)?;
         Ok(Some(evidence.id))
+    }
+
+    /// Capture a non-HTTP protocol transcript as a traffic exchange. The
+    /// request and response are stored as text/hex-safe strings so a
+    /// PostgreSQL or SMTP probe can prove what was observed exactly like an
+    /// HTTP exchange can.
+    pub fn capture_protocol(
+        &self,
+        source: &str,
+        url: &str,
+        request: &str,
+        response: &str,
+    ) -> anyhow::Result<Option<i64>> {
+        self.capture_http(
+            source,
+            "PROTO",
+            url,
+            serde_json::json!({}),
+            request,
+            0,
+            serde_json::json!({}),
+            response,
+            "application/octet-stream",
+            false,
+        )
     }
 
     /// Write bytes as a retention-tracked artifact. Path traversal is rejected
@@ -412,6 +613,53 @@ mod tests {
         )
         .unwrap();
         assert!(c.write_artifact("big.bin", &[0u8; 8192]).is_err());
+    }
+
+    #[test]
+    fn per_host_request_budget_stops_a_runaway_planner() {
+        let c = ctx();
+        c.set_request_budget(2);
+        assert!(c.note_host_request("example.com").is_ok());
+        assert!(c.note_host_request("example.com").is_ok());
+        let err = c.note_host_request("example.com").unwrap_err();
+        assert!(err.to_string().contains("budget"), "{err}");
+        // Another host has its own counter.
+        assert!(c.note_host_request("other.example").is_ok());
+    }
+
+    #[test]
+    fn captured_evidence_redacts_secrets_but_keeps_structure() {
+        let c = ctx();
+        c.db.create_flow(
+            "flw_test",
+            "example.com",
+            "example.com",
+            &serde_json::json!({}),
+        )
+        .unwrap();
+        let body =
+            "DEBUG = True\nPASSWORD = hunter2\nDB_NAME = prod\nAuthorization: Bearer abc.def";
+        let id = c
+            .capture_http(
+                "http_probe",
+                "GET",
+                "http://example.com/",
+                serde_json::json!({}),
+                "",
+                200,
+                serde_json::json!({}),
+                body,
+                "text/plain",
+                false,
+            )
+            .unwrap()
+            .unwrap();
+        let rows = c.db.traffic_for_flow("flw_test", 10).unwrap();
+        let row = rows.iter().find(|r| r.id == id).expect("traffic row");
+        assert!(row.response_body.contains("DEBUG = True"));
+        assert!(row.response_body.contains("DB_NAME = prod"));
+        assert!(!row.response_body.contains("hunter2"));
+        assert!(!row.response_body.contains("abc.def"));
     }
 
     #[test]

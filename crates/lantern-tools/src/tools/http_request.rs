@@ -138,15 +138,31 @@ impl Tool for HttpRequest {
             }
 
             let started = Instant::now();
-            let request_headers = request
-                .try_clone()
-                .and_then(|r| r.build().ok())
-                .map(|r| super::headers_json(r.headers()))
-                .unwrap_or_else(|| json!({}));
-            let response = match request.send().await {
-                Ok(r) => r,
+            let request = request.build()?;
+            let request_headers = super::headers_json(request.headers());
+            let response = match ctx.send_http(request, follow).await {
+                Ok(s) => s,
                 Err(e) => return Ok(ToolOutput::failed(format!("request to {url} failed: {e}"))),
             };
+            let tls_verified = response.tls_verified;
+            let tls_error = response.tls_error;
+            let response = response.response;
+            if let Some(err) = &tls_error {
+                ctx.event(
+                    "warn",
+                    "tls",
+                    &format!(
+                        "{url}: strict TLS verification failed ({err}); retried with the diagnostic client, response is unverified"
+                    ),
+                    Some(json!({"url": url, "tls_verified": false})),
+                );
+                let _ = ctx.capture_protocol(
+                    "http_request",
+                    &url,
+                    "strict TLS request",
+                    &format!("TLS verification failed: {err}"),
+                );
+            }
 
             let status = response.status();
             let code = status.as_u16();
@@ -206,9 +222,14 @@ impl Tool for HttpRequest {
 
             let elapsed = started.elapsed().as_millis() as u64;
             let summary = format!(
-                "{method} {url} -> {code} in {elapsed} ms ({} byte(s){})",
+                "{method} {url} -> {code} in {elapsed} ms ({} byte(s){}){}",
                 body_text.len(),
-                if body_truncated { ", truncated" } else { "" }
+                if body_truncated { ", truncated" } else { "" },
+                if tls_verified {
+                    String::new()
+                } else {
+                    ", TLS CHAIN UNVERIFIED (diagnostic retry)".to_string()
+                }
             );
             Ok(ToolOutput::ok(
                 summary,
@@ -228,7 +249,10 @@ impl Tool for HttpRequest {
                     "body_bytes": body_text.len(),
                     "body_truncated": body_truncated,
                     "title": title,
+                    "canary_verdict": ctx.canary_verdict(Some(&body_text)),
                     "duration_ms": elapsed,
+                    "tls_verified": tls_verified,
+                    "tls_error": tls_error,
                     "traffic_id": traffic_id,
                 }),
             ))

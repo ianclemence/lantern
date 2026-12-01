@@ -133,6 +133,10 @@ async fn claim_one(config: &Config) -> anyhow::Result<Option<()>> {
         rounds: 6,
         intent_turns: 8,
         noise_ms: 200,
+        canary: None,
+        test_accounts: Vec::new(),
+        tenants: Vec::new(),
+        max_requests_per_host: 0,
     };
 
     match run::run(config.clone(), args).await {

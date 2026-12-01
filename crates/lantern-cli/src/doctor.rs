@@ -150,6 +150,41 @@ pub async fn run(config: &Config) -> anyhow::Result<()> {
         }
     }
 
+    // --- assessment capability --------------------------------------------
+    println!(
+        "  mode      : {}",
+        if config.offensive {
+            "offensive (active testing allowed)"
+        } else {
+            "observational (recon and validation only; --offensive unlocks active probes)"
+        }
+    );
+    let resolver = ["dig", "host", "drill", "nslookup"]
+        .iter()
+        .find(|b| resolve_binary(b, &config.restricted_path, &config.allowlist).is_ok())
+        .copied();
+    match resolver {
+        Some(b) => println!("  resolver  : {b} (testssl.sh preflight can run)"),
+        None => println!(
+            "  resolver  : none of dig/host/drill/nslookup on PATH; testssl.sh will abort. \
+             The native tls_versions probe does not need it."
+        ),
+    }
+    let probes = [
+        "postgres_probe",
+        "smtp_probe",
+        "tcp_banner",
+        "tls_versions",
+        "sqli_probe",
+        "idor_probe",
+    ];
+    let have: Vec<&str> = probes
+        .iter()
+        .copied()
+        .filter(|n| registry.get(n).is_some())
+        .collect();
+    println!("  probes    : {}", have.join(", "));
+
     // --- warnings ----------------------------------------------------------
     let mut warnings: Vec<String> = Vec::new();
     if config.degraded() {
@@ -160,6 +195,12 @@ pub async fn run(config: &Config) -> anyhow::Result<()> {
     }
     if !missing.is_empty() {
         warnings.push(format!("missing host binaries: {}", missing.join(", ")));
+    }
+    if resolver.is_none() {
+        warnings.push(
+            "no dig/host/drill/nslookup: testssl.sh cannot run; use `lantern probe tls-versions`"
+                .into(),
+        );
     }
     if embed_status != Some(true) {
         warnings.push("semantic memory unavailable: keyword (FTS5) search only".into());

@@ -181,6 +181,54 @@ impl Scope {
             .collect::<Vec<_>>()
             .join(", ")
     }
+
+    /// A narrow, explicit scope for a target URL/host. `www.` is folded to the
+    /// apex because `*.www.example.com` covers only names *under* www and
+    /// silently leaves the apex and every sibling host out (NMB A7).
+    pub fn suggest_for_host(target: &str) -> String {
+        let after = target.split("://").nth(1).unwrap_or(target);
+        let authority = after.split(['/', '?', '#']).next().unwrap_or(after);
+        let authority = authority.rsplit('@').next().unwrap_or(authority);
+        let host = strip_port(authority)
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
+        if host.is_empty() {
+            return target.to_string();
+        }
+        if host.parse::<IpAddr>().is_ok() {
+            return host;
+        }
+        let apex = host.strip_prefix("www.").unwrap_or(&host);
+        format!("{apex}, *.{apex}")
+    }
+
+    /// Scope-shape warnings for an explicit operator declaration. These are
+    /// advisory: the declared scope is still the authority, but a wildcard
+    /// that cannot cover what the operator meant should be visible before the
+    /// run, not discovered in the report.
+    pub fn warnings(spec: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let entries: Vec<String> = spec
+            .split([',', ' ', '\t', '\n'])
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+        for e in &entries {
+            if e.starts_with("*.www.") || e.starts_with("*.api.") {
+                out.push(format!(
+                    "`{e}` covers only names under that label; it does not cover the apex or sibling hosts. Use `{}, *.{0}` unless the narrower scope is intentional.",
+                    e.trim_start_matches("*.")
+                ));
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        for e in &entries {
+            if !seen.insert(e.clone()) {
+                out.push(format!("`{e}` appears more than once in scope"));
+            }
+        }
+        out
+    }
 }
 
 /// Remove a trailing `:port` without breaking IPv6 literals.
@@ -305,5 +353,45 @@ mod tests {
         assert!(!s.allows("10.0.0.0/24"));
         // A single host entry (a /32) does not widen to cover a /24 either.
         assert!(!s.allows("192.168.1.0/24"));
+    }
+
+    #[test]
+    fn suggested_scope_folds_www_and_includes_the_apex() {
+        let s = Scope::suggest_for_host("https://www.nmbbank.co.tz/");
+        assert_eq!(s, "nmbbank.co.tz, *.nmbbank.co.tz");
+        assert!(!s.contains("www."));
+        let parsed = Scope::parse(&s).unwrap();
+        assert!(parsed.allows("nmbbank.co.tz"));
+        assert!(parsed.allows("www.nmbbank.co.tz"));
+        assert!(parsed.allows("online.nmbbank.co.tz"));
+        assert_eq!(
+            Scope::suggest_for_host("https://10.0.0.1:8443/x"),
+            "10.0.0.1"
+        );
+    }
+
+    #[test]
+    fn warns_about_a_wildcard_that_cannot_cover_the_apex() {
+        let warnings = Scope::warnings("*.www.nmbbank.co.tz");
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("apex"));
+        assert!(Scope::warnings("nmbbank.co.tz, *.nmbbank.co.tz").is_empty());
+        let dup = Scope::warnings("example.com, example.com");
+        assert!(dup.iter().any(|w| w.contains("more than once")));
+    }
+
+    #[test]
+    fn suggested_scope_always_covers_its_target_and_never_keeps_www_wildcard() {
+        use proptest::prelude::*;
+        proptest!(|(label in "[a-z]{2,12}", tld in "[a-z]{2,6}", www in any::<bool>())| {
+            let host = if www { format!("www.{label}.{tld}") } else { format!("{label}.{tld}") };
+            let spec = Scope::suggest_for_host(&host);
+            prop_assert!(!spec.contains("*.www."), "{}", spec);
+            let parsed = Scope::parse(&spec).unwrap();
+            prop_assert!(parsed.allows(&host), "host {} not covered by {}", host, spec);
+            // The apex is covered too, so a sibling/apex retest is not silently out of scope.
+            let apex = host.strip_prefix("www.").unwrap_or(&host);
+            prop_assert!(parsed.allows(apex));
+        });
     }
 }

@@ -4,6 +4,7 @@
 //! infrastructure that the rest of the workspace depends on.
 
 pub mod budget;
+pub mod canary;
 pub mod config;
 pub mod device;
 pub mod error;

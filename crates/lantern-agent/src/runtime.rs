@@ -155,6 +155,14 @@ pub struct FlowOptions {
     pub intent_turns: usize,
     /// Minimum spacing between tool calls to the same host, in milliseconds.
     pub noise_ms: u64,
+    /// Operator-owned marker proving data access without reading a real row.
+    pub canary: Option<String>,
+    /// Supplied test identities, label only (never a password).
+    pub test_accounts: Vec<String>,
+    /// Supplied test tenants.
+    pub tenants: Vec<String>,
+    /// Hard ceiling on HTTP requests to one host; 0 means unlimited.
+    pub max_requests_per_host: u32,
 }
 
 // `progress` and `abort` carry no printable state, so they debug as presence.
@@ -181,6 +189,10 @@ impl std::fmt::Debug for FlowOptions {
             .field("rounds", &self.rounds)
             .field("intent_turns", &self.intent_turns)
             .field("noise_ms", &self.noise_ms)
+            .field("canary_configured", &self.canary.is_some())
+            .field("test_accounts", &self.test_accounts.len())
+            .field("tenants", &self.tenants.len())
+            .field("max_requests_per_host", &self.max_requests_per_host)
             .finish()
     }
 }
@@ -240,6 +252,10 @@ impl FlowOptions {
             rounds: 6,
             intent_turns: 8,
             noise_ms: 200,
+            canary: None,
+            test_accounts: Vec::new(),
+            tenants: Vec::new(),
+            max_requests_per_host: 0,
         }
     }
 
@@ -281,6 +297,43 @@ impl FlowOptions {
     pub fn noise_ms(mut self, ms: u64) -> Self {
         self.noise_ms = ms;
         self
+    }
+
+    pub fn canary(mut self, marker: Option<String>) -> Self {
+        self.canary = marker;
+        self
+    }
+
+    pub fn test_accounts(mut self, labels: Vec<String>) -> Self {
+        self.test_accounts = labels;
+        self
+    }
+
+    pub fn tenants(mut self, tenants: Vec<String>) -> Self {
+        self.tenants = tenants;
+        self
+    }
+
+    pub fn max_requests_per_host(mut self, max: u32) -> Self {
+        self.max_requests_per_host = max;
+        self
+    }
+
+    /// Build the validated canary for the tool context. An invalid marker is
+    /// an operator error, never silently ignored.
+    pub fn canary_config(&self) -> anyhow::Result<Option<lantern_core::canary::Canary>> {
+        let Some(marker) = &self.canary else {
+            return Ok(None);
+        };
+        let accounts = self
+            .test_accounts
+            .iter()
+            .map(|label| lantern_core::canary::TestAccount::new(label.clone()))
+            .collect();
+        let canary = lantern_core::canary::Canary::new(marker.clone())?
+            .with_accounts(accounts)
+            .with_tenants(self.tenants.clone());
+        Ok(Some(canary))
     }
 }
 
@@ -357,6 +410,9 @@ pub async fn run_flow(agent: &AgentCtx, opts: FlowOptions) -> anyhow::Result<Flo
             "rounds": opts.rounds,
             "intent_turns": opts.intent_turns,
             "noise_ms": opts.noise_ms,
+            "canary_configured": opts.canary.is_some(),
+            "test_accounts": opts.test_accounts,
+            "tenants": opts.tenants,
         }),
     )?;
     agent.db.set_flow_status(&flow_id, "running")?;
@@ -510,6 +566,10 @@ async fn run_inner(
         .tool_ctx(Some(flow_id), opts.offensive)
         .context("creating the flow execution context")?;
     tool_ctx.interactive = opts.interactive;
+    if let Some(canary) = opts.canary_config()? {
+        tool_ctx.set_canary(canary);
+    }
+    tool_ctx.set_request_budget(opts.max_requests_per_host);
     let memory = agent.memory(scope);
     let mut warnings: Vec<String> = Vec::new();
     let mut outcomes: Vec<RoleOutcome> = Vec::new();

@@ -1,0 +1,290 @@
+//! Canary and test-account support.
+//!
+//! A canary is a marker the operator owns and is allowed to retrieve. Proving
+//! that account A can read account B's canary proves the same access path an
+//! attacker would use *without* touching a real user record. The same marker
+//! makes a database or injection proof safe: either the only value read is the
+//! canary, or nothing is proven.
+//!
+//! Invariants enforced here (and property-tested below):
+//! - a canary marker is never empty and never shorter than [`MIN_MARKER`];
+//! - `contains` is exactly substring containment, case-sensitive (a canary
+//!   that matched case-insensitively would create false positives);
+//! - a verdict is `Present` only when the marker is actually in the text;
+//! - `redact` never leaves a recognized secret value in the output;
+//! - redaction is idempotent.
+
+use serde::{Deserialize, Serialize};
+
+/// A canary shorter than this is too easy to collide with real content.
+pub const MIN_MARKER: usize = 8;
+
+/// One supplied test identity. No password is stored here; the operator passes
+/// the session cookie/token to the probe, not to the agent's long-term memory.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TestAccount {
+    pub label: String,
+    pub role: Option<String>,
+    pub tenant: Option<String>,
+}
+
+impl TestAccount {
+    pub fn new(label: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            role: None,
+            tenant: None,
+        }
+    }
+
+    pub fn with_role(mut self, role: impl Into<String>) -> Self {
+        self.role = Some(role.into());
+        self
+    }
+
+    pub fn with_tenant(mut self, tenant: impl Into<String>) -> Self {
+        self.tenant = Some(tenant.into());
+        self
+    }
+}
+
+/// Result of looking for the canary in a response or extracted value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CanaryVerdict {
+    /// No canary was configured, so no data-access verdict is possible.
+    NotConfigured,
+    /// The response contains the marker: access is proven.
+    Present,
+    /// The response was received and does not contain the marker.
+    Absent,
+}
+
+impl CanaryVerdict {
+    pub fn is_proof(self) -> bool {
+        matches!(self, Self::Present)
+    }
+}
+
+/// Operator-supplied canary and test identities.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct Canary {
+    pub marker: String,
+    pub accounts: Vec<TestAccount>,
+    pub tenants: Vec<String>,
+}
+
+impl Canary {
+    pub fn new(marker: impl Into<String>) -> anyhow::Result<Self> {
+        let marker = marker.into();
+        let trimmed = marker.trim();
+        if trimmed.len() < MIN_MARKER {
+            anyhow::bail!(
+                "canary marker must be at least {MIN_MARKER} characters; got {}",
+                trimmed.len()
+            );
+        }
+        if trimmed.chars().any(char::is_whitespace) {
+            anyhow::bail!("canary marker must not contain whitespace");
+        }
+        Ok(Self {
+            marker: trimmed.to_string(),
+            accounts: Vec::new(),
+            tenants: Vec::new(),
+        })
+    }
+
+    pub fn with_accounts(mut self, accounts: Vec<TestAccount>) -> Self {
+        self.accounts = accounts;
+        self
+    }
+
+    pub fn with_tenants(mut self, tenants: Vec<String>) -> Self {
+        self.tenants = tenants;
+        self
+    }
+
+    /// Is a canary configured at all?
+    pub fn configured(&self) -> bool {
+        !self.marker.is_empty()
+    }
+
+    /// Exact, case-sensitive containment. Deliberately not a regex: a marker
+    /// containing regex metacharacters must still be a literal.
+    pub fn contains(&self, text: &str) -> bool {
+        self.configured() && text.contains(&self.marker)
+    }
+
+    /// Classify a response body. `None` bodies (transport failure) are never
+    /// reported as `Absent`, because absence of a response is not absence of
+    /// access.
+    pub fn verdict(&self, body: Option<&str>) -> CanaryVerdict {
+        if !self.configured() {
+            return CanaryVerdict::NotConfigured;
+        }
+        match body {
+            Some(text) if text.contains(&self.marker) => CanaryVerdict::Present,
+            Some(_) => CanaryVerdict::Absent,
+            None => CanaryVerdict::NotConfigured,
+        }
+    }
+
+    /// The minimum proof line a report may quote. Never includes a real value.
+    pub fn proof_line(&self, asset: &str, verdict: CanaryVerdict) -> String {
+        match verdict {
+            CanaryVerdict::Present => format!(
+                "{asset}: canary {} was returned; object access is proven, no real record was read",
+                self.marker
+            ),
+            CanaryVerdict::Absent => format!(
+                "{asset}: response received without canary {}; access was not proven",
+                self.marker
+            ),
+            CanaryVerdict::NotConfigured => {
+                format!("{asset}: no canary configured; data access cannot be proven")
+            }
+        }
+    }
+}
+
+/// Redact values that look like live secrets while keeping the surrounding
+/// structural evidence (`PASSWORD = ********************`, `Authorization:
+/// Bearer <redacted>`). This runs on evidence before it is stored or quoted.
+pub fn redact_secrets(text: &str) -> String {
+    // Order matters: redact the value first, then strip query-string secrets.
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines() {
+        let lower = line.to_ascii_lowercase();
+        let mut redacted = line.to_string();
+
+        // `password = hunter2`, `"PASSWORD": "hunter2"`, `passwd: hunter2`.
+        for key in ["password", "passwd", "secret", "api_key", "apikey", "token"] {
+            if let Some(pos) = lower.find(key) {
+                // Only redact when the key is followed by an assignment; do
+                // not touch prose such as "token endpoint".
+                let after = &line[pos + key.len()..];
+                let trimmed = after.trim_start();
+                if let Some(rest) = trimmed.strip_prefix(['=', ':']) {
+                    let rest = rest.trim_start();
+                    if !rest.is_empty() && !rest.starts_with('*') && !rest.starts_with("<redacted>")
+                    {
+                        let value_start = line.len() - after.len() + (after.len() - trimmed.len());
+                        let prefix = &line[..value_start];
+                        let value = &line[value_start..];
+                        // Keep a trailing quote/comma so JSON stays legible.
+                        let keep_tail = value
+                            .chars()
+                            .rev()
+                            .take_while(|c| matches!(c, '"' | '\'' | ',' | '}' | ']'))
+                            .count();
+                        let head_len = value.len().saturating_sub(keep_tail);
+                        let head = &value[..head_len];
+                        let tail = &value[head_len..];
+                        let masked = if head.len() > 8 {
+                            "********************"
+                        } else {
+                            "<redacted>"
+                        };
+                        redacted = format!("{prefix}{masked}{tail}");
+                        break;
+                    }
+                }
+            }
+        }
+
+        // `Authorization: Bearer abc` / `Basic abc`.
+        if lower.contains("authorization:") {
+            if let Some(pos) = redacted.to_ascii_lowercase().find("bearer ") {
+                let keep = pos + "bearer ".len();
+                redacted = format!("{}<redacted>", &redacted[..keep]);
+            } else if let Some(pos) = redacted.to_ascii_lowercase().find("basic ") {
+                let keep = pos + "basic ".len();
+                redacted = format!("{}<redacted>", &redacted[..keep]);
+            }
+        }
+
+        // Private key blocks: keep the marker, drop the key material.
+        let lc = redacted.to_ascii_lowercase();
+        if lc.contains("begin") && lc.contains("private key") {
+            redacted = "-----BEGIN PRIVATE KEY----- <redacted>".to_string();
+        }
+        if lc.contains("end") && lc.contains("private key") {
+            redacted = "-----END PRIVATE KEY-----".to_string();
+        }
+
+        out.push_str(&redacted);
+        out.push('\n');
+    }
+    if !text.ends_with('\n') {
+        out.pop();
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    #[test]
+    fn rejects_short_or_spaced_markers() {
+        assert!(Canary::new("short").is_err());
+        assert!(Canary::new("has space here").is_err());
+        assert!(Canary::new("LANTERN-CANARY-7F3A").is_ok());
+    }
+
+    #[test]
+    fn verdict_is_exact_and_case_sensitive() {
+        let c = Canary::new("LANTERN-CANARY-7F3A").unwrap();
+        assert_eq!(
+            c.verdict(Some("prefix LANTERN-CANARY-7F3A suffix")),
+            CanaryVerdict::Present
+        );
+        assert_eq!(
+            c.verdict(Some("lantern-canary-7f3a")),
+            CanaryVerdict::Absent
+        );
+        assert_eq!(c.verdict(None), CanaryVerdict::NotConfigured);
+        assert!(!Canary::default().configured());
+    }
+
+    #[test]
+    fn redacts_assignment_and_bearer() {
+        let src = "PASSWORD = hunter2\nAuthorization: Bearer abc.def\nname: keep";
+        let out = redact_secrets(src);
+        assert!(!out.contains("hunter2"));
+        assert!(!out.contains("abc.def"));
+        assert!(out.contains("name: keep"));
+        assert!(out.contains("PASSWORD"));
+        assert_eq!(redact_secrets(&out), out, "redaction must be idempotent");
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        #[test]
+        fn contains_is_exactly_substring(marker in "[A-Za-z0-9-]{8,24}", prefix in ".*", suffix in ".*") {
+            let c = Canary::new(&marker).unwrap();
+            let text = format!("{prefix}{marker}{suffix}");
+            prop_assert!(c.contains(&text));
+            // Removing the marker cannot still contain it.
+            let removed = format!("{prefix}{suffix}");
+            prop_assert_eq!(c.contains(&removed), removed.contains(&marker));
+        }
+
+        #[test]
+        fn verdict_never_reports_absent_without_text(marker in "[A-Za-z0-9-]{8,24}") {
+            let c = Canary::new(&marker).unwrap();
+            prop_assert_eq!(c.verdict(None), CanaryVerdict::NotConfigured);
+        }
+
+        #[test]
+        fn redaction_removes_registered_secret(secret in "[A-Za-z0-9]{12,40}") {
+            let src = format!("PASSWORD = {secret}\nDB_NAME = prod");
+            let out = redact_secrets(&src);
+            prop_assert!(!out.contains(&secret));
+            prop_assert!(out.contains("DB_NAME = prod"));
+            prop_assert_eq!(redact_secrets(&out), out);
+        }
+    }
+}
