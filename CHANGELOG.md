@@ -4,6 +4,15 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.6.11] - 2026-12-01
+
+### Fixed
+
+- **`tls_versions` exposes a primary `traffic_id`.** The per-version ids remain
+  in `traffic_ids`; the first is also returned as `traffic_id` so
+  `lantern probe tls-versions ... --finding-title` can bind a chain or
+  deprecated-protocol finding without a second request.
+
 ## [0.6.10] - 2026-12-01
 
 ### Added
