@@ -298,6 +298,7 @@ impl Tool for TlsVersions {
                     "chain_broken": chain_broken,
                     "versions": results,
                     "traffic_ids": traffic_ids,
+                    "traffic_id": traffic_ids.first().copied(),
                 }),
             ))
         })
