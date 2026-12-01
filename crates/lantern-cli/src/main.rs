@@ -245,6 +245,15 @@ enum Cmd {
         /// Comma-separated scope; defaults to the target host
         #[arg(long)]
         scope: Option<String>,
+        /// Record an availability finding with this title
+        #[arg(long)]
+        finding_title: Option<String>,
+        #[arg(long)]
+        severity: Option<String>,
+        #[arg(long)]
+        impact: Option<String>,
+        #[arg(long)]
+        remediation: Option<String>,
     },
     /// Run one audited, scope-gated probe and print its traffic id
     Probe {
@@ -933,8 +942,26 @@ async fn real_main() -> anyhow::Result<()> {
             )
             .await?
         }
-        Cmd::Diagnose { target, scope } => {
-            diagnose::run(config.clone(), diagnose::Args { target, scope }).await?
+        Cmd::Diagnose {
+            target,
+            scope,
+            finding_title,
+            severity,
+            impact,
+            remediation,
+        } => {
+            diagnose::run(
+                config.clone(),
+                diagnose::Args {
+                    target,
+                    scope,
+                    finding_title,
+                    severity,
+                    impact,
+                    remediation,
+                },
+            )
+            .await?
         }
         Cmd::Probe {
             kind,
