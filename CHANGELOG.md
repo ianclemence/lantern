@@ -4,6 +4,16 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.7.1] - 2026-12-01
+
+### Added
+
+- **`diagnose` records the outage as a finding.** `--finding-title` writes an
+  availability finding bound to the DNS/TCP/TLS/HTTP evidence, including a
+  captured protocol exchange when no port accepts a connection. Verified on
+  `portal.nida.go.tz`: DNS resolved to `41.59.82.41`, TCP/80 and TCP/443 both
+  timed out, verdict `No web listener`, finding 61/traffic 1304.
+
 ## [0.7.0] - 2026-12-01
 
 ### Added

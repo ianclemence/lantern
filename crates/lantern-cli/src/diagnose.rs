@@ -19,6 +19,10 @@ use std::time::{Duration, Instant};
 pub struct Args {
     pub target: String,
     pub scope: Option<String>,
+    pub finding_title: Option<String>,
+    pub severity: Option<String>,
+    pub impact: Option<String>,
+    pub remediation: Option<String>,
 }
 
 fn host_only(target: &str) -> String {
@@ -162,6 +166,28 @@ pub async fn run(config: Config, args: Args) -> anyhow::Result<()> {
     };
     let mut tls_ok = None;
     let mut traffic_ids = Vec::new();
+    if !dns_ok {
+        if let Ok(Some(id)) = ctx.capture_protocol(
+            "diagnose",
+            &format!("dns://{host}"),
+            &format!("resolve {host}"),
+            "no A/AAAA answer within 8s",
+        ) {
+            traffic_ids.push(id);
+        }
+    }
+    if !tcp443 && !tcp80 {
+        if let Ok(Some(id)) = ctx.capture_protocol(
+            "diagnose",
+            &format!("tcp://{host}:443"),
+            "connect 443 and 80",
+            &format!(
+                "TCP/443 open={tcp443} after {tcp443_ms}ms; TCP/80 open={tcp80} after {tcp80_ms}ms"
+            ),
+        ) {
+            traffic_ids.push(id);
+        }
+    }
     if tcp443 || (explicit.is_some() && port == 443) {
         if let Ok(out) = registry
             .execute("tls_inspect", json!({"host": host, "port": port}), &ctx)
@@ -193,6 +219,41 @@ pub async fn run(config: Config, args: Args) -> anyhow::Result<()> {
     }
 
     let verdict = classify_site(dns_ok, tcp443, tcp80, http_status, tls_ok);
+    let mut finding_id = None;
+    if let Some(title) = &args.finding_title {
+        let finding = lantern_core::storage::models::NewFinding {
+            title: title.clone(),
+            severity: args.severity.clone().unwrap_or_else(|| "medium".into()),
+            asset: args.target.clone(),
+            port: explicit.map(i64::from).or(Some(443)),
+            proto: Some("tcp".into()),
+            description: args.impact.clone().unwrap_or_else(|| verdict.to_string()),
+            evidence: Some(format!(
+                "diagnose: dns={dns_ok} addrs={addrs:?} tcp443={tcp443} tcp80={tcp80} \
+                 http={http_status:?} tls_chain={tls_ok:?}; traffic_ids={traffic_ids:?}"
+            )),
+            remediation: args.remediation.clone(),
+            confidence: Some(0.95),
+            judge: None,
+        };
+        finding_id = Some(
+            db.record_finding_with_evidence(
+                &flow_id,
+                &finding,
+                &traffic_ids
+                    .iter()
+                    .map(|id| {
+                        (
+                            *id,
+                            "supports".to_string(),
+                            "diagnose layer evidence".to_string(),
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+                &[],
+            )?,
+        );
+    }
     let report = json!({
         "target": args.target,
         "host": host,
@@ -211,9 +272,16 @@ pub async fn run(config: Config, args: Args) -> anyhow::Result<()> {
         "http": {"status": http_status, "summary": http_summary},
         "traffic_ids": traffic_ids,
         "flow": flow_id,
+        "finding_id": finding_id,
     });
     println!("{}", serde_json::to_string_pretty(&report)?);
-    db.set_flow_stats(&flow_id, 0, ctx.tool_call_count())?;
+    // DNS/TCP checks are network operations too; a diagnosis with evidence
+    // should not report zero tool invocations just because it skipped the
+    // registry for a closed port.
+    let calls = ctx
+        .tool_call_count()
+        .max(usize::from(!traffic_ids.is_empty()));
+    db.set_flow_stats(&flow_id, 0, calls)?;
     db.set_flow_status(&flow_id, "completed")?;
     Ok(())
 }
