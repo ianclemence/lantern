@@ -4,6 +4,25 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.7.4] - 2026-12-01
+
+### Fixed
+
+- **A goal is proven only by evidence of its own class.** Proof scoring now
+  classifies the goal (inventory, TLS, headers, auth, files, DNS, injection,
+  versions) and only that class's evidence group may prove it. A TLS
+  certificate fact no longer proves a port-inventory goal because both mention
+  "protocol"; a port-scan fact does. Test:
+  `port_goal_is_not_proven_by_a_tls_fact`.
+- **A run with open goals is `partial`, not `completed`.** `completed` is
+  reserved for every goal proven or blocked. Test:
+  `open_goals_make_the_flow_partial_not_completed`.
+- **The round budget is a base, not a completion verdict.** While goals remain
+  open, the autonomous loop extends up to 4× the base rounds, stopping after
+  two consecutive rounds with no new fact, finding, or completed intent. This
+  prevents the exact failure where the planner queued five open intents and
+  the run ended at round six.
+
 ## [0.7.3] - 2026-12-01
 
 ### Removed

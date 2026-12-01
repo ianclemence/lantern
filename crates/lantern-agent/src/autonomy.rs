@@ -46,6 +46,7 @@ pub struct AutoOutcome {
     pub findings: usize,
     pub goals_total: usize,
     pub goals_proven: usize,
+    pub goals_open: usize,
     pub intents_done: usize,
     pub facts: usize,
     pub warnings: Vec<String>,
@@ -1794,6 +1795,58 @@ fn is_limitation(text: &str) -> bool {
 /// How strongly a fact speaks to a goal. The groups encode the positive
 /// evidence required for the common goal classes; a generic two-word overlap
 /// is only the fallback. Zero means "not evidence".
+fn goal_class(goal: &str) -> &'static str {
+    let g = goal.to_ascii_lowercase();
+    let has = |terms: &[&str]| terms.iter().any(|t| g.contains(t));
+    if has(&[
+        "port",
+        "ports",
+        "tcp",
+        "open port",
+        "port scan",
+        "listening",
+        "service",
+    ]) {
+        "inventory"
+    } else if has(&["tls", "certificate", "cipher", "protocol", "ssl", "https"]) {
+        "tls"
+    } else if has(&["header", "cookie", "hsts", "csp", "referrer", "permissions"]) {
+        "headers"
+    } else if has(&[
+        "authentication",
+        "authorization",
+        "login",
+        "idor",
+        "oauth",
+        "saml",
+        "mfa",
+        "bypass",
+        "credential",
+    ]) {
+        "auth"
+    } else if has(&[
+        "file",
+        "backup",
+        "config",
+        "env",
+        ".git",
+        "sensitive",
+        "traversal",
+    ]) {
+        "files"
+    } else if has(&["subdomain", "takeover", "dns", "cname", "zone transfer"]) {
+        "dns"
+    } else if has(&["inject", "sqli", "xss", "ssrf", "template", "deserial"]) {
+        "injection"
+    } else if has(&["version", "cve", "outdated", "patch"]) {
+        "versions"
+    } else if has(&["redirect", "catch-all", "location"]) {
+        "redirect"
+    } else {
+        "all"
+    }
+}
+
 fn positive_score(goal: &str, fact: &str) -> usize {
     let goal = goal.to_ascii_lowercase();
     let fact = fact.to_ascii_lowercase();
@@ -1804,12 +1857,16 @@ fn positive_score(goal: &str, fact: &str) -> usize {
             .collect()
     };
     let overlap = words(&goal).intersection(&words(&fact)).count();
-    // A generic overlap of one target word is not evidence of a property.
-    if overlap < 2 {
+    let class = goal_class(&goal);
+    // For an unclassified goal, a generic one-word overlap is not evidence.
+    // A classified goal may be proven by its own evidence group even when the
+    // sentences share only the target name (a port fact and a port goal).
+    if class == "all" && overlap < 2 {
         return 0;
     }
-    let groups: &[(&[&str], &[&str])] = &[
+    let groups: &[(&str, &[&str], &[&str])] = &[
         (
+            "tls",
             &["tls", "certificate", "cipher", "protocol", "https", "ssl"],
             &[
                 "tls",
@@ -1822,6 +1879,7 @@ fn positive_score(goal: &str, fact: &str) -> usize {
             ],
         ),
         (
+            "headers",
             &[
                 "header",
                 "cookie",
@@ -1849,6 +1907,7 @@ fn positive_score(goal: &str, fact: &str) -> usize {
             ],
         ),
         (
+            "redirect",
             &[
                 "redirect",
                 "catch-all",
@@ -1867,6 +1926,7 @@ fn positive_score(goal: &str, fact: &str) -> usize {
             ],
         ),
         (
+            "dns",
             &["subdomain", "host", "attack surface", "asset", "surface"],
             &[
                 "subdomain",
@@ -1879,6 +1939,7 @@ fn positive_score(goal: &str, fact: &str) -> usize {
             ],
         ),
         (
+            "auth",
             &[
                 "authentication",
                 "authorization",
@@ -1914,6 +1975,7 @@ fn positive_score(goal: &str, fact: &str) -> usize {
             ],
         ),
         (
+            "dns",
             &["dns", "dmarc", "dnssec", "spf", "cname", "nameserver"],
             &[
                 "dns",
@@ -1927,6 +1989,7 @@ fn positive_score(goal: &str, fact: &str) -> usize {
             ],
         ),
         (
+            "files",
             &["file", "backup", "traversal", "sensitive", "config", "env"],
             &[
                 "file",
@@ -1940,9 +2003,60 @@ fn positive_score(goal: &str, fact: &str) -> usize {
                 "disclosure",
             ],
         ),
+        (
+            "inventory",
+            &[
+                "port",
+                "ports",
+                "tcp",
+                "open",
+                "scan",
+                "service",
+                "listening",
+            ],
+            &[
+                "port",
+                "scan",
+                "tcp",
+                "open",
+                "closed",
+                "filtered",
+                "listening",
+                "connect",
+            ],
+        ),
+        (
+            "injection",
+            &["inject", "sqli", "xss", "ssrf", "template", "traversal"],
+            &[
+                "sql",
+                "inject",
+                "xss",
+                "ssrf",
+                "traversal",
+                "template",
+                "payload",
+                "quote",
+                "boolean",
+                "canary",
+            ],
+        ),
+        (
+            "versions",
+            &["version", "cve", "outdated", "patch"],
+            &[
+                "version", "cve", "outdated", "patch", "banner", "apache", "php",
+            ],
+        ),
     ];
     let mut best = 0usize;
-    for (goal_terms, fact_terms) in groups {
+    for (group_class, goal_terms, fact_terms) in groups {
+        // Only the group that matches the goal's own class may prove it. A
+        // TLS fact must never prove a port-inventory goal just because both
+        // mention the word "protocol".
+        if class != "all" && *group_class != class {
+            continue;
+        }
         if goal_terms.iter().any(|term| goal.contains(term)) {
             let score = fact_terms
                 .iter()
@@ -2367,7 +2481,28 @@ pub async fn run(
     }
 
     let mut intents_done = 0usize;
-    for round in 0..opts.rounds.max(1) {
+    // `--rounds` is a base, not a completion verdict. While goals remain open,
+    // keep planning/working up to 4x the base, then report `partial`. Two
+    // consecutive rounds with no new fact, finding, or completed intent stop
+    // the extension so a stuck planner cannot burn the whole budget.
+    let base_rounds = opts.rounds.max(1);
+    let hard_rounds = base_rounds.saturating_mul(4);
+    let mut no_progress = 0usize;
+    for round in 0..hard_rounds {
+        let progress_before = (
+            agent
+                .db
+                .nodes_for_flow(flow_id, Some("fact"), None, 10_000)?
+                .len(),
+            agent.db.findings_for_flow(flow_id)?.len(),
+            intents_done,
+        );
+        if round >= base_rounds && round == base_rounds {
+            warn(
+                &shared,
+                "goals remain open after the base round budget; extending until no progress",
+            );
+        }
         if aborted(opts)
             || agent.db.open_goal_count(flow_id)? == 0
             || all_goals_answered(&agent.db, flow_id)
@@ -2452,6 +2587,7 @@ pub async fn run(
 
     let goals = agent.db.goals_for_flow(flow_id)?;
     let proven = goals.iter().filter(|g| g.status == "proven").count();
+    let goals_open = goals.iter().filter(|g| g.status == "open").count();
     let findings = agent.db.findings_for_flow(flow_id)?.len();
     let facts = agent
         .db
@@ -2481,6 +2617,7 @@ pub async fn run(
         findings,
         goals_total: goals.len(),
         goals_proven: proven,
+        goals_open,
         intents_done,
         facts,
         warnings,
@@ -2514,6 +2651,29 @@ mod tests {
             .create_flow(id, "example.com", "example.com", &json!({}))
             .unwrap();
         id.to_string()
+    }
+
+    #[test]
+    fn port_goal_is_not_proven_by_a_tls_fact() {
+        let goal = "Which hosts exist and which ports/protocols are open on each?";
+        let tls = "TLS certificate on host:443 does not cover the apex; protocol TLSv1.2";
+        let ports = "TCP connect scan of host: only 25/tcp, 80/tcp and 443/tcp open; 3306 closed";
+        assert_eq!(goal_class(goal), "inventory");
+        assert_eq!(
+            proof_score(goal, tls),
+            None,
+            "a TLS fact cannot prove a port goal"
+        );
+        assert!(proof_score(goal, ports).is_some());
+    }
+
+    #[test]
+    fn goal_class_separates_tls_auth_files_and_injection() {
+        assert_eq!(goal_class("Which TLS versions are accepted?"), "tls");
+        assert_eq!(goal_class("Can authentication be bypassed?"), "auth");
+        assert_eq!(goal_class("Are .git/config or .env exposed?"), "files");
+        assert_eq!(goal_class("Are there SQLi or XSS flaws?"), "injection");
+        assert_eq!(goal_class("Which ports are open?"), "inventory");
     }
 
     #[test]
