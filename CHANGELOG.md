@@ -4,6 +4,14 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.7.3] - 2026-12-01
+
+### Removed
+
+- **Removed the unintended TUI comparison document and external-tool
+  references.** Prompt scrolling remains documented in `--help` and the
+  changelog; no separate composer document is shipped.
+
 ## [0.7.2] - 2026-12-01
 
 ### Added
@@ -18,8 +26,9 @@ entry for the version being released, so the heading format matters:
 - **Secret grammar classifier.** Known prefixes, JWTs, and high-entropy opaque
   values under credential-named keys are classified before masking. Safe
   counterexamples (`True`, `safari_survey_db_v1`, a timestamp) are tested.
-- **TUI comparison document.** `docs/TUI-COMPOSER.md` records what OpenCode and
-  Codex do and why Lantern combines caret-follow with wheel/Page/Shift scroll.
+- **Prompt scrolling remains documented in `--help` and the changelog.** The
+  control scheme is caret-follow plus wheel/Page/Shift scrolling; no external
+  TUI comparison document is shipped.
 
 ### Fixed
 
