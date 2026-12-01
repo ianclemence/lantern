@@ -536,6 +536,16 @@ fn graph_names() -> &'static [&'static str] {
     ]
 }
 
+/// True when every goal is either proven or explicitly abandoned (blocked).
+/// This is the "stop when all goals are answered" condition; an empty goal set
+/// is not answered, because goal decomposition has not run yet.
+fn all_goals_answered(db: &lantern_core::storage::Db, flow_id: &str) -> bool {
+    let Ok(goals) = db.goals_for_flow(flow_id) else {
+        return false;
+    };
+    !goals.is_empty() && goals.iter().all(|g| g.status != "open")
+}
+
 async fn run_goals(shared: &Shared<'_>) -> anyhow::Result<()> {
     let directive = shared.opts.directive.as_deref().unwrap_or(shared.target);
     if shared.agent.dry_run {
@@ -2306,6 +2316,7 @@ pub async fn run(
         tool_ctx.set_canary(canary);
     }
     tool_ctx.set_request_budget(opts.max_requests_per_host);
+    tool_ctx.set_total_request_budget(opts.max_total_requests);
     let shared = Shared {
         agent,
         flow_id,
@@ -2357,7 +2368,11 @@ pub async fn run(
 
     let mut intents_done = 0usize;
     for round in 0..opts.rounds.max(1) {
-        if aborted(opts) || agent.db.open_goal_count(flow_id)? == 0 {
+        if aborted(opts)
+            || agent.db.open_goal_count(flow_id)? == 0
+            || all_goals_answered(&agent.db, flow_id)
+        {
+            emit(opts, "goals", "all goals answered; stopping early", true);
             break;
         }
         if let Err(e) = planner_round(&shared, round).await {
@@ -2370,8 +2385,21 @@ pub async fn run(
             break;
         }
 
+        // Adaptive workers: never start more workers than there are open
+        // intents, and collapse to one when the frontier is nearly drained.
+        let open_intents = agent
+            .db
+            .nodes_for_flow(flow_id, Some("intent"), Some("open"), 1_000)?
+            .len();
+        let active_workers = opts.workers.max(1).min(open_intents.max(1));
+        emit(
+            opts,
+            "workers",
+            format!("adaptive: {active_workers} worker(s), {open_intents} open intent(s)"),
+            true,
+        );
         let mut claimed: Vec<ExplorationNode> = Vec::new();
-        for _ in 0..opts.workers.max(1) {
+        for _ in 0..active_workers {
             if let Some(node) = agent.db.claim_next_intent(flow_id, "worker")? {
                 claimed.push(node);
             } else {
@@ -2401,6 +2429,15 @@ pub async fn run(
                 }
                 Err(e) => warn(&shared, format!("worker failed: {e:#}")),
             }
+        }
+        if all_goals_answered(&agent.db, flow_id) {
+            emit(
+                opts,
+                "goals",
+                "all goals answered after this round; stopping early",
+                true,
+            );
+            break;
         }
     }
 
@@ -2477,6 +2514,24 @@ mod tests {
             .create_flow(id, "example.com", "example.com", &json!({}))
             .unwrap();
         id.to_string()
+    }
+
+    #[test]
+    fn all_goals_answered_only_when_every_goal_is_proven_or_blocked() {
+        let root =
+            std::env::temp_dir().join(format!("lantern-autonomy-answered-{}", std::process::id()));
+        let a = agent(&root, vec![]);
+        let f = flow(&a, "flw_answered");
+        assert!(!all_goals_answered(&a.db, &f), "no goals is not answered");
+        let g = a.db.add_goal(&f, "Test the TLS chain", 5).unwrap();
+        assert!(!all_goals_answered(&a.db, &f));
+        a.db.set_goal_status(g.id, "proven", Some("evidence"))
+            .unwrap();
+        assert!(all_goals_answered(&a.db, &f));
+        let g2 = a.db.add_goal(&f, "Test SMTP", 5).unwrap();
+        a.db.set_goal_status(g2.id, "abandoned", Some("network blocked"))
+            .unwrap();
+        assert!(all_goals_answered(&a.db, &f));
     }
 
     #[test]

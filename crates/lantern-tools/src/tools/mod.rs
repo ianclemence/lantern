@@ -21,6 +21,7 @@ pub mod port_scan;
 pub mod protocol_probe;
 pub mod search;
 pub mod secret_scan;
+pub mod service_probe;
 pub mod skills;
 pub mod subdomains;
 pub mod tls_inspect;

@@ -4,6 +4,51 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.7.0] - 2026-12-01
+
+### Added
+
+- **Service probes for MySQL, Redis, SSH, Docker, Kubelet, LDAP, and RDP.**
+  Each is unauthenticated and read-only: MySQL greeting/auth-plugin/TLS
+  capability, Redis `PING`, SSH banner, Docker `/version`, Kubelet `/pods`
+  status, LDAP anonymous bind result, and RDP security negotiation. All capture
+  a `traffic_id`; none submits a credential or data command.
+- **`lantern diagnose <target>`.** One command answers "is the site down, and
+  at which layer?" with DNS, TCP/80, TCP/443, TLS, and HTTP evidence, a single
+  layer verdict, and captured traffic IDs.
+- **Prompt-box scrolling in the TUI.** Wheel over the prompt scrolls the
+  prompt; Shift/Ctrl+Up/Down and PgUp/PgDn scroll it without moving the caret;
+  typing returns to caret-follow. The transcript keeps its own scroll.
+- **Causal attack graph.** Report edges are deterministic rules from a
+  disclosure/header finding to a database/auth surface on the same host, not
+  severity ordering. Peer findings get no invented edge.
+- **Flow-wide network budget, adaptive workers, and early stop.** The autonomous
+  loop starts no more workers than open intents and stops as soon as every goal
+  is proven or blocked. `--max-requests` caps total network operations.
+- **Canary flags in `chat`.** `--canary`, `--test-account`, and `--tenant` now
+  reach flows started from the TUI.
+
+### Fixed
+
+- **Probe reports quote the tool call.** A one-probe flow now records
+  `1 tool invocation(s)`, not zero.
+- **SMTP implicit TLS and capability parsing.** Port 465/`--implicit-tls` reads
+  banner/EHLO/AUTH over TLS; capability text uses the 3-digit code separator, so
+  `250-AUTH PLAIN LOGIN` is parsed correctly.
+- **Raw SSLv3 verdict.** When OpenSSL cannot send SSLv3, a raw ClientHello is
+  sent and a fatal server alert (handshake_failure/protocol_version) is recorded
+  as a server refusal instead of a client limitation.
+- **Redaction covers more shapes.** Query-string secrets, URL userinfo, known
+  token prefixes (GitHub/AWS/OpenAI/Slack/JWT), and cookie values are masked
+  while structure survives; redaction remains idempotent.
+- **Report rendering is 162× faster at 1,000 findings.** The old attack-path
+  section lowercased both findings for every ordered pair (O(n²), ~2,535 ms).
+  Classifying once and only walking disclosure/header sources takes ~15.6 ms;
+  a regression guard fails above 100 ms.
+- **README and repository description.** The "evidence-first" label is removed;
+  the project is described as a terminal security agent for authorized testing,
+  from recon to proof.
+
 ## [0.6.11] - 2026-12-01
 
 ### Fixed

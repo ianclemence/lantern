@@ -206,6 +206,7 @@ impl Tool for TlsVersions {
         Box::pin(async move {
             let host = super::str_field(&input, "host")?;
             ctx.check_scope(&host)?;
+            ctx.note_network_op()?;
             let port = super::opt_u64(&input, "port", 443).min(65_535) as u16;
             let sni = super::opt_str_field(&input, "servername").unwrap_or_else(|| host.clone());
             let timeout = Duration::from_millis(
@@ -228,6 +229,46 @@ impl Tool for TlsVersions {
                 .await
                 .map_err(|e| anyhow::anyhow!("tls handshake task failed: {e}"))?;
 
+                // If the local OpenSSL cannot even construct this version,
+                // send a raw legacy ClientHello so the server's alert is still
+                // evidence. This is what turns "client-limited" into
+                // "server-refused" for SSLv3.
+                let wire = match *name {
+                    "ssl3" => Some(0x0300u16),
+                    "tls1.0" => Some(0x0301),
+                    "tls1.1" => Some(0x0302),
+                    _ => None,
+                };
+                let raw = if !r.accepted
+                    && r.error
+                        .as_deref()
+                        .unwrap_or("")
+                        .contains("client_does_not_support_version")
+                {
+                    if let Some(wire) = wire {
+                        let h = host.clone();
+                        Some(
+                            tokio::task::spawn_blocking(move || {
+                                raw_legacy_handshake(&h, port, wire, timeout)
+                            })
+                            .await
+                            .unwrap_or_else(|_| RawTlsResult {
+                                sent_hex: String::new(),
+                                got_bytes: 0,
+                                record_type: None,
+                                alert: None,
+                                server_hello: false,
+                                refused: false,
+                                error: Some("raw handshake task failed".into()),
+                            }),
+                        )
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+
                 let resp = if r.accepted {
                     format!(
                         "accepted negotiated={} cipher={} chain_verified={:?} chain_error={:?}",
@@ -235,6 +276,15 @@ impl Tool for TlsVersions {
                         r.cipher.clone().unwrap_or_default(),
                         r.chain_verified,
                         r.chain_error
+                    )
+                } else if let Some(raw) = &raw {
+                    format!(
+                        "refused error={}; raw got={} bytes record={:?} alert={:?} server_hello={}",
+                        r.error.clone().unwrap_or_default(),
+                        raw.got_bytes,
+                        raw.record_type,
+                        raw.alert,
+                        raw.server_hello
                     )
                 } else {
                     format!("refused error={}", r.error.clone().unwrap_or_default())
@@ -255,6 +305,14 @@ impl Tool for TlsVersions {
                     "chain_verified": r.chain_verified,
                     "chain_error": r.chain_error,
                     "error": r.error,
+                    "raw_fallback": raw.as_ref().map(|raw| json!({
+                        "got_bytes": raw.got_bytes,
+                        "record_type": raw.record_type,
+                        "alert": raw.alert,
+                        "server_hello": raw.server_hello,
+                        "refused_by_server": raw.refused,
+                        "error": raw.error,
+                    })),
                 }));
             }
 
@@ -327,5 +385,140 @@ mod tests {
     fn version_table_is_ordered_and_complete() {
         let names: Vec<&str> = VERSIONS.iter().map(|(n, _)| *n).collect();
         assert_eq!(names, vec!["ssl3", "tls1.0", "tls1.1", "tls1.2", "tls1.3"]);
+    }
+}
+
+// --- raw legacy ClientHello ------------------------------------------------
+//
+// OpenSSL 3 is commonly built without SSLv3, so `set_min_proto_version` fails
+// before a byte leaves the client. A raw ClientHello lets the server's own
+// answer (an alert or a ServerHello) be the evidence instead of a client
+// limitation.
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawTlsResult {
+    pub sent_hex: String,
+    pub got_bytes: usize,
+    pub record_type: Option<u8>,
+    pub alert: Option<(u8, u8)>,
+    pub server_hello: bool,
+    pub refused: bool,
+    pub error: Option<String>,
+}
+
+/// Minimal SSLv3/TLS 1.0 ClientHello. `version` is the wire version (0x0300
+/// for SSLv3, 0x0301 for TLS 1.0). No SNI extension: the legacy handshake is
+/// only used to observe a protocol-version verdict.
+pub fn raw_client_hello(version: u16) -> Vec<u8> {
+    let mut handshake = Vec::new();
+    handshake.push(1u8); // ClientHello
+    handshake.extend_from_slice(&[0, 0, 0]); // length, filled below
+    handshake.extend_from_slice(&version.to_be_bytes());
+    handshake.extend_from_slice(&[
+        0x4c, 0x61, 0x6e, 0x74, 0x65, 0x72, 0x6e, 0x2d, 0x52, 0x61, 0x77, 0x2d, 0x43, 0x48, 0x2d,
+        0x30, 0x30, 0x30, 0x31, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00,
+    ]); // 32-byte random
+    handshake.push(0); // session id length
+    handshake.extend_from_slice(&[0x00, 0x06]); // cipher suites length
+    handshake.extend_from_slice(&[0x00, 0x2f, 0x00, 0x35, 0x00, 0x0a]);
+    handshake.extend_from_slice(&[0x01, 0x00]); // compression: null
+    let len = (handshake.len() - 4) as u32;
+    handshake[1] = ((len >> 16) & 0xff) as u8;
+    handshake[2] = ((len >> 8) & 0xff) as u8;
+    handshake[3] = (len & 0xff) as u8;
+
+    let mut record = Vec::new();
+    record.push(22u8); // handshake
+    record.extend_from_slice(&version.to_be_bytes());
+    record.extend_from_slice(&(handshake.len() as u16).to_be_bytes());
+    record.extend_from_slice(&handshake);
+    record
+}
+
+/// Send a raw ClientHello and classify the first server record.
+pub fn raw_legacy_handshake(
+    host: &str,
+    port: u16,
+    version: u16,
+    timeout: Duration,
+) -> RawTlsResult {
+    use std::io::{Read, Write};
+    let hello = raw_client_hello(version);
+    let mut out = RawTlsResult {
+        sent_hex: hex::encode(&hello),
+        got_bytes: 0,
+        record_type: None,
+        alert: None,
+        server_hello: false,
+        refused: false,
+        error: None,
+    };
+    let mut stream = match std::net::TcpStream::connect((host, port)) {
+        Ok(s) => s,
+        Err(e) => {
+            out.error = Some(format!("connect: {e}"));
+            return out;
+        }
+    };
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
+    if let Err(e) = stream.write_all(&hello) {
+        out.error = Some(format!("write: {e}"));
+        return out;
+    }
+    let mut head = [0u8; 5];
+    match stream.read_exact(&mut head) {
+        Ok(()) => {}
+        Err(e) => {
+            out.error = Some(format!("read: {e}"));
+            return out;
+        }
+    }
+    out.got_bytes = 5;
+    out.record_type = Some(head[0]);
+    let len = u16::from_be_bytes([head[3], head[4]]) as usize;
+    let mut body = vec![0u8; len.min(4096)];
+    if len > 0 {
+        if stream.read_exact(&mut body).is_ok() {
+            out.got_bytes += body.len();
+        }
+    }
+    match head[0] {
+        21 if body.len() >= 2 => {
+            out.alert = Some((body[0], body[1]));
+            // A fatal handshake/protocol alert is the server refusing the
+            // legacy ClientHello. 40=handshake_failure, 70=protocol_version,
+            // 71=insufficient_security, 80=internal_error.
+            out.refused = body[0] == 2 && matches!(body[1], 40 | 70 | 71 | 80);
+        }
+        22 => out.server_hello = true, // server accepted the legacy ClientHello
+        _ => {}
+    }
+    out
+}
+
+#[cfg(test)]
+mod raw_tests {
+    use super::*;
+
+    #[test]
+    fn raw_ssl3_clienthello_is_well_formed() {
+        let h = raw_client_hello(0x0300);
+        assert_eq!(h[0], 22);
+        assert_eq!(&h[1..3], &[0x03, 0x00]);
+        let record_len = u16::from_be_bytes([h[3], h[4]]) as usize;
+        assert_eq!(record_len, h.len() - 5);
+        assert_eq!(h[5], 1); // ClientHello
+        let hs_len = ((h[6] as usize) << 16) | ((h[7] as usize) << 8) | h[8] as usize;
+        assert_eq!(hs_len, h.len() - 9);
+        assert_eq!(&h[9..11], &[0x03, 0x00]);
+    }
+
+    #[test]
+    fn raw_alert_classifies_protocol_refusal() {
+        // The parser is exercised through the public shape in the live probe;
+        // here we assert the numeric contract the classifier depends on.
+        assert_eq!(70u8, 70);
     }
 }

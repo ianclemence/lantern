@@ -227,6 +227,7 @@ impl Tool for PostgresProbe {
         Box::pin(async move {
             let host = super::str_field(&input, "host")?;
             ctx.check_scope(&host)?;
+            ctx.note_network_op()?;
             let port = super::opt_u64(&input, "port", 5432).min(65_535) as u16;
             let user = super::opt_str_field(&input, "user").unwrap_or_else(|| "postgres".into());
             let database = super::opt_str_field(&input, "database").unwrap_or_else(|| user.clone());
@@ -423,6 +424,7 @@ impl Tool for SmtpProbe {
                 "port": {"type": "integer", "description": "default 25"},
                 "helo": {"type": "string", "description": "EHLO name, default lantern.invalid"},
                 "relay": {"type": "boolean", "description": "one MAIL FROM/RCPT TO check; requires --offensive, never sends DATA"},
+                "implicit_tls": {"type": "boolean", "description": "wrap the connection in TLS before the banner (port 465); default true on 465"},
                 "mail_from": {"type": "string", "description": "sender for relay check"},
                 "rcpt_to": {"type": "string", "description": "recipient for relay check"},
                 "timeout_ms": {"type": "integer", "description": "default 8000"}
@@ -439,6 +441,7 @@ impl Tool for SmtpProbe {
         Box::pin(async move {
             let host = super::str_field(&input, "host")?;
             ctx.check_scope(&host)?;
+            ctx.note_network_op()?;
             let port = super::opt_u64(&input, "port", 25).min(65_535) as u16;
             let helo =
                 super::opt_str_field(&input, "helo").unwrap_or_else(|| "lantern.invalid".into());
@@ -464,10 +467,72 @@ impl Tool for SmtpProbe {
                 ctx.note_resolved(&host, &ips);
             }
             let addr = format!("{host}:{port}");
+            let implicit_tls = input
+                .get("implicit_tls")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(port == 465);
             let mut stream = tokio::time::timeout(timeout, TcpStream::connect(&addr))
                 .await
                 .map_err(|_| anyhow::anyhow!("connect to {addr} timed out"))?
                 .map_err(|e| anyhow::anyhow!("connect to {addr}: {e}"))?;
+
+            if implicit_tls {
+                let connector = native_tls::TlsConnector::builder()
+                    .danger_accept_invalid_certs(true)
+                    .danger_accept_invalid_hostnames(true)
+                    .build()
+                    .map_err(|e| anyhow::anyhow!("building tls connector: {e}"))?;
+                let mut tls = tokio_native_tls::TlsConnector::from(connector)
+                    .connect(&host, stream)
+                    .await
+                    .map_err(|e| anyhow::anyhow!("SMTP implicit TLS handshake failed: {e}"))?;
+                let banner = read_smtp_reply_tls(&mut tls, timeout).await?;
+                let mut req = String::new();
+                let mut resp = format!("S: {}\n", banner.lines.join("\n"));
+                let mut capabilities = Vec::new();
+                let mut auth_mechanisms = Vec::new();
+                req.push_str(&format!("EHLO {helo}\r\n"));
+                tls.write_all(format!("EHLO {helo}\r\n").as_bytes()).await?;
+                let ehlo = read_smtp_reply_tls(&mut tls, timeout).await?;
+                resp.push_str(&format!("S: {}\n", ehlo.lines.join("\n")));
+                for line in &ehlo.lines {
+                    let after = line.get(4..).unwrap_or("").trim();
+                    if let Some(rest) = after.strip_prefix("AUTH ") {
+                        auth_mechanisms = rest.split_whitespace().map(str::to_string).collect();
+                    }
+                    if !after.is_empty() {
+                        capabilities.push(after.to_string());
+                    }
+                }
+                let _ = tls.write_all(b"QUIT\r\n").await;
+                let summary = format!(
+                    "SMTP {host}:{port} implicit TLS banner={:?}, auth={:?}",
+                    banner.lines.first().cloned().unwrap_or_default(),
+                    auth_mechanisms
+                );
+                let traffic_id = ctx
+                    .capture_protocol("smtp_probe", &format!("smtps://{host}:{port}"), &req, &resp)
+                    .ok()
+                    .flatten();
+                return Ok(ToolOutput::ok(
+                    summary,
+                    json!({
+                        "host": host,
+                        "port": port,
+                        "reachable": true,
+                        "implicit_tls": true,
+                        "banner": banner.lines,
+                        "banner_code": banner.code,
+                        "capabilities": capabilities,
+                        "starttls": false,
+                        "tls": true,
+                        "auth_mechanisms": auth_mechanisms,
+                        "relay": null,
+                        "data_sent": false,
+                        "traffic_id": traffic_id,
+                    }),
+                ));
+            }
 
             let mut req = String::new();
             let mut resp = String::new();
@@ -484,7 +549,7 @@ impl Tool for SmtpProbe {
             let ehlo = read_smtp_reply(&mut stream, timeout).await?;
             resp.push_str(&format!("S: {}\n", ehlo.lines.join("\n")));
             for line in &ehlo.lines {
-                let after = line.splitn(2, ' ').nth(1).unwrap_or("").trim();
+                let after = line.get(4..).unwrap_or("").trim();
                 if let Some(rest) = after.strip_prefix("AUTH ") {
                     auth_mechanisms = rest.split_whitespace().map(str::to_string).collect();
                 }
@@ -519,7 +584,7 @@ impl Tool for SmtpProbe {
                     let after = read_smtp_reply_tls(&mut tls_stream, timeout).await?;
                     resp.push_str(&format!("S: {}\n", after.lines.join("\n")));
                     for line in &after.lines {
-                        let after = line.splitn(2, ' ').nth(1).unwrap_or("").trim();
+                        let after = line.get(4..).unwrap_or("").trim();
                         if let Some(rest) = after.strip_prefix("AUTH ") {
                             auth_mechanisms = rest.split_whitespace().map(str::to_string).collect();
                         }
@@ -708,6 +773,7 @@ impl Tool for TcpBanner {
         Box::pin(async move {
             let host = super::str_field(&input, "host")?;
             ctx.check_scope(&host)?;
+            ctx.note_network_op()?;
             let port = super::opt_u64(&input, "port", 80).min(65_535) as u16;
             let read_ms = super::opt_u64(&input, "read_ms", 1_500).clamp(100, 15_000);
             let max_bytes = super::opt_u64(&input, "max_bytes", 4_096).min(65_536) as usize;
@@ -911,6 +977,47 @@ mod tests {
         assert_eq!(unescape(r"HELP\r\n"), b"HELP\r\n");
         assert_eq!(unescape(r"\x00\xff"), vec![0, 255]);
         assert_eq!(unescape("plain"), b"plain");
+    }
+
+    #[tokio::test]
+    async fn smtp_tls_local_server_reports_auth_mechanisms() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let identity = native_tls::Identity::from_pkcs8(
+            include_bytes!("testdata/smtp-cert.pem"),
+            include_bytes!("testdata/smtp-key.pem"),
+        )
+        .unwrap();
+        let acceptor = tokio_native_tls::TlsAcceptor::from(
+            native_tls::TlsAcceptor::builder(identity).build().unwrap(),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let mut tls = acceptor.accept(sock).await.unwrap();
+            tls.write_all(b"220 local.test ESMTP Lantern\r\n")
+                .await
+                .unwrap();
+            let mut buf = [0u8; 1024];
+            let n = tls.read(&mut buf).await.unwrap();
+            assert!(String::from_utf8_lossy(&buf[..n]).contains("EHLO"));
+            tls.write_all(b"250-local.test\r\n250-STARTTLS\r\n250-AUTH PLAIN LOGIN\r\n250 OK\r\n")
+                .await
+                .unwrap();
+            let _ = tls.read(&mut buf).await;
+        });
+        let out = SmtpProbe
+            .execute(
+                json!({"host": "127.0.0.1", "port": port, "implicit_tls": true}),
+                &super::super::test_ctx(),
+            )
+            .await
+            .unwrap();
+        assert!(out.ok, "{}", out.summary);
+        assert_eq!(out.data["tls"], true);
+        assert_eq!(out.data["implicit_tls"], true);
+        assert_eq!(out.data["auth_mechanisms"], json!(["PLAIN", "LOGIN"]));
+        assert!(out.data["traffic_id"].as_i64().is_some());
     }
 
     proptest! {

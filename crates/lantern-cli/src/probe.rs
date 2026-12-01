@@ -30,6 +30,7 @@ pub struct Args {
     pub user: Option<String>,
     pub database: Option<String>,
     pub relay: bool,
+    pub implicit_tls: bool,
     pub mail_from: Option<String>,
     pub rcpt_to: Option<String>,
     pub canary: Option<String>,
@@ -39,6 +40,7 @@ pub struct Args {
     pub severity: Option<String>,
     pub impact: Option<String>,
     pub remediation: Option<String>,
+    pub max_requests: u32,
 }
 
 fn authority(target: &str) -> String {
@@ -93,6 +95,34 @@ fn tool_and_input(args: &Args) -> anyhow::Result<(&'static str, Value)> {
                 "send": args.send.clone().unwrap_or_default(),
             }),
         ),
+        "mysql" => (
+            "mysql_probe",
+            json!({"host": host, "port": port.unwrap_or(3306)}),
+        ),
+        "redis" => (
+            "redis_probe",
+            json!({"host": host, "port": port.unwrap_or(6379)}),
+        ),
+        "ssh" => (
+            "ssh_probe",
+            json!({"host": host, "port": port.unwrap_or(22)}),
+        ),
+        "docker" => (
+            "docker_probe",
+            json!({"host": host, "port": port.unwrap_or(2375)}),
+        ),
+        "kubelet" => (
+            "kubelet_probe",
+            json!({"host": host, "port": port.unwrap_or(10250)}),
+        ),
+        "ldap" => (
+            "ldap_probe",
+            json!({"host": host, "port": port.unwrap_or(389)}),
+        ),
+        "rdp" => (
+            "rdp_probe",
+            json!({"host": host, "port": port.unwrap_or(3389)}),
+        ),
         "postgres" | "postgresql" | "pg" => (
             "postgres_probe",
             json!({
@@ -108,6 +138,7 @@ fn tool_and_input(args: &Args) -> anyhow::Result<(&'static str, Value)> {
                 "host": host,
                 "port": port.unwrap_or(25),
                 "relay": args.relay,
+                "implicit_tls": args.implicit_tls,
                 "mail_from": args.mail_from,
                 "rcpt_to": args.rcpt_to,
             }),
@@ -141,7 +172,7 @@ fn tool_and_input(args: &Args) -> anyhow::Result<(&'static str, Value)> {
             }),
         ),
         other => anyhow::bail!(
-            "unknown probe kind `{other}` (http, http-request, tls, tls-versions, tcp, ports, subdomains, sqli, idor, postgres, smtp)"
+            "unknown probe kind `{other}` (http, http-request, tls, tls-versions, tcp, ports, subdomains, sqli, idor, postgres, mysql, redis, ssh, docker, kubelet, ldap, rdp, smtp)"
         ),
     })
 }
@@ -185,6 +216,7 @@ pub async fn run(config: Config, args: Args) -> anyhow::Result<()> {
     if let Some(marker) = &args.canary {
         ctx.set_canary(Canary::new(marker.clone())?);
     }
+    ctx.set_total_request_budget(args.max_requests);
     ctx.event(
         "info",
         "probe",
@@ -263,10 +295,24 @@ pub async fn run(config: Config, args: Args) -> anyhow::Result<()> {
             1
         }
     };
-    db.set_flow_status(&flow_id, if outcome == 0 { "completed" } else { "failed" })?;
+    finish_probe_flow(&db, &flow_id, ctx.tool_call_count(), outcome == 0)?;
     if outcome != 0 {
         std::process::exit(outcome);
     }
+    Ok(())
+}
+
+/// Persist the stats a probe report quotes. Probe flows have no model steps,
+/// but the tool invocation is real; without this a one-probe finding reads
+/// "0 tool invocation(s)".
+pub fn finish_probe_flow(
+    db: &Db,
+    flow_id: &str,
+    tool_calls: usize,
+    ok: bool,
+) -> anyhow::Result<()> {
+    db.set_flow_stats(flow_id, 0, tool_calls)?;
+    db.set_flow_status(flow_id, if ok { "completed" } else { "failed" })?;
     Ok(())
 }
 
@@ -287,6 +333,7 @@ mod tests {
             user: None,
             database: None,
             relay: false,
+            implicit_tls: false,
             mail_from: None,
             rcpt_to: None,
             canary: None,
@@ -296,6 +343,7 @@ mod tests {
             severity: None,
             impact: None,
             remediation: None,
+            max_requests: 0,
         }
     }
 
@@ -319,12 +367,43 @@ mod tests {
             ("sqli", "sqli_probe"),
             ("idor", "idor_probe"),
             ("postgres", "postgres_probe"),
+            ("mysql", "mysql_probe"),
+            ("redis", "redis_probe"),
+            ("ssh", "ssh_probe"),
+            ("docker", "docker_probe"),
+            ("kubelet", "kubelet_probe"),
+            ("ldap", "ldap_probe"),
+            ("rdp", "rdp_probe"),
             ("smtp", "smtp_probe"),
         ];
         for (kind, tool) in cases {
             let (got, _) = tool_and_input(&args(kind, "https://example.com/")).unwrap();
             assert_eq!(got, tool, "kind {kind}");
         }
+    }
+
+    #[test]
+    fn probe_report_counts_the_tool_call() {
+        let root =
+            std::env::temp_dir().join(format!("lantern-probe-counter-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut config = Config::load().unwrap();
+        config.paths = lantern_core::config::Paths::new(root.clone());
+        config.paths.set_published_reports(root.join("published"));
+        config.paths.ensure().unwrap();
+        let db = Db::open(&config.paths.db()).unwrap();
+        db.create_flow(
+            "flw_probe_counter",
+            "example.com",
+            "example.com",
+            &json!({}),
+        )
+        .unwrap();
+        finish_probe_flow(&db, "flw_probe_counter", 1, true).unwrap();
+        let text = lantern_agent::report::build(&db, "flw_probe_counter").unwrap();
+        assert!(text.contains("1 tool invocation(s)"), "{text}");
+        assert!(!text.contains("0 tool invocation(s)"), "{text}");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

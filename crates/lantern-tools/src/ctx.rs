@@ -58,6 +58,10 @@ pub struct ToolCtx {
     /// unlimited (the default); a positive value bounds a runaway planner.
     pub host_requests: Arc<Mutex<std::collections::HashMap<String, u32>>>,
     pub max_requests_per_host: std::sync::atomic::AtomicU32,
+    /// Total network operations in this flow (HTTP requests plus one count per
+    /// protocol probe/scan). 0 means unlimited.
+    pub total_requests: std::sync::atomic::AtomicU32,
+    pub max_total_requests: std::sync::atomic::AtomicU32,
 }
 
 /// Extract an IP literal from a bare address, URL, or host:port shape.
@@ -170,6 +174,8 @@ impl ToolCtx {
             cache_hits: std::sync::atomic::AtomicUsize::new(0),
             host_requests: Arc::new(Mutex::new(std::collections::HashMap::new())),
             max_requests_per_host: std::sync::atomic::AtomicU32::new(0),
+            total_requests: std::sync::atomic::AtomicU32::new(0),
+            max_total_requests: std::sync::atomic::AtomicU32::new(0),
         })
     }
 
@@ -280,8 +286,36 @@ impl ToolCtx {
             .store(max, std::sync::atomic::Ordering::Relaxed);
     }
 
+    pub fn set_total_request_budget(&self, max: u32) {
+        self.max_total_requests
+            .store(max, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Count one network operation against the flow-wide cap. Protocol probes
+    /// call this once per connection; HTTP requests call it through
+    /// `note_host_request`.
+    pub fn note_network_op(&self) -> anyhow::Result<()> {
+        let count = self
+            .total_requests
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            + 1;
+        let max = self
+            .max_total_requests
+            .load(std::sync::atomic::Ordering::Relaxed);
+        if max > 0 && count > max {
+            anyhow::bail!("flow-wide network budget exhausted ({max}); refusing operation {count}");
+        }
+        Ok(())
+    }
+
+    pub fn total_network_ops(&self) -> u32 {
+        self.total_requests
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Count a request against its host and refuse the over-budget one.
     fn note_host_request(&self, host: &str) -> anyhow::Result<()> {
+        self.note_network_op()?;
         let max = self
             .max_requests_per_host
             .load(std::sync::atomic::Ordering::Relaxed);
@@ -625,6 +659,17 @@ mod tests {
         assert!(err.to_string().contains("budget"), "{err}");
         // Another host has its own counter.
         assert!(c.note_host_request("other.example").is_ok());
+    }
+
+    #[test]
+    fn flow_wide_request_budget_stops_across_hosts() {
+        let c = ctx();
+        c.set_total_request_budget(2);
+        assert!(c.note_network_op().is_ok());
+        assert!(c.note_network_op().is_ok());
+        let err = c.note_network_op().unwrap_err();
+        assert!(err.to_string().contains("flow-wide"), "{err}");
+        assert_eq!(c.total_network_ops(), 3);
     }
 
     #[test]

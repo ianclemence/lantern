@@ -100,6 +100,98 @@ fn is_app_layer_exchange(t: &TrafficEvidence) -> bool {
     true
 }
 
+/// Causal class of a finding, used only to draw deterministic edges.
+fn attack_kind(title: &str, description: &str) -> &'static str {
+    let t = format!("{title} {description}").to_ascii_lowercase();
+    if t.contains("debug")
+        || t.contains("stack trace")
+        || t.contains("disallowedhost")
+        || t.contains("source map")
+        || t.contains("directory listing")
+        || t.contains("information disclosure")
+        || t.contains("verbose")
+    {
+        "disclosure"
+    } else if t.contains("postgres")
+        || t.contains("mysql")
+        || t.contains("database")
+        || t.contains(":5432")
+        || t.contains(":3306")
+    {
+        "database"
+    } else if t.contains("admin")
+        || t.contains("login")
+        || t.contains("authentication")
+        || t.contains("dashboard")
+    {
+        "auth"
+    } else if t.contains("header")
+        || t.contains("cookie")
+        || t.contains("csp")
+        || t.contains("hsts")
+        || t.contains("samesite")
+    {
+        "headers"
+    } else if t.contains("dmarc") || t.contains("spoof") {
+        "spoofing"
+    } else if t.contains("chain") || t.contains("certificate") {
+        "tls"
+    } else {
+        "other"
+    }
+}
+
+fn attack_impact(title: &str, description: &str) -> &'static str {
+    attack_impact_kind(attack_kind(title, description))
+}
+
+fn attack_impact_kind(kind: &str) -> &'static str {
+    match kind {
+        "disclosure" => {
+            "reveals versions, paths, configuration, or data names that shorten the next step"
+        }
+        "database" => {
+            "a directly reachable data service; access depends on credentials or a separate flaw"
+        }
+        "auth" => "an authentication surface an attacker can target or enumerate",
+        "headers" => "raises the impact of content injection or session theft",
+        "spoofing" => "enables mail/domain impersonation",
+        "tls" => "strict clients fail or cannot authenticate the endpoint",
+        _ => "context-dependent; see the finding evidence",
+    }
+}
+
+/// A deterministic edge: only a disclosure or a header gap can lead to a
+/// more privileged surface on the same host. No edge is drawn between peer
+/// findings, which would imply an exploit chain that was not tested.
+fn causal_edge(
+    a: &lantern_core::storage::models::Finding,
+    b: &lantern_core::storage::models::Finding,
+) -> Option<&'static str> {
+    causal_edge_kind(
+        attack_kind(&a.title, &a.description),
+        attack_kind(&b.title, &b.description),
+    )
+}
+
+fn causal_edge_kind(ak: &str, bk: &str) -> Option<&'static str> {
+    match (ak, bk) {
+        ("disclosure", "database") => {
+            Some("the disclosure names a database/configuration surface that is separately exposed")
+        }
+        ("disclosure", "auth") => {
+            Some("disclosed paths/versions make the authentication surface easier to target")
+        }
+        ("headers", "auth") => {
+            Some("missing session hardening increases the impact of an authentication weakness")
+        }
+        ("headers", "disclosure") => {
+            Some("missing headers increase the impact of injected content on the disclosure page")
+        }
+        _ => None,
+    }
+}
+
 /// Host part of an asset (`http://h:8001/` -> `h`), used to group findings
 /// that an attacker reaches from the same asset.
 fn asset_host(asset: &str) -> String {
@@ -509,9 +601,9 @@ pub fn build(db: &Db, flow_id: &str) -> anyhow::Result<String> {
         s.push('\n');
     }
 
-    // A chain is only shown when two findings share the same host; this is not
-    // an invented exploit path, it is the set of issues an attacker can reach
-    // from one asset.
+    // Causal graph over findings that share a host. Edges are deterministic
+    // rules, not an invented exploit narrative; each edge names the disclosed
+    // surface that makes the next finding reachable.
     if findings.len() >= 2 {
         let mut by_host: HashMap<String, Vec<&lantern_core::storage::models::Finding>> =
             HashMap::new();
@@ -522,16 +614,46 @@ pub fn build(db: &Db, flow_id: &str) -> anyhow::Result<String> {
             by_host.iter().filter(|(_, v)| v.len() >= 2).collect();
         if !chains.is_empty() {
             s.push_str("## Attack path\n\n");
+            s.push_str(
+                "Edges are deterministic causal rules over the finding text, not a \
+                 claim that exploitation was executed.\n\n",
+            );
             for (host, items) in chains {
                 s.push_str(&format!("**{host}**\n\n"));
+                // Classify once. The old code re-lowercased both findings for
+                // every ordered pair; with 1,000 findings on one host that was
+                // a million string allocations and made report::build 2.5 s.
+                let kinds: Vec<&str> = items
+                    .iter()
+                    .map(|f| attack_kind(&f.title, &f.description))
+                    .collect();
                 for (i, f) in items.iter().enumerate() {
-                    let arrow = if i == 0 { "-" } else { "  →" };
                     s.push_str(&format!(
-                        "{arrow} [{}] {} (`{}`)\n",
+                        "- [{}] {} (`{}`)\n  - impact: {}\n",
                         f.severity,
                         f.title.replace('\n', " "),
-                        f.asset
+                        f.asset,
+                        attack_impact_kind(kinds[i])
                     ));
+                }
+                let mut edges = 0usize;
+                for i in 0..items.len() {
+                    if !matches!(kinds[i], "disclosure" | "headers") {
+                        continue;
+                    }
+                    for j in 0..items.len() {
+                        if i == j || edges >= 200 {
+                            continue;
+                        }
+                        if let Some(reason) = causal_edge_kind(kinds[i], kinds[j]) {
+                            s.push_str(&format!(
+                                "  → `{}` → `{}`: {reason}\n",
+                                items[i].title.replace('\n', " "),
+                                items[j].title.replace('\n', " ")
+                            ));
+                            edges += 1;
+                        }
+                    }
                 }
                 s.push('\n');
             }
@@ -772,6 +894,47 @@ mod tests {
         assert_eq!(asset_host("jxr:5432"), "jxr");
         assert_eq!(asset_host("https://[::1]:443/x"), "::1");
         assert_eq!(asset_host("Example.COM."), "example.com");
+    }
+
+    fn f(sev: &str, title: &str, desc: &str) -> lantern_core::storage::models::Finding {
+        lantern_core::storage::models::Finding {
+            id: 0,
+            flow_id: "flw".into(),
+            ts: 0,
+            title: title.into(),
+            severity: sev.into(),
+            asset: "host".into(),
+            port: None,
+            proto: None,
+            description: desc.into(),
+            evidence: None,
+            remediation: None,
+            confidence: None,
+            judge: None,
+            status: "open".into(),
+        }
+    }
+
+    #[test]
+    fn causal_graph_links_a_disclosure_to_the_database_it_names() {
+        let debug = f(
+            "medium",
+            "Django DEBUG page",
+            "leaks database name safari_survey_db_v1",
+        );
+        let db = f("medium", "PostgreSQL exposed", "port 5432 reachable");
+        assert_eq!(attack_kind(&debug.title, &debug.description), "disclosure");
+        assert_eq!(attack_kind(&db.title, &db.description), "database");
+        assert!(causal_edge(&debug, &db).is_some());
+        assert!(causal_edge(&db, &debug).is_none(), "no reverse edge");
+    }
+
+    #[test]
+    fn causal_graph_does_not_invent_edges_between_peers() {
+        let a = f("medium", "PostgreSQL exposed", "port 5432");
+        let b = f("low", "DMARC sp=none", "spoofing possible");
+        assert!(causal_edge(&a, &b).is_none());
+        assert!(causal_edge(&b, &a).is_none());
     }
 
     #[test]

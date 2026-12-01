@@ -47,6 +47,9 @@ pub struct Args {
     pub offensive: bool,
     pub dry_run: bool,
     pub steps: Option<usize>,
+    pub canary: Option<String>,
+    pub test_accounts: Vec<String>,
+    pub tenants: Vec<String>,
 }
 
 /// Progress lines kept in the sidebar.
@@ -104,6 +107,10 @@ struct Composer {
     history: Vec<String>,
     hist_pos: Option<usize>,
     saved: String,
+    /// Visual lines scrolled *above* the caret-following window. Zero means
+    /// follow the caret. Scrolling never moves the caret, so a long prompt can
+    /// be inspected and edited without losing the insertion point.
+    scroll: usize,
 }
 
 /// Largest byte index `<= i` that lands on a `char` boundary.
@@ -129,6 +136,7 @@ impl Composer {
         self.text.insert_str(self.cursor, &clean);
         self.cursor += clean.len();
         self.hist_pos = None;
+        self.scroll = 0;
     }
 
     fn move_left(&mut self) {
@@ -144,6 +152,7 @@ impl Composer {
             prev = i;
         }
         self.cursor = prev;
+        self.scroll = 0;
     }
 
     fn move_right(&mut self) {
@@ -159,6 +168,7 @@ impl Composer {
             }
         }
         self.cursor = next;
+        self.scroll = 0;
     }
 
     fn backspace(&mut self) {
@@ -176,12 +186,14 @@ impl Composer {
         self.text.drain(prev..self.cursor);
         self.cursor = prev;
         self.hist_pos = None;
+        self.scroll = 0;
     }
 
     fn kill_line(&mut self) {
         self.text.clear();
         self.cursor = 0;
         self.hist_pos = None;
+        self.scroll = 0;
     }
 
     fn submit(&mut self) -> Option<String> {
@@ -190,6 +202,7 @@ impl Composer {
         self.cursor = 0;
         self.hist_pos = None;
         self.saved.clear();
+        self.scroll = 0;
         if line.is_empty() {
             return None;
         }
@@ -223,6 +236,17 @@ impl Composer {
             self.text = self.history[i].clone();
         }
         self.cursor = self.text.len();
+        self.scroll = 0;
+    }
+
+    /// Scroll the composer window toward earlier lines. The caret is not
+    /// moved; `draw_composer` clamps the offset to the real line count.
+    fn scroll_up(&mut self, lines: usize) {
+        self.scroll = self.scroll.saturating_add(lines);
+    }
+
+    fn scroll_down(&mut self, lines: usize) {
+        self.scroll = self.scroll.saturating_sub(lines);
     }
 }
 
@@ -756,6 +780,9 @@ struct Ui {
     /// to the palette row that was actually on screen.
     last_area: Rect,
     last_composer: Rect,
+    canary: Option<String>,
+    test_accounts: Vec<String>,
+    tenants: Vec<String>,
 }
 
 impl Ui {
@@ -800,6 +827,9 @@ impl Ui {
             finding_titles: Vec::new(),
             last_area: Rect::new(0, 0, 0, 0),
             last_composer: Rect::new(0, 0, 0, 0),
+            canary: None,
+            test_accounts: Vec::new(),
+            tenants: Vec::new(),
         }
     }
 
@@ -3057,14 +3087,9 @@ fn draw_composer(ui: &mut Ui, frame: &mut Frame, area: Rect, compact: bool) -> O
     };
     let text_w = parts[0].width.saturating_sub(4).max(1) as usize;
     let ranges = composer_wrap(&ui.composer.text, text_w);
-    let title = if ranges.len() > 1 {
-        format!("prompt · {} lines", ranges.len())
-    } else {
-        "prompt".to_string()
-    };
-    let block = panel(&title).border_style(Style::default().fg(border));
-    let inner = block.inner(parts[0]);
-    frame.render_widget(block, parts[0]);
+    // Geometry is independent of the title; compute it before the scroll math
+    // so the window size is known, then render the titled block below.
+    let inner = panel("").inner(parts[0]);
     if inner.height == 0 || inner.width < 3 {
         return None;
     }
@@ -3076,13 +3101,31 @@ fn draw_composer(ui: &mut Ui, frame: &mut Frame, area: Rect, compact: bool) -> O
         .position(|(start, end)| cursor >= *start && cursor <= *end)
         .unwrap_or(ranges.len().saturating_sub(1));
     let max_lines = inner.height as usize;
-    let start_line = if ranges.len() > max_lines {
+    let follow_start = if ranges.len() > max_lines {
         cursor_line
             .saturating_sub(max_lines.saturating_sub(1))
             .min(ranges.len() - max_lines)
     } else {
         0
     };
+    // Scroll is an offset above the caret-following window. It can never hide
+    // content before line zero, and the caret is only drawn when it is inside
+    // the visible window.
+    let max_scroll = follow_start;
+    let scroll = ui.composer.scroll.min(max_scroll);
+    let start_line = follow_start.saturating_sub(scroll);
+
+    let title = if ranges.len() > 1 {
+        if scroll > 0 {
+            format!("prompt · {} lines · {}↑", ranges.len(), scroll)
+        } else {
+            format!("prompt · {} lines", ranges.len())
+        }
+    } else {
+        "prompt".to_string()
+    };
+    let block = panel(&title).border_style(Style::default().fg(border));
+    frame.render_widget(block, parts[0]);
 
     let mut lines: Vec<Line<'static>> = Vec::new();
     if ui.composer.text.is_empty() {
@@ -3181,10 +3224,10 @@ fn draw_composer(ui: &mut Ui, frame: &mut Frame, area: Rect, compact: bool) -> O
         }
     }
 
-    let visible_line = cursor_line.saturating_sub(start_line);
-    if visible_line >= max_lines {
+    if cursor_line < start_line || cursor_line >= start_line.saturating_add(max_lines) {
         return None;
     }
+    let visible_line = cursor_line - start_line;
     let line_start = ranges[cursor_line].0;
     let col = 2 + unicode_width::UnicodeWidthStr::width(&ui.composer.text[line_start..cursor]);
     Some((
@@ -3721,7 +3764,10 @@ fn start_flow(
     let scope_render = agent.scope.render();
     let mut opts = FlowOptions::new(&target, &scope_render)
         .offensive(offensive)
-        .roles(roles);
+        .roles(roles)
+        .canary(ui.canary.clone())
+        .test_accounts(ui.test_accounts.clone())
+        .tenants(ui.tenants.clone());
     opts.max_steps = ui.session.steps;
     opts.session_id = Some(ui.session_row.id.clone());
     opts.extra_steps = parsed.step_boosts();
@@ -4111,6 +4157,9 @@ pub async fn run(config: Config, args: Args) -> anyhow::Result<()> {
     }
     let budget = Budget::new(config.data_cap_bytes, dir_size(&config.paths.root));
     let startup = retention::startup_line(&config, &budget);
+    let canary = args.canary.clone();
+    let test_accounts = args.test_accounts.clone();
+    let tenants = args.tenants.clone();
 
     let session = Session {
         target: args.target,
@@ -4137,6 +4186,9 @@ pub async fn run(config: Config, args: Args) -> anyhow::Result<()> {
             startup,
             args.session,
             args.continue_session,
+            canary,
+            test_accounts,
+            tenants,
         )
     })
     .await?
@@ -4361,6 +4413,24 @@ fn handle_key(
                 }
             }
         }
+        (KeyCode::Up, _)
+            if key.modifiers.contains(KeyModifiers::SHIFT)
+                || key.modifiers.contains(KeyModifiers::CONTROL) =>
+        {
+            ui.composer.scroll_up(1);
+        }
+        (KeyCode::Down, _)
+            if key.modifiers.contains(KeyModifiers::SHIFT)
+                || key.modifiers.contains(KeyModifiers::CONTROL) =>
+        {
+            ui.composer.scroll_down(1);
+        }
+        (KeyCode::PageUp, _) if !ui.composer.text.is_empty() && !ui.palette_open() => {
+            ui.composer.scroll_up(5);
+        }
+        (KeyCode::PageDown, _) if !ui.composer.text.is_empty() && !ui.palette_open() => {
+            ui.composer.scroll_down(5);
+        }
         (KeyCode::Up, _) => {
             if ui.palette_open() {
                 let n = palette_matches(palette_query(ui)).len();
@@ -4441,6 +4511,9 @@ fn ui_loop(
     startup: String,
     session_id: Option<String>,
     continue_session: bool,
+    canary: Option<String>,
+    test_accounts: Vec<String>,
+    tenants: Vec<String>,
 ) -> anyhow::Result<()> {
     let mut terminal: DefaultTerminal = ratatui::init();
     if let Err(e) = execute!(
@@ -4482,6 +4555,9 @@ fn ui_loop(
         }
     };
     let mut ui = Ui::new(&config, config_from_row(&row), model, startup, db, row);
+    ui.canary = canary;
+    ui.test_accounts = test_accounts;
+    ui.tenants = tenants;
     ui.entries = serde_json::from_str(&ui.session_row.transcript).unwrap_or_default();
     if ui.entries.is_empty() {
         ui.push(Kind::Assistant, welcome_text());
@@ -4564,7 +4640,7 @@ fn ui_loop(
                 if matches!(m.kind, MouseEventKind::Down(MouseButton::Left)) {
                     handle_click(&mut ui, m.column, m.row);
                 } else {
-                    handle_mouse(&mut ui, m.kind);
+                    handle_mouse(&mut ui, m.kind, m.column, m.row);
                 }
                 continue;
             }
@@ -4588,7 +4664,12 @@ fn ui_loop(
 /// Mouse wheel: move the palette selection when it is open, otherwise scroll
 /// the transcript by a few lines. Mouse capture is enabled only for the
 /// lifetime of the UI (see `Guard`).
-fn handle_mouse(ui: &mut Ui, kind: MouseEventKind) {
+fn handle_mouse(ui: &mut Ui, kind: MouseEventKind, column: u16, row: u16) {
+    let over_composer = ui.last_composer.width > 0
+        && column >= ui.last_composer.x
+        && column < ui.last_composer.x.saturating_add(ui.last_composer.width)
+        && row >= ui.last_composer.y
+        && row < ui.last_composer.y.saturating_add(ui.last_composer.height);
     match kind {
         MouseEventKind::ScrollUp => {
             if ui.palette_open() {
@@ -4596,6 +4677,10 @@ fn handle_mouse(ui: &mut Ui, kind: MouseEventKind) {
                 if n > 0 {
                     ui.palette_sel = (ui.palette_sel + n - 1) % n;
                 }
+            } else if over_composer {
+                // OpenCode/Codex-style: the wheel over the prompt scrolls the
+                // prompt, not the transcript behind it.
+                ui.composer.scroll_up(1);
             } else {
                 ui.follow = false;
                 ui.scroll = ui.scroll.saturating_sub(3);
@@ -4607,6 +4692,8 @@ fn handle_mouse(ui: &mut Ui, kind: MouseEventKind) {
                 if n > 0 {
                     ui.palette_sel = (ui.palette_sel + 1) % n;
                 }
+            } else if over_composer {
+                ui.composer.scroll_down(1);
             } else {
                 ui.scroll = ui.scroll.saturating_add(3);
             }
@@ -5558,13 +5645,74 @@ mod tests {
         let mut ui = test_ui();
         ui.composer.insert("/");
         ui.palette_sel = 0;
-        handle_mouse(&mut ui, MouseEventKind::ScrollDown);
+        handle_mouse(&mut ui, MouseEventKind::ScrollDown, 0, 0);
         assert_eq!(ui.palette_sel, 1);
-        handle_mouse(&mut ui, MouseEventKind::ScrollUp);
+        handle_mouse(&mut ui, MouseEventKind::ScrollUp, 0, 0);
         assert_eq!(ui.palette_sel, 0);
         // Wrapping backwards from zero lands on the last command.
-        handle_mouse(&mut ui, MouseEventKind::ScrollUp);
+        handle_mouse(&mut ui, MouseEventKind::ScrollUp, 0, 0);
         assert_eq!(ui.palette_sel, COMMANDS.len() - 1);
+    }
+
+    fn prompt_buffer(ui: &mut Ui) -> String {
+        let backend = TestBackend::new(100, 24);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| draw(ui, f)).unwrap();
+        terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect()
+    }
+
+    #[test]
+    fn composer_scrolls_inside_the_prompt_without_moving_the_caret() {
+        let mut ui = test_ui();
+        for i in 0..20 {
+            ui.composer.insert(&format!("L{i:02}\n"));
+        }
+        let caret = ui.composer.cursor;
+        let body = prompt_buffer(&mut ui);
+        assert!(body.contains("L19"), "{body}");
+        assert!(!body.contains("L00"), "late lines should hide early ones");
+
+        ui.composer.scroll_up(100);
+        let body = prompt_buffer(&mut ui);
+        assert!(body.contains("L00"), "{body}");
+        assert!(
+            !body.contains("L19"),
+            "scrolled-up view should show early lines"
+        );
+        assert_eq!(
+            ui.composer.cursor, caret,
+            "scrolling must not move the caret"
+        );
+
+        // Typing returns to the caret window.
+        ui.composer.insert("x");
+        assert_eq!(ui.composer.scroll, 0);
+        let body = prompt_buffer(&mut ui);
+        assert!(body.contains('x'), "{body}");
+    }
+
+    #[test]
+    fn mouse_wheel_over_the_composer_scrolls_the_prompt_not_the_transcript() {
+        let mut ui = test_ui();
+        for i in 0..20 {
+            ui.composer.insert(&format!("L{i:02}\n"));
+        }
+        let _ = prompt_buffer(&mut ui);
+        let rect = ui.last_composer;
+        assert!(rect.width > 0 && rect.height > 0);
+        handle_mouse(&mut ui, MouseEventKind::ScrollUp, rect.x + 1, rect.y + 1);
+        assert_eq!(ui.composer.scroll, 1);
+        assert_eq!(ui.scroll, 0, "transcript must not move");
+        // A wheel outside the composer still scrolls the transcript.
+        handle_mouse(&mut ui, MouseEventKind::ScrollUp, 0, 0);
+        assert_eq!(ui.composer.scroll, 1);
+        assert!(!ui.follow, "transcript scrolling leaves follow mode");
     }
 
     #[test]

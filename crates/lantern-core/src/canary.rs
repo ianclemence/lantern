@@ -150,6 +150,175 @@ impl Canary {
 /// Redact values that look like live secrets while keeping the surrounding
 /// structural evidence (`PASSWORD = ********************`, `Authorization:
 /// Bearer <redacted>`). This runs on evidence before it is stored or quoted.
+fn redact_query_secrets(line: &str) -> String {
+    const KEYS: &[&str] = &[
+        "token",
+        "secret",
+        "password",
+        "passwd",
+        "api_key",
+        "apikey",
+        "access_token",
+        "refresh_token",
+        "auth",
+        "authorization",
+        "session",
+        "sessionid",
+        "key",
+    ];
+    let mut out = String::with_capacity(line.len());
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if (bytes[i] == b'?' || bytes[i] == b'&') && i + 1 < bytes.len() {
+            let start = i + 1;
+            let mut eq = start;
+            while eq < bytes.len()
+                && bytes[eq] != b'='
+                && bytes[eq] != b'&'
+                && !bytes[eq].is_ascii_whitespace()
+            {
+                eq += 1;
+            }
+            if eq < bytes.len() && bytes[eq] == b'=' {
+                let key = line[start..eq].to_ascii_lowercase();
+                if KEYS
+                    .iter()
+                    .any(|k| key == *k || key.ends_with(&format!("_{k}")))
+                {
+                    out.push_str(&line[i..=eq]);
+                    let mut end = eq + 1;
+                    while end < bytes.len()
+                        && bytes[end] != b'&'
+                        && bytes[end] != b'#'
+                        && !bytes[end].is_ascii_whitespace()
+                        && bytes[end] != b'"'
+                        && bytes[end] != b'\''
+                    {
+                        end += 1;
+                    }
+                    let value = &line[eq + 1..end];
+                    if !value.is_empty()
+                        && !value.starts_with('*')
+                        && !value.starts_with("<redacted>")
+                    {
+                        out.push_str("<redacted>");
+                    } else {
+                        out.push_str(value);
+                    }
+                    i = end;
+                    continue;
+                }
+            }
+        }
+        let ch = line[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn redact_url_userinfo(line: &str) -> String {
+    let Some(scheme) = line.find("://") else {
+        return line.to_string();
+    };
+    let rest = &line[scheme + 3..];
+    let Some(at) = rest.find('@') else {
+        return line.to_string();
+    };
+    let userinfo = &rest[..at];
+    let Some(colon) = userinfo.rfind(':') else {
+        return line.to_string();
+    };
+    let pass = &userinfo[colon + 1..];
+    if pass.is_empty() || pass.starts_with('*') || pass.starts_with("<redacted>") {
+        return line.to_string();
+    }
+    format!(
+        "{}{}:<redacted>@{}",
+        &line[..scheme + 3],
+        &userinfo[..colon],
+        &rest[at + 1..]
+    )
+}
+
+fn redact_prefixed_tokens(line: &str) -> String {
+    const PREFIXES: &[&str] = &[
+        "ghp_",
+        "gho_",
+        "github_pat_",
+        "xoxb-",
+        "xoxp-",
+        "sk-",
+        "AKIA",
+        "AIza",
+        "eyJ",
+    ];
+    let mut out = line.to_string();
+    for prefix in PREFIXES {
+        let mut search = 0;
+        while let Some(pos) = out[search..].find(prefix) {
+            let start = search + pos;
+            let mut end = start + prefix.len();
+            while end < out.len() {
+                let c = out[end..].chars().next().unwrap();
+                if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '=') {
+                    end += c.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            let token = &out[start..end];
+            if token.len() > prefix.len() + 8 {
+                out.replace_range(start..end, "<redacted>");
+                search = start + "<redacted>".len();
+            } else {
+                search = end;
+            }
+        }
+    }
+    out
+}
+
+fn redact_cookie_header(line: &str) -> String {
+    let lower = line.to_ascii_lowercase();
+    if !(lower.starts_with("cookie:") || lower.starts_with("set-cookie:")) {
+        return line.to_string();
+    }
+    let (head, rest) = match line.split_once(':') {
+        Some((h, r)) => (format!("{h}:"), r),
+        None => return line.to_string(),
+    };
+    let attrs = [
+        "path",
+        "domain",
+        "expires",
+        "max-age",
+        "samesite",
+        "secure",
+        "httponly",
+        "priority",
+        "partitioned",
+    ];
+    let parts: Vec<String> = rest
+        .split(';')
+        .map(|part| {
+            let trimmed = part.trim();
+            let Some((name, value)) = trimmed.split_once('=') else {
+                return part.to_string();
+            };
+            if attrs.contains(&name.trim().to_ascii_lowercase().as_str()) {
+                return part.to_string();
+            }
+            if value.starts_with('*') || value.starts_with("<redacted>") {
+                return part.to_string();
+            }
+            format!(" {name}=<redacted>")
+        })
+        .collect();
+    format!("{head}{}", parts.join(";"))
+}
+
 pub fn redact_secrets(text: &str) -> String {
     // Order matters: redact the value first, then strip query-string secrets.
     let mut out = String::with_capacity(text.len());
@@ -160,6 +329,16 @@ pub fn redact_secrets(text: &str) -> String {
         // `password = hunter2`, `"PASSWORD": "hunter2"`, `passwd: hunter2`.
         for key in ["password", "passwd", "secret", "api_key", "apikey", "token"] {
             if let Some(pos) = lower.find(key) {
+                // Match a whole key, not the `token` inside `access_token`;
+                // the query-string pass handles the underscore forms.
+                let preceded_by_word = line[..pos]
+                    .chars()
+                    .last()
+                    .map(|c| c.is_ascii_alphanumeric() || c == '_')
+                    .unwrap_or(false);
+                if preceded_by_word {
+                    continue;
+                }
                 // Only redact when the key is followed by an assignment; do
                 // not touch prose such as "token endpoint".
                 let after = &line[pos + key.len()..];
@@ -202,6 +381,13 @@ pub fn redact_secrets(text: &str) -> String {
                 redacted = format!("{}<redacted>", &redacted[..keep]);
             }
         }
+
+        // Query strings, URL userinfo, known token prefixes, and cookie
+        // values are the shapes assignment-only redaction missed.
+        redacted = redact_query_secrets(&redacted);
+        redacted = redact_url_userinfo(&redacted);
+        redacted = redact_prefixed_tokens(&redacted);
+        redacted = redact_cookie_header(&redacted);
 
         // Private key blocks: keep the marker, drop the key material.
         let lc = redacted.to_ascii_lowercase();
@@ -256,6 +442,26 @@ mod tests {
         assert!(!out.contains("abc.def"));
         assert!(out.contains("name: keep"));
         assert!(out.contains("PASSWORD"));
+        assert_eq!(redact_secrets(&out), out, "redaction must be idempotent");
+    }
+
+    #[test]
+    fn redacts_query_url_cookie_and_prefixed_tokens() {
+        let src = concat!(
+            "GET /cb?access_token=abc123&state=ok HTTP/1.1\n",
+            "postgres://admin:s3cret@db.example/prod\n",
+            "Set-Cookie: sid=sessionvalue123; Path=/; Secure; SameSite=Lax\n",
+            "token=ghp_abcdefghijklmnopqrstuvwxyz012345\n",
+        );
+        let out = redact_secrets(src);
+        assert!(!out.contains("abc123"));
+        assert!(!out.contains("s3cret"));
+        assert!(!out.contains("sessionvalue123"));
+        assert!(!out.contains("ghp_abcdefghijklmnopqrstuvwxyz012345"));
+        // Structure survives.
+        assert!(out.contains("state=ok"));
+        assert!(out.contains("admin:<redacted>@"));
+        assert!(out.contains("Path=/; Secure; SameSite=Lax"));
         assert_eq!(redact_secrets(&out), out, "redaction must be idempotent");
     }
 

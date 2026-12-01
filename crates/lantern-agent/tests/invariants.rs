@@ -103,6 +103,38 @@ proptest! {
         let empty = r#"{"findings":[]}"#;
         prop_assert!(findings::extract(empty).is_empty());
     }
+
+    /// Event classification is total: every level/message pair returns either
+    /// a limitation, an engine warning, or nothing, and never panics.
+    #[test]
+    fn event_classification_is_total(
+        level in "(info|warn|error|debug|trace)",
+        message in ".{0,500}",
+    ) {
+        let _ = report::classify_event(&level, &message);
+        if level == "info" {
+            prop_assert!(report::classify_event(&level, &message).is_none());
+        }
+    }
+
+    /// Planner dedup is stable under its own normalization.
+    #[test]
+    fn intent_key_is_idempotent(text in ".{0,300}") {
+        let once = lantern_agent::autonomy::intent_key(&text);
+        prop_assert_eq!(lantern_agent::autonomy::intent_key(&once), once);
+    }
+
+    /// Mandatory-goal extraction never emits the same key twice, however many
+    /// times a service or class is named.
+    #[test]
+    fn explicit_goals_are_unique(text in ".{0,2000}") {
+        let goals = lantern_agent::autonomy::explicit_goal_candidates(&text, "example.com");
+        let mut keys = std::collections::HashSet::new();
+        for g in goals {
+            prop_assert!(keys.insert(g.key.clone()), "duplicate key {}", g.key);
+            prop_assert!(!g.text.is_empty());
+        }
+    }
 }
 
 fn db(tag: &str) -> (Db, std::path::PathBuf) {

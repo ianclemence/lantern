@@ -69,6 +69,7 @@ impl Tool for TlsInspect {
         Box::pin(async move {
             let host = super::str_field(&input, "host")?;
             ctx.check_scope(&host)?;
+            ctx.note_network_op()?;
             let port = super::opt_u64(&input, "port", 443).min(65_535) as u16;
             let servername =
                 super::opt_str_field(&input, "servername").unwrap_or_else(|| host.clone());
