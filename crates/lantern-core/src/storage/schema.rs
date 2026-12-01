@@ -284,6 +284,7 @@ CREATE TABLE IF NOT EXISTS exploration_edges (
     rel     TEXT NOT NULL,
     PRIMARY KEY (flow_id, src_id, rel, dst_id)
 );
+CREATE INDEX IF NOT EXISTS idx_edges_flow ON exploration_edges(flow_id);
 CREATE INDEX IF NOT EXISTS idx_edges_dst ON exploration_edges(dst_id, rel);
 CREATE INDEX IF NOT EXISTS idx_edges_src ON exploration_edges(src_id);
 
@@ -351,6 +352,7 @@ CREATE TABLE IF NOT EXISTS finding_assets (
     asset_id   INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
     PRIMARY KEY (finding_id, asset_id)
 );
+CREATE INDEX IF NOT EXISTS idx_finding_assets_finding ON finding_assets(finding_id);
 CREATE INDEX IF NOT EXISTS idx_finding_assets_asset ON finding_assets(asset_id);
 
 CREATE TABLE IF NOT EXISTS finding_retests (
