@@ -1,9 +1,9 @@
 # Lantern
 
-Lantern is an evidence-first security assessment agent that runs in your
-terminal. Give it an authorized target and a question; it plans the work,
-tests the surface, records every exchange, and proves findings with captured
-traffic.
+Lantern is a terminal security agent for authorized testing. Give it a target
+and a question; it plans the work, tests the surface, records every exchange,
+and proves findings with captured traffic. It also diagnoses a down site by
+layer — DNS, TCP, TLS, or application — and keeps the evidence for each step.
 
 Prompt-first runs and `chat` use a goal-driven engine: goals decompose into
 intents, workers claim and execute them, and results are written back into

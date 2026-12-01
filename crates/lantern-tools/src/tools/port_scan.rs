@@ -217,6 +217,7 @@ impl Tool for PortScan {
                 .or_else(|| super::opt_str_field(&input, "domain"))
                 .ok_or_else(|| anyhow::anyhow!("missing required field `host`"))?;
             ctx.check_scope(&host)?;
+            ctx.note_network_op()?;
 
             let ports = parse_ports(super::opt_str_field(&input, "ports").as_deref(), MAX_PORTS)?;
             let timeout_ms = super::opt_u64(&input, "timeout_ms", 400).clamp(50, 5_000);

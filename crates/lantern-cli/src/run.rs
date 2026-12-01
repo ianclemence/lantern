@@ -22,6 +22,7 @@ pub struct Args {
     pub test_accounts: Vec<String>,
     pub tenants: Vec<String>,
     pub max_requests_per_host: u32,
+    pub max_total_requests: u32,
 }
 
 pub(crate) fn parse_roles(spec: Option<&str>) -> anyhow::Result<Vec<RoleId>> {
@@ -79,7 +80,8 @@ pub async fn run(config: Config, args: Args) -> anyhow::Result<()> {
         .canary(args.canary.clone())
         .test_accounts(args.test_accounts.clone())
         .tenants(args.tenants.clone())
-        .max_requests_per_host(args.max_requests_per_host);
+        .max_requests_per_host(args.max_requests_per_host)
+        .max_total_requests(args.max_total_requests);
     opts.max_steps = args.steps;
     if args.autonomous {
         opts.autonomous = true;

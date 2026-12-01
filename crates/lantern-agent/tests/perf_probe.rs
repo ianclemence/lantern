@@ -98,5 +98,13 @@ fn probe_report_scaling() {
         samples[0],
         samples[samples.len() - 1]
     );
+    // Regression guard: 1,000 findings used to take ~2.5 s because the
+    // attack-path section lowercased every ordered pair (O(n²)). The
+    // classified-once implementation is ~16 ms; 100 ms leaves headroom.
+    assert!(
+        samples[samples.len() / 2] < 100.0,
+        "report::build regressed to {:.1} ms for {FINDINGS} findings",
+        samples[samples.len() / 2]
+    );
     let _ = std::fs::remove_dir_all(root);
 }

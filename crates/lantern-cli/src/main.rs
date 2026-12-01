@@ -3,6 +3,7 @@
 mod ask;
 mod chat;
 mod daemon;
+mod diagnose;
 mod doctor;
 mod engagement;
 mod extras;
@@ -105,6 +106,9 @@ enum Cmd {
         /// Hard ceiling on HTTP requests to one host (0 = unlimited)
         #[arg(long, default_value_t = 0)]
         max_requests_per_host: u32,
+        /// Hard ceiling on total network operations in the flow (0 = unlimited)
+        #[arg(long, default_value_t = 0)]
+        max_total_requests: u32,
     },
     /// Conversational terminal over the assessment flow
     Chat {
@@ -133,6 +137,15 @@ enum Cmd {
         /// Cap model steps per role (can only lower a role's own cap)
         #[arg(long)]
         steps: Option<usize>,
+        /// Canary marker for data-access proof
+        #[arg(long)]
+        canary: Option<String>,
+        /// Test-account label (repeatable)
+        #[arg(long = "test-account")]
+        test_accounts: Vec<String>,
+        /// Test tenant label (repeatable)
+        #[arg(long)]
+        tenants: Vec<String>,
     },
     /// Show the asset and exploration graphs for one flow
     Graph { flow_id: String },
@@ -225,9 +238,17 @@ enum Cmd {
         #[arg(long)]
         steps: Option<usize>,
     },
+    /// Diagnose whether a site is down at DNS, TCP, TLS, or HTTP and capture evidence
+    Diagnose {
+        /// URL or host to diagnose
+        target: String,
+        /// Comma-separated scope; defaults to the target host
+        #[arg(long)]
+        scope: Option<String>,
+    },
     /// Run one audited, scope-gated probe and print its traffic id
     Probe {
-        /// http, http-request, tls, tls-versions, tcp, ports, subdomains, sqli, idor, postgres, or smtp
+        /// http, http-request, tls, tls-versions, tcp, ports, subdomains, sqli, idor, postgres, mysql, redis, ssh, docker, kubelet, ldap, rdp, or smtp
         kind: String,
         /// URL or host (may include :port)
         target: String,
@@ -258,6 +279,9 @@ enum Cmd {
         /// SMTP relay check (needs --offensive, --mail-from and --rcpt-to)
         #[arg(long)]
         relay: bool,
+        /// Use implicit TLS (SMTPS, normally port 465)
+        #[arg(long)]
+        implicit_tls: bool,
         #[arg(long)]
         mail_from: Option<String>,
         #[arg(long)]
@@ -283,6 +307,9 @@ enum Cmd {
         /// Finding remediation text
         #[arg(long)]
         remediation: Option<String>,
+        /// Hard ceiling on total network operations in the probe flow
+        #[arg(long, default_value_t = 0)]
+        max_requests: u32,
     },
     /// Apply the seven-question gate to a candidate finding (JSON file or stdin)
     Triage {
@@ -856,6 +883,9 @@ async fn real_main() -> anyhow::Result<()> {
                 offensive: false,
                 dry_run: false,
                 steps: None,
+                canary: None,
+                test_accounts: Vec::new(),
+                tenants: Vec::new(),
             },
         )
         .await;
@@ -903,6 +933,9 @@ async fn real_main() -> anyhow::Result<()> {
             )
             .await?
         }
+        Cmd::Diagnose { target, scope } => {
+            diagnose::run(config.clone(), diagnose::Args { target, scope }).await?
+        }
         Cmd::Probe {
             kind,
             target,
@@ -915,6 +948,7 @@ async fn real_main() -> anyhow::Result<()> {
             user,
             database,
             relay,
+            implicit_tls,
             mail_from,
             rcpt_to,
             canary,
@@ -924,6 +958,7 @@ async fn real_main() -> anyhow::Result<()> {
             severity,
             impact,
             remediation,
+            max_requests,
         } => {
             probe::run(
                 config.clone(),
@@ -939,6 +974,7 @@ async fn real_main() -> anyhow::Result<()> {
                     user,
                     database,
                     relay,
+                    implicit_tls,
                     mail_from,
                     rcpt_to,
                     canary,
@@ -948,6 +984,7 @@ async fn real_main() -> anyhow::Result<()> {
                     severity,
                     impact,
                     remediation,
+                    max_requests,
                 },
             )
             .await?
@@ -1087,6 +1124,9 @@ async fn real_main() -> anyhow::Result<()> {
                 Cmd::Probe { .. } => {
                     unreachable!("probe is dispatched before the fallback match")
                 }
+                Cmd::Diagnose { .. } => {
+                    unreachable!("diagnose is dispatched before the fallback match")
+                }
                 Cmd::Run {
                     target,
                     scope,
@@ -1104,6 +1144,7 @@ async fn real_main() -> anyhow::Result<()> {
                     test_accounts,
                     tenants,
                     max_requests_per_host,
+                    max_total_requests,
                 } => {
                     config.offensive = config.offensive || offensive;
                     run::run(
@@ -1125,6 +1166,7 @@ async fn real_main() -> anyhow::Result<()> {
                             test_accounts,
                             tenants,
                             max_requests_per_host,
+                            max_total_requests,
                         },
                     )
                     .await?;
@@ -1147,6 +1189,9 @@ async fn real_main() -> anyhow::Result<()> {
                     offensive,
                     dry_run,
                     steps,
+                    canary,
+                    test_accounts,
+                    tenants,
                 } => {
                     config.offensive = config.offensive || offensive;
                     chat::run(
@@ -1160,6 +1205,9 @@ async fn real_main() -> anyhow::Result<()> {
                             offensive,
                             dry_run,
                             steps,
+                            canary,
+                            test_accounts,
+                            tenants,
                         },
                     )
                     .await?;

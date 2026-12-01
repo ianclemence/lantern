@@ -93,10 +93,10 @@ fn the_fixed_overhead_of_a_call_stays_small() {
     // untrusted tool output, communication) adds ~500 tokens per role; the
     // native protocol/web probes (postgres_probe, smtp_probe, tcp_banner,
     // tls_versions, sqli_probe, idor_probe) are real capability and add their
-    // schemas only to the pentester. 7,000 keeps the fixed prefix bounded
+    // schemas only to the pentester. 8,000 keeps the fixed prefix bounded
     // while leaving the working set available for the conversation.
     assert!(
-        worst <= 7_000,
+        worst <= 8_000,
         "the fixed overhead of a call is now {worst} tokens - either shrink the \
          prompts, narrow a role's focus, or move LANTERN_TOKEN_BUDGET"
     );

@@ -137,6 +137,7 @@ async fn claim_one(config: &Config) -> anyhow::Result<Option<()>> {
         test_accounts: Vec::new(),
         tenants: Vec::new(),
         max_requests_per_host: 0,
+        max_total_requests: 0,
     };
 
     match run::run(config.clone(), args).await {

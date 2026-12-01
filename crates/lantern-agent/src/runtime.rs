@@ -163,6 +163,8 @@ pub struct FlowOptions {
     pub tenants: Vec<String>,
     /// Hard ceiling on HTTP requests to one host; 0 means unlimited.
     pub max_requests_per_host: u32,
+    /// Hard ceiling on total network operations in the flow; 0 means unlimited.
+    pub max_total_requests: u32,
 }
 
 // `progress` and `abort` carry no printable state, so they debug as presence.
@@ -193,6 +195,7 @@ impl std::fmt::Debug for FlowOptions {
             .field("test_accounts", &self.test_accounts.len())
             .field("tenants", &self.tenants.len())
             .field("max_requests_per_host", &self.max_requests_per_host)
+            .field("max_total_requests", &self.max_total_requests)
             .finish()
     }
 }
@@ -256,6 +259,7 @@ impl FlowOptions {
             test_accounts: Vec::new(),
             tenants: Vec::new(),
             max_requests_per_host: 0,
+            max_total_requests: 0,
         }
     }
 
@@ -316,6 +320,11 @@ impl FlowOptions {
 
     pub fn max_requests_per_host(mut self, max: u32) -> Self {
         self.max_requests_per_host = max;
+        self
+    }
+
+    pub fn max_total_requests(mut self, max: u32) -> Self {
+        self.max_total_requests = max;
         self
     }
 
@@ -570,6 +579,7 @@ async fn run_inner(
         tool_ctx.set_canary(canary);
     }
     tool_ctx.set_request_budget(opts.max_requests_per_host);
+    tool_ctx.set_total_request_budget(opts.max_total_requests);
     let memory = agent.memory(scope);
     let mut warnings: Vec<String> = Vec::new();
     let mut outcomes: Vec<RoleOutcome> = Vec::new();
