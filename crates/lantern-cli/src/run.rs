@@ -127,7 +127,7 @@ pub(crate) fn format_outcome(agent: &AgentCtx, out: &FlowOutcome) -> anyhow::Res
     writeln!(
         s,
         "flow {} {} in {:.1}s ({} model step(s))",
-        out.flow_id,
+        short_flow_id(&out.flow_id),
         status,
         out.elapsed_ms as f64 / 1000.0,
         out.steps
@@ -141,13 +141,13 @@ pub(crate) fn format_outcome(agent: &AgentCtx, out: &FlowOutcome) -> anyhow::Res
             r.role.as_str(),
             r.steps,
             r.findings,
-            one_line(&r.summary, 110)
+            one_line(&r.summary, 52)
         )
         .unwrap();
     }
     writeln!(s, "\nfindings: {}", out.findings).unwrap();
     match &out.report {
-        Some(p) => writeln!(s, "report  : {}", p.display()).unwrap(),
+        Some(p) => writeln!(s, "report  : {}", report_label(p)).unwrap(),
         None => writeln!(s, "report  : NOT WRITTEN (see warnings)").unwrap(),
     }
     writeln!(
@@ -164,11 +164,61 @@ pub(crate) fn format_outcome(agent: &AgentCtx, out: &FlowOutcome) -> anyhow::Res
     .unwrap();
     if !out.warnings.is_empty() {
         writeln!(s, "warnings:").unwrap();
-        for w in &out.warnings {
-            writeln!(s, "  - {w}").unwrap();
+        for (w, count) in group_warnings(&out.warnings).into_iter().take(8) {
+            if count > 1 {
+                writeln!(s, "  - {w} ×{count}").unwrap();
+            } else {
+                writeln!(s, "  - {w}").unwrap();
+            }
+        }
+        let unique = group_warnings(&out.warnings).len();
+        if unique > 8 {
+            writeln!(s, "  - …and {} more unique warning(s)", unique - 8).unwrap();
         }
     }
     Ok(s)
+}
+
+fn short_flow_id(id: &str) -> String {
+    if id.len() <= 20 {
+        id.to_string()
+    } else {
+        format!("…{}", &id[id.len() - 16..])
+    }
+}
+
+/// Keep the report discoverable without spending half the row on an absolute
+/// path that wraps in a narrow terminal: `target/file.md`.
+fn report_label(path: &std::path::Path) -> String {
+    let file = path
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| path.display().to_string());
+    match path.parent().and_then(|p| p.file_name()) {
+        Some(dir) => format!("{}/{}", dir.to_string_lossy(), file),
+        None => file,
+    }
+}
+
+/// Collapse repeated warnings while preserving first-seen order. A worker that
+/// hit its turn limit eight times is one warning with a count, not eight rows.
+fn group_warnings(warnings: &[String]) -> Vec<(String, usize)> {
+    let mut order: Vec<String> = Vec::new();
+    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for w in warnings {
+        let key = w.trim().to_string();
+        if !counts.contains_key(&key) {
+            order.push(key.clone());
+        }
+        *counts.entry(key).or_insert(0) += 1;
+    }
+    order
+        .into_iter()
+        .map(|w| {
+            let n = counts[&w];
+            (w, n)
+        })
+        .collect()
 }
 
 pub(crate) fn one_line(text: &str, max: usize) -> String {
@@ -258,6 +308,35 @@ mod tests {
         assert!(err.to_string().contains("unknown role"));
         assert!(err.to_string().contains("reflector"), "lists valid roles");
         assert!(parse_roles(Some(" , ")).is_err());
+    }
+
+    #[test]
+    fn warnings_are_grouped_in_first_seen_order() {
+        let warnings = vec![
+            "worker-2: turn limit".to_string(),
+            "goals remain open".to_string(),
+            "worker-2: turn limit".to_string(),
+        ];
+        let grouped = group_warnings(&warnings);
+        assert_eq!(grouped[0], ("worker-2: turn limit".into(), 2));
+        assert_eq!(grouped[1], ("goals remain open".into(), 1));
+    }
+
+    #[test]
+    fn flow_id_is_shortened_for_the_outcome_panel() {
+        assert_eq!(short_flow_id("flw_short"), "flw_short");
+        assert_eq!(
+            short_flow_id("flw_000001a2314eca4200029fa8_0000000000000001"),
+            "…0000000000000001"
+        );
+    }
+
+    #[test]
+    fn report_label_keeps_target_and_file() {
+        let p =
+            std::path::Path::new("/home/x/lantern/reports/ikulu.go.tz/2026-12-01_11-12-56_0001.md");
+        assert_eq!(report_label(p), "ikulu.go.tz/2026-12-01_11-12-56_0001.md");
+        assert_eq!(report_label(std::path::Path::new("report.md")), "report.md");
     }
 
     #[test]
