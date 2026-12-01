@@ -4678,8 +4678,8 @@ fn handle_mouse(ui: &mut Ui, kind: MouseEventKind, column: u16, row: u16) {
                     ui.palette_sel = (ui.palette_sel + n - 1) % n;
                 }
             } else if over_composer {
-                // OpenCode/Codex-style: the wheel over the prompt scrolls the
-                // prompt, not the transcript behind it.
+                // The wheel over the prompt scrolls the prompt, not the
+                // transcript behind it.
                 ui.composer.scroll_up(1);
             } else {
                 ui.follow = false;
