@@ -112,12 +112,31 @@ impl Tool for HttpProbe {
                 .build()?;
             let request_headers = super::headers_json(req.headers());
 
-            let resp = match ctx.http.execute(req).await {
-                Ok(r) => r,
+            let send = match ctx.send_http(req, true).await {
+                Ok(s) => s,
                 Err(e) => {
                     return Ok(ToolOutput::failed(format!("request to {url} failed: {e}")));
                 }
             };
+            let tls_verified = send.tls_verified;
+            let tls_error = send.tls_error;
+            let resp = send.response;
+            if let Some(err) = &tls_error {
+                ctx.event(
+                    "warn",
+                    "tls",
+                    &format!(
+                        "{url}: strict TLS verification failed ({err}); retried with the diagnostic client, response is unverified"
+                    ),
+                    Some(json!({"url": url, "tls_verified": false})),
+                );
+                let _ = ctx.capture_protocol(
+                    "http_probe",
+                    &url,
+                    "strict TLS request",
+                    &format!("TLS verification failed: {err}"),
+                );
+            }
 
             let status = resp.status();
             let code = status.as_u16();
@@ -147,16 +166,30 @@ impl Tool for HttpProbe {
                 .iter()
                 .filter_map(|v| v.to_str().ok().map(|s| s.to_string()))
                 .collect();
-            let insecure_cookies: Vec<String> = cookies
+            let mut cookie_issues: Vec<String> = Vec::new();
+            for c in &cookies {
+                let lc = c.to_ascii_lowercase();
+                let name = c.split('=').next().unwrap_or("cookie").trim();
+                if !lc.contains("secure") {
+                    cookie_issues.push(format!("{name}: missing Secure"));
+                }
+                if !lc.contains("httponly") {
+                    cookie_issues.push(format!("{name}: missing HttpOnly"));
+                }
+                if !lc.contains("samesite") {
+                    cookie_issues.push(format!("{name}: missing SameSite"));
+                }
+            }
+            let insecure_cookies = cookies
                 .iter()
                 .filter(|c| {
                     let lc = c.to_ascii_lowercase();
                     lc.starts_with("jsessionid")
                         || !lc.contains("secure")
                         || !lc.contains("httponly")
+                        || !lc.contains("samesite")
                 })
-                .cloned()
-                .collect();
+                .count();
 
             let mut body = String::new();
             let mut body_bytes = 0usize;
@@ -219,7 +252,7 @@ impl Tool for HttpProbe {
 
             let elapsed = started.elapsed().as_millis() as u64;
             let summary = format!(
-                "{method} {url} -> {code} {} in {elapsed} ms{}{}",
+                "{method} {url} -> {code} {} in {elapsed} ms{}{}{}",
                 status.canonical_reason().unwrap_or(""),
                 if title.is_empty() {
                     String::new()
@@ -230,6 +263,11 @@ impl Tool for HttpProbe {
                     String::new()
                 } else {
                     format!(", missing {}", missing_security.join("/"))
+                },
+                if tls_verified {
+                    String::new()
+                } else {
+                    ", TLS CHAIN UNVERIFIED (diagnostic retry)".to_string()
                 }
             );
 
@@ -249,12 +287,16 @@ impl Tool for HttpProbe {
                     "body_bytes": body_bytes,
                     "body_truncated": body_truncated,
                     "title": title,
+                    "canary_verdict": ctx.canary_verdict(Some(&body)),
                     "security_headers_present": present_security,
                     "security_headers_missing": missing_security,
                     "cookies": cookies.len(),
-                    "insecure_cookies": insecure_cookies.len(),
+                    "insecure_cookies": insecure_cookies,
+                    "cookie_issues": cookie_issues,
                     "technologies": tech,
                     "duration_ms": elapsed,
+                    "tls_verified": tls_verified,
+                    "tls_error": tls_error,
                     "traffic_id": traffic_id,
                 }),
             ))

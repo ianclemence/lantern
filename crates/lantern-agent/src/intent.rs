@@ -210,7 +210,10 @@ pub fn infer_target(text: &str) -> Option<InferredTarget> {
     let scope_for = |host: &str| {
         let host = host.trim_end_matches('.').to_ascii_lowercase();
         if wants_subdomains && host.parse::<std::net::IpAddr>().is_err() {
-            format!("*.{host}")
+            // `*.www.example.com` covers only names below www and leaves the
+            // apex and siblings out. Fold www to the apex before widening.
+            let apex = host.strip_prefix("www.").unwrap_or(&host);
+            format!("{apex}, *.{apex}")
         } else {
             host
         }
@@ -916,10 +919,10 @@ mod tests {
     fn subdomain_language_widens_the_inferred_scope() {
         let host = infer_target("assess nida.go.tz and its subdomains").unwrap();
         assert_eq!(host.target, "nida.go.tz");
-        assert_eq!(host.scope, "*.nida.go.tz");
+        assert_eq!(host.scope, "nida.go.tz, *.nida.go.tz");
 
         let url = infer_target("test https://nida.go.tz/ and its subdomains").unwrap();
-        assert_eq!(url.scope, "*.nida.go.tz");
+        assert_eq!(url.scope, "nida.go.tz, *.nida.go.tz");
 
         let apex = infer_target("assess nida.go.tz").unwrap();
         assert_eq!(

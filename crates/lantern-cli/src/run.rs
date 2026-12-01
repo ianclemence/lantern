@@ -18,6 +18,10 @@ pub struct Args {
     pub rounds: usize,
     pub intent_turns: usize,
     pub noise_ms: u64,
+    pub canary: Option<String>,
+    pub test_accounts: Vec<String>,
+    pub tenants: Vec<String>,
+    pub max_requests_per_host: u32,
 }
 
 pub(crate) fn parse_roles(spec: Option<&str>) -> anyhow::Result<Vec<RoleId>> {
@@ -71,7 +75,11 @@ pub async fn run(config: Config, args: Args) -> anyhow::Result<()> {
     let mut opts = FlowOptions::new(&args.target, &scope)
         .offensive(args.offensive)
         .interactive(args.interactive)
-        .roles(roles);
+        .roles(roles)
+        .canary(args.canary.clone())
+        .test_accounts(args.test_accounts.clone())
+        .tenants(args.tenants.clone())
+        .max_requests_per_host(args.max_requests_per_host);
     opts.max_steps = args.steps;
     if args.autonomous {
         opts.autonomous = true;

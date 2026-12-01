@@ -92,8 +92,14 @@ impl Registry {
             Arc::new(crate::tools::http_probe::HttpProbe),
             Arc::new(crate::tools::http_request::HttpRequest),
             Arc::new(crate::tools::web_crawl::WebCrawl),
+            Arc::new(crate::tools::web_probe::SqliProbe),
+            Arc::new(crate::tools::web_probe::IdorProbe),
             Arc::new(crate::tools::js_analyze::JsAnalyze),
             Arc::new(crate::tools::tls_inspect::TlsInspect),
+            Arc::new(crate::tools::tls_probe::TlsVersions),
+            Arc::new(crate::tools::protocol_probe::PostgresProbe),
+            Arc::new(crate::tools::protocol_probe::SmtpProbe),
+            Arc::new(crate::tools::protocol_probe::TcpBanner),
             Arc::new(crate::tools::whois::Whois),
             Arc::new(crate::tools::triage::TriageFinding),
             Arc::new(crate::tools::dirb::DirBrute),
@@ -182,6 +188,18 @@ impl Registry {
         ctx: &ToolCtx,
     ) -> anyhow::Result<ToolOutput> {
         ctx.note_tool_call();
+        let cache_key = cache_key(name, &input);
+        if let Some(key) = &cache_key {
+            if let Some(hit) = ctx.cache_get(key) {
+                ctx.event(
+                    "info",
+                    "tool",
+                    &format!("{name}: cache hit (no new request)"),
+                    Some(json!({"tool": name, "cache": "hit"})),
+                );
+                return Ok(hit);
+            }
+        }
         let tool = self
             .get(name)
             .with_context(|| format!("unknown tool `{name}` (available: {:?})", self.names()))?;
@@ -194,6 +212,11 @@ impl Registry {
 
         tracing::info!(tool = name, args = %input, "executing tool");
         let out = tool.execute(input, ctx).await?;
+        if out.ok {
+            if let Some(key) = cache_key {
+                ctx.cache_put(key, out.clone());
+            }
+        }
         ctx.event(
             if out.ok { "info" } else { "warn" },
             "tool",
@@ -202,6 +225,27 @@ impl Registry {
         );
         Ok(out)
     }
+}
+
+/// Cache key for a deterministic read-only call. State-changing requests,
+/// injection probes, and relay checks are never cached: replaying a decision
+/// from a different time can turn a proof into a false one.
+fn cache_key(name: &str, input: &serde_json::Value) -> Option<String> {
+    let safe = match name {
+        "dns_lookup" | "port_scan" | "tls_inspect" | "tls_versions" | "http_probe"
+        | "postgres_probe" | "smtp_probe" | "tcp_banner" | "subdomain_enum" => true,
+        "http_request" => matches!(
+            input.get("method").and_then(|v| v.as_str()),
+            None | Some("GET") | Some("HEAD") | Some("OPTIONS")
+        ),
+        _ => false,
+    };
+    safe.then(|| {
+        format!(
+            "{name}|{}",
+            serde_json::to_string(input).unwrap_or_default()
+        )
+    })
 }
 
 #[cfg(test)]
@@ -239,6 +283,24 @@ mod tests {
         )
         .unwrap();
         (Registry::new(&config).unwrap(), ctx)
+    }
+
+    #[test]
+    fn only_deterministic_reads_are_cacheable() {
+        assert!(cache_key("dns_lookup", &json!({"host":"example.com"})).is_some());
+        assert!(cache_key("http_probe", &json!({"url":"https://example.com"})).is_some());
+        assert!(cache_key(
+            "http_request",
+            &json!({"url":"https://example.com","method":"GET"})
+        )
+        .is_some());
+        assert!(cache_key(
+            "http_request",
+            &json!({"url":"https://example.com","method":"POST"})
+        )
+        .is_none());
+        assert!(cache_key("sqli_probe", &json!({"url":"https://example.com"})).is_none());
+        assert!(cache_key("idor_probe", &json!({"url":"https://example.com"})).is_none());
     }
 
     #[test]

@@ -1,0 +1,285 @@
+//! `lantern probe` - one audited, scope-gated tool invocation.
+//!
+//! The operator-facing problem this solves: quick checks used to leave Lantern
+//! and run as bare `curl`, `nmap`, or `openssl`, which bypasses scope
+//! enforcement and the evidence trail. Every `probe` here creates a flow, runs
+//! exactly one native tool through the same registry the agent uses, prints the
+//! structured result with its `traffic_id`, and closes the flow. Nothing is
+//! silent and nothing is out of scope.
+
+use lantern_core::budget::Budget;
+use lantern_core::canary::Canary;
+use lantern_core::config::Config;
+use lantern_core::ids;
+use lantern_core::scope::Scope;
+use lantern_core::storage::Db;
+use lantern_tools::ctx::ToolCtx;
+use lantern_tools::registry::Registry;
+use serde_json::{json, Value};
+use std::sync::Arc;
+
+pub struct Args {
+    pub kind: String,
+    pub target: String,
+    pub port: Option<u16>,
+    pub ports: Option<String>,
+    pub scope: Option<String>,
+    pub offensive: bool,
+    pub send: Option<String>,
+    pub path: Option<String>,
+    pub user: Option<String>,
+    pub database: Option<String>,
+    pub relay: bool,
+    pub mail_from: Option<String>,
+    pub rcpt_to: Option<String>,
+    pub canary: Option<String>,
+    pub victim_cookie: Option<String>,
+    pub attacker_cookie: Option<String>,
+}
+
+fn authority(target: &str) -> String {
+    let after = target.split("://").nth(1).unwrap_or(target);
+    let host = after.split('/').next().unwrap_or(after);
+    host.rsplit('@').next().unwrap_or(host).to_string()
+}
+
+fn host_only(target: &str) -> String {
+    let a = authority(target);
+    if let Some(rest) = a.strip_prefix('[') {
+        return rest.split(']').next().unwrap_or(rest).to_string();
+    }
+    match a.rsplit_once(':') {
+        Some((h, p)) if !h.contains(':') && p.chars().all(|c| c.is_ascii_digit()) => h.to_string(),
+        _ => a,
+    }
+}
+
+fn tool_and_input(args: &Args) -> anyhow::Result<(&'static str, Value)> {
+    let host = host_only(&args.target);
+    let port = args.port;
+    let kind = args.kind.to_ascii_lowercase();
+    Ok(match kind.as_str() {
+        "http" => (
+            "http_probe",
+            json!({
+                "url": args.target,
+                "path": args.path.clone().unwrap_or_else(|| "/".into()),
+            }),
+        ),
+        "http-request" | "request" => (
+            "http_request",
+            json!({
+                "url": args.target,
+                "path": args.path.clone().unwrap_or_else(|| "/".into()),
+            }),
+        ),
+        "tls" | "cert" => (
+            "tls_inspect",
+            json!({"host": host, "port": port.unwrap_or(443)}),
+        ),
+        "tls-versions" | "versions" => (
+            "tls_versions",
+            json!({"host": host, "port": port.unwrap_or(443)}),
+        ),
+        "tcp" | "banner" => (
+            "tcp_banner",
+            json!({
+                "host": host,
+                "port": port.unwrap_or(80),
+                "send": args.send.clone().unwrap_or_default(),
+            }),
+        ),
+        "postgres" | "postgresql" | "pg" => (
+            "postgres_probe",
+            json!({
+                "host": host,
+                "port": port.unwrap_or(5432),
+                "user": args.user.clone().unwrap_or_else(|| "postgres".into()),
+                "database": args.database.clone().unwrap_or_else(|| args.user.clone().unwrap_or_else(|| "postgres".into())),
+            }),
+        ),
+        "smtp" => (
+            "smtp_probe",
+            json!({
+                "host": host,
+                "port": port.unwrap_or(25),
+                "relay": args.relay,
+                "mail_from": args.mail_from,
+                "rcpt_to": args.rcpt_to,
+            }),
+        ),
+        "ports" | "portscan" | "port-scan" => (
+            "port_scan",
+            json!({
+                "host": host,
+                "ports": args.ports.clone().unwrap_or_else(|| "1-65535".into()),
+                "timeout_ms": 400,
+                "concurrency": 128,
+            }),
+        ),
+        "subdomains" | "subdomain" => (
+            "subdomain_enum",
+            json!({"domain": host}),
+        ),
+        "sqli" | "sql-injection" => (
+            "sqli_probe",
+            json!({
+                "url": args.target,
+                "param": args.path.clone().unwrap_or_else(|| "value".into()),
+            }),
+        ),
+        "idor" => (
+            "idor_probe",
+            json!({
+                "url": args.target,
+                "victim_cookie": args.victim_cookie.clone().unwrap_or_default(),
+                "attacker_cookie": args.attacker_cookie.clone().unwrap_or_default(),
+            }),
+        ),
+        other => anyhow::bail!(
+            "unknown probe kind `{other}` (http, http-request, tls, tls-versions, tcp, ports, subdomains, sqli, idor, postgres, smtp)"
+        ),
+    })
+}
+
+pub async fn run(config: Config, args: Args) -> anyhow::Result<()> {
+    let scope_spec = args
+        .scope
+        .clone()
+        .unwrap_or_else(|| Scope::suggest_for_host(&args.target));
+    for warning in Scope::warnings(&scope_spec) {
+        eprintln!("scope warning: {warning}");
+    }
+    let scope = Arc::new(Scope::parse(&scope_spec)?);
+    if !scope.allows(&authority(&args.target)) && !scope.allows(&host_only(&args.target)) {
+        anyhow::bail!(
+            "target {} is outside --scope {}",
+            args.target,
+            scope.render()
+        );
+    }
+
+    let db = Arc::new(Db::open(&config.paths.db())?);
+    let flow_id = ids::new_flow();
+    let options = json!({
+        "mode": "probe",
+        "kind": args.kind,
+        "offensive": args.offensive,
+    });
+    db.create_flow(&flow_id, &args.target, &scope.render(), &options)?;
+    db.set_flow_status(&flow_id, "running")?;
+
+    let budget = Budget::new(config.data_cap_bytes, 0);
+    let ctx = ToolCtx::new(
+        Arc::new(config.clone()),
+        db.clone(),
+        Arc::new(budget),
+        scope,
+        Some(flow_id.clone()),
+        args.offensive,
+    )?;
+    if let Some(marker) = &args.canary {
+        ctx.set_canary(Canary::new(marker.clone())?);
+    }
+    ctx.event(
+        "info",
+        "probe",
+        &format!("audited probe started: {} {}", args.kind, args.target),
+        Some(json!({"kind": args.kind, "target": args.target})),
+    );
+
+    let (tool, input) = tool_and_input(&args)?;
+    let registry = Registry::new(&config)?;
+    let result = registry.execute(tool, input, &ctx).await;
+    let outcome = match result {
+        Ok(out) => {
+            println!("{}", serde_json::to_string_pretty(&out.data)?);
+            println!(
+                "\nflow: {}\ntool: {}\nok: {}\nsummary: {}\ntraffic_id: {}",
+                flow_id,
+                tool,
+                out.ok,
+                out.summary,
+                out.data
+                    .get("traffic_id")
+                    .and_then(Value::as_i64)
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "-".into())
+            );
+            if out.ok {
+                0
+            } else {
+                2
+            }
+        }
+        Err(e) => {
+            ctx.event("error", "probe", &format!("{tool}: {e}"), None);
+            eprintln!("probe failed: {e}");
+            1
+        }
+    };
+    db.set_flow_status(&flow_id, if outcome == 0 { "completed" } else { "failed" })?;
+    if outcome != 0 {
+        std::process::exit(outcome);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(kind: &str, target: &str) -> Args {
+        Args {
+            kind: kind.into(),
+            target: target.into(),
+            port: None,
+            ports: None,
+            scope: None,
+            offensive: false,
+            send: None,
+            path: None,
+            user: None,
+            database: None,
+            relay: false,
+            mail_from: None,
+            rcpt_to: None,
+            canary: None,
+            victim_cookie: None,
+            attacker_cookie: None,
+        }
+    }
+
+    #[test]
+    fn derives_host_and_scope_from_urls_and_ports() {
+        assert_eq!(host_only("https://www.example.com/x"), "www.example.com");
+        assert_eq!(host_only("example.com:8443"), "example.com");
+        assert_eq!(host_only("http://10.0.0.1:8001/"), "10.0.0.1");
+        assert_eq!(host_only("http://[::1]:8001/"), "::1");
+    }
+
+    #[test]
+    fn maps_each_kind_to_one_tool() {
+        let cases = [
+            ("http", "http_probe"),
+            ("tls", "tls_inspect"),
+            ("tls-versions", "tls_versions"),
+            ("tcp", "tcp_banner"),
+            ("ports", "port_scan"),
+            ("subdomains", "subdomain_enum"),
+            ("sqli", "sqli_probe"),
+            ("idor", "idor_probe"),
+            ("postgres", "postgres_probe"),
+            ("smtp", "smtp_probe"),
+        ];
+        for (kind, tool) in cases {
+            let (got, _) = tool_and_input(&args(kind, "https://example.com/")).unwrap();
+            assert_eq!(got, tool, "kind {kind}");
+        }
+    }
+
+    #[test]
+    fn unknown_kind_is_rejected() {
+        assert!(tool_and_input(&args("nope", "example.com")).is_err());
+    }
+}

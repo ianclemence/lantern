@@ -90,11 +90,13 @@ fn the_fixed_overhead_of_a_call_stays_small() {
     // drift. The pentester also gained the skill index and `skill_load` (the
     // audit and reverse-engineering methodologies are core to its mission).
     // The 0.6.0 operating contract (scope, working loop, evidence standard,
-    // untrusted tool output, communication) adds ~500 tokens per role; 5,600
-    // keeps that growth bounded while leaving the whole working set available
-    // for the conversation.
+    // untrusted tool output, communication) adds ~500 tokens per role; the
+    // native protocol/web probes (postgres_probe, smtp_probe, tcp_banner,
+    // tls_versions, sqli_probe, idor_probe) are real capability and add their
+    // schemas only to the pentester. 7,000 keeps the fixed prefix bounded
+    // while leaving the working set available for the conversation.
     assert!(
-        worst <= 5_600,
+        worst <= 7_000,
         "the fixed overhead of a call is now {worst} tokens - either shrink the \
          prompts, narrow a role's focus, or move LANTERN_TOKEN_BUDGET"
     );

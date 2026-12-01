@@ -4,6 +4,65 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.6.9] - 2026-12-01
+
+### Added
+
+- **Native non-HTTP probes with captured evidence.** `postgres_probe` negotiates
+  TLS, sends a StartupMessage, and records the authentication method
+  (SCRAM/MD5/cleartext), mechanism list, server error, and certificate as a
+  traffic row. `smtp_probe` records banner, EHLO capabilities, STARTTLS, AUTH
+  mechanisms, and an optional single `MAIL FROM`/`RCPT TO` relay check (never
+  `DATA`). `tcp_banner` captures an arbitrary TCP transcript. Every probe prints
+  a `traffic_id`.
+- **Version-pinned TLS probing.** `tls_versions` sends a ClientHello pinned to
+  SSLv3/TLS 1.0/1.1/1.2/1.3 and reports server refusal separately from client
+  policy, plus the negotiated cipher and chain result. `tls_inspect` now reports
+  the negotiated version, cipher, and whether the presented chain validates.
+- **Audited single-probe CLI.** `lantern probe <kind> <target>` creates a flow,
+  runs one registry tool through the same scope/offensive gates, prints its
+  structured result and `traffic_id`, and closes the flow. Kinds: `http`,
+  `http-request`, `tls`, `tls-versions`, `tcp`, `ports`, `subdomains`, `sqli`,
+  `idor`, `postgres`, `smtp`.
+- **Canary and test-account mode.** `--canary`, `--test-account`, and
+  `--tenant` are stored with the flow and shown to the planner. `http_probe` and
+  `http_request` report a canary verdict; `idor_probe` proves access only after
+  the victim session returns the marker; `sqli_probe` accepts a canary payload.
+- **Deterministic SQLi and IDOR proofs.** `sqli_probe` compares baseline,
+  quote, boolean true/false, time, and canary with controls; a generic 500 is a
+  symptom, not injection. `idor_probe` is a two-session check that refuses to
+  run without a canary.
+- **Trusted HTTP transport diagnostics.** A strict TLS failure retries once with
+  an explicitly marked diagnostic client, so an incomplete chain no longer
+  blocks every app-layer test. The response carries `tls_verified=false` and the
+  exact error.
+- **DNS fallback for subdomain enumeration.** A certificate-transparency outage
+  no longer fails the tool: a fixed set of common labels is resolved and the
+  result records both sources and the CT error.
+
+### Fixed
+
+- **Goal decomposition no longer truncates the directive at 250 tokens.** Every
+  explicit `host:port` and named vulnerability class becomes a mandatory goal,
+  and a model summary cannot drop the 8001/5432 task.
+- **Reports separate findings from limitations and engine warnings.** An
+  abandoned goal reads `blocked — retest required`; a connection/TLS failure is
+  a limitation; zero findings without an app-layer exchange says "surface not
+  reached — not a security verdict"; a report now shows an attack path for
+  findings sharing a host and a "what was ruled out / unverified" section.
+- **Evidence redaction.** Captured request/response text masks assignment
+  secrets, bearer/basic credentials, and private-key blocks while preserving
+  structural values such as `DEBUG = True` and database names.
+- **Scope hygiene.** Inferred scopes fold `www` to the apex and include both the
+  apex and wildcard, so `*.www.example.com` is no longer produced. Explicit
+  narrow wildcards emit a warning.
+- **Planner and cost control.** Intents are deduplicated on a normalized key;
+  deterministic read-only tools are memoized per flow; a per-host request
+  budget can be set with `--max-requests-per-host`.
+- **Finding dedup classes.** Django debug disclosure, public database ports,
+  source maps, directory listings, exposed admin, insecure cookies, and invalid
+  TLS chains now collapse to their issue class.
+
 ## [0.6.8] - 2026-12-01
 
 ### Fixed

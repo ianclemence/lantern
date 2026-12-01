@@ -18,14 +18,17 @@ pub mod js_analyze;
 pub mod knowledge;
 pub mod plan;
 pub mod port_scan;
+pub mod protocol_probe;
 pub mod search;
 pub mod secret_scan;
 pub mod skills;
 pub mod subdomains;
 pub mod tls_inspect;
+pub mod tls_probe;
 pub mod triage;
 pub mod waf_fingerprint;
 pub mod web_crawl;
+pub mod web_probe;
 pub mod whois;
 pub mod wordlist;
 

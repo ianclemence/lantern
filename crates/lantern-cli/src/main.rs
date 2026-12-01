@@ -10,6 +10,7 @@ mod hunt;
 mod markdown;
 mod misc;
 mod prefs;
+mod probe;
 mod run;
 mod setup;
 mod update;
@@ -92,6 +93,18 @@ enum Cmd {
         /// Minimum spacing between tool calls to one host, in milliseconds
         #[arg(long, default_value_t = 200)]
         noise_ms: u64,
+        /// Canary marker proving data access without reading a real record
+        #[arg(long)]
+        canary: Option<String>,
+        /// Test-account label (repeatable). Never a password.
+        #[arg(long = "test-account")]
+        test_accounts: Vec<String>,
+        /// Test tenant label (repeatable)
+        #[arg(long)]
+        tenants: Vec<String>,
+        /// Hard ceiling on HTTP requests to one host (0 = unlimited)
+        #[arg(long, default_value_t = 0)]
+        max_requests_per_host: u32,
     },
     /// Conversational terminal over the assessment flow
     Chat {
@@ -211,6 +224,53 @@ enum Cmd {
         dry_run: bool,
         #[arg(long)]
         steps: Option<usize>,
+    },
+    /// Run one audited, scope-gated probe and print its traffic id
+    Probe {
+        /// http, http-request, tls, tls-versions, tcp, ports, subdomains, sqli, idor, postgres, or smtp
+        kind: String,
+        /// URL or host (may include :port)
+        target: String,
+        /// Port override for non-HTTP probes
+        #[arg(long)]
+        port: Option<u16>,
+        /// Port range for `probe ports`, e.g. 1-65535 or 1-1024,443
+        #[arg(long)]
+        ports: Option<String>,
+        /// Comma-separated scope; defaults to the target host
+        #[arg(long)]
+        scope: Option<String>,
+        /// Allow active probes (SMTP relay check, state-changing HTTP)
+        #[arg(long)]
+        offensive: bool,
+        /// Bytes to send for tcp probes (supports \r\n, \xNN)
+        #[arg(long)]
+        send: Option<String>,
+        /// Path for HTTP probes
+        #[arg(long)]
+        path: Option<String>,
+        /// PostgreSQL user to announce
+        #[arg(long)]
+        user: Option<String>,
+        /// PostgreSQL database to announce
+        #[arg(long)]
+        database: Option<String>,
+        /// SMTP relay check (needs --offensive, --mail-from and --rcpt-to)
+        #[arg(long)]
+        relay: bool,
+        #[arg(long)]
+        mail_from: Option<String>,
+        #[arg(long)]
+        rcpt_to: Option<String>,
+        /// Canary marker for data-access proof
+        #[arg(long)]
+        canary: Option<String>,
+        /// Victim session cookie for `probe idor`
+        #[arg(long)]
+        victim_cookie: Option<String>,
+        /// Attacker session cookie for `probe idor`
+        #[arg(long)]
+        attacker_cookie: Option<String>,
     },
     /// Apply the seven-question gate to a candidate finding (JSON file or stdin)
     Triage {
@@ -600,6 +660,9 @@ struct PromptInvocation {
     rounds: usize,
     intent_turns: usize,
     noise_ms: u64,
+    canary: Option<String>,
+    test_accounts: Vec<String>,
+    tenants: Vec<String>,
 }
 
 /// Parse `lantern <instruction> [flags]`. The instruction is every bare word
@@ -631,6 +694,9 @@ fn prompt_invocation(argv: &[String]) -> Option<PromptInvocation> {
         rounds: 6,
         intent_turns: 8,
         noise_ms: 200,
+        canary: None,
+        test_accounts: Vec::new(),
+        tenants: Vec::new(),
     };
     let mut words = Vec::new();
     let mut i = 1;
@@ -670,6 +736,17 @@ fn prompt_invocation(argv: &[String]) -> Option<PromptInvocation> {
                 inv.noise_ms = value("--noise-ms")
                     .and_then(|v| v.parse().ok())
                     .unwrap_or(200)
+            }
+            "--canary" => inv.canary = value("--canary"),
+            "--test-account" => {
+                if let Some(v) = value("--test-account") {
+                    inv.test_accounts.push(v);
+                }
+            }
+            "--tenant" | "--tenants" => {
+                if let Some(v) = value(flag) {
+                    inv.tenants.push(v);
+                }
             }
             "--file" => inv.file = value("--file").map(PathBuf::from),
             "--target" => inv.target = value("--target"),
@@ -745,6 +822,9 @@ async fn real_main() -> anyhow::Result<()> {
                 rounds: inv.rounds,
                 intent_turns: inv.intent_turns,
                 noise_ms: inv.noise_ms,
+                canary: inv.canary,
+                test_accounts: inv.test_accounts,
+                tenants: inv.tenants,
             },
         )
         .await;
@@ -808,6 +888,47 @@ async fn real_main() -> anyhow::Result<()> {
                 offensive,
                 steps,
                 dry_run,
+            )
+            .await?
+        }
+        Cmd::Probe {
+            kind,
+            target,
+            port,
+            ports,
+            scope,
+            offensive,
+            send,
+            path,
+            user,
+            database,
+            relay,
+            mail_from,
+            rcpt_to,
+            canary,
+            victim_cookie,
+            attacker_cookie,
+        } => {
+            probe::run(
+                config.clone(),
+                probe::Args {
+                    kind,
+                    target,
+                    port,
+                    ports,
+                    scope,
+                    offensive,
+                    send,
+                    path,
+                    user,
+                    database,
+                    relay,
+                    mail_from,
+                    rcpt_to,
+                    canary,
+                    victim_cookie,
+                    attacker_cookie,
+                },
             )
             .await?
         }
@@ -943,6 +1064,9 @@ async fn real_main() -> anyhow::Result<()> {
         },
         cmd => {
             match cmd {
+                Cmd::Probe { .. } => {
+                    unreachable!("probe is dispatched before the fallback match")
+                }
                 Cmd::Run {
                     target,
                     scope,
@@ -956,6 +1080,10 @@ async fn real_main() -> anyhow::Result<()> {
                     rounds,
                     intent_turns,
                     noise_ms,
+                    canary,
+                    test_accounts,
+                    tenants,
+                    max_requests_per_host,
                 } => {
                     config.offensive = config.offensive || offensive;
                     run::run(
@@ -973,6 +1101,10 @@ async fn real_main() -> anyhow::Result<()> {
                             rounds,
                             intent_turns,
                             noise_ms,
+                            canary,
+                            test_accounts,
+                            tenants,
+                            max_requests_per_host,
                         },
                     )
                     .await?;

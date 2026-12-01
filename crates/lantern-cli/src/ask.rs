@@ -33,6 +33,9 @@ pub struct Args {
     pub rounds: usize,
     pub intent_turns: usize,
     pub noise_ms: u64,
+    pub canary: Option<String>,
+    pub test_accounts: Vec<String>,
+    pub tenants: Vec<String>,
 }
 
 /// Anything far beyond a long framework prompt is a paste accident, not an
@@ -116,7 +119,10 @@ fn resolve_route(
     let scope = scope
         .or_else(|| inferred.as_ref().map(|t| t.scope.clone()))
         .or_else(|| intent::infer_target(&target).map(|t| t.scope))
-        .unwrap_or_else(|| target.clone());
+        .unwrap_or_else(|| lantern_core::scope::Scope::suggest_for_host(&target));
+    for warning in lantern_core::scope::Scope::warnings(&scope) {
+        eprintln!("scope warning: {warning}");
+    }
     if inferred.is_some() && target.len() > 0 {
         println!("target {target} · scope {scope} (inferred; --target/--scope override)");
     }
@@ -220,7 +226,10 @@ pub async fn run(config: Config, args: Args) -> anyhow::Result<()> {
     let mut opts = FlowOptions::new(&target, &scope)
         .offensive(effective_offensive)
         .interactive(args.interactive)
-        .roles(roles);
+        .roles(roles)
+        .canary(args.canary.clone())
+        .test_accounts(args.test_accounts.clone())
+        .tenants(args.tenants.clone());
     opts.max_steps = args.steps;
     opts.extra_steps = step_boosts;
     opts.engagement_profile = parsed.engagement_profile;

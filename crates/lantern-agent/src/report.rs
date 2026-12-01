@@ -18,6 +18,105 @@ fn severity_order(s: &str) -> u8 {
     }
 }
 
+/// How a non-info event is presented. A dead host or a blocked path is a
+/// limitation of the assessment, not an engine problem; mixing the two made
+/// real findings unreadable (NMB C).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EventClass {
+    Limitation,
+    EngineWarning,
+}
+
+/// Classify a warning/error event. Connectivity and environment failures are
+/// limitations; tool, provider, and internal failures are engine warnings.
+pub fn classify_event(level: &str, message: &str) -> Option<EventClass> {
+    if level == "info" {
+        return None;
+    }
+    let m = message.to_ascii_lowercase();
+    const LIMITATION: &[&str] = &[
+        "error sending request",
+        "timed out",
+        "timeout",
+        "connection refused",
+        "connection reset",
+        "connection closed",
+        "could not resolve",
+        "dns",
+        "no route",
+        "network is unreachable",
+        "certificate",
+        "tls",
+        "handshake",
+        "host seems down",
+        "no protocols available",
+        "resolver",
+        "no dig",
+        "no host",
+        "smtp block",
+        "isp smtp",
+    ];
+    if LIMITATION.iter().any(|p| m.contains(p)) {
+        return Some(EventClass::Limitation);
+    }
+    const ENGINE: &[&str] = &[
+        "not installed",
+        "missing",
+        "unknown tool",
+        "provider",
+        "api key",
+        "panicked",
+        "internal error",
+        "exit code",
+        "exit some(",
+        "failed to run",
+    ];
+    if ENGINE.iter().any(|p| m.contains(p)) {
+        return Some(EventClass::EngineWarning);
+    }
+    // Unknown non-info events stay visible as engine warnings rather than
+    // being silently dropped.
+    Some(EventClass::EngineWarning)
+}
+
+fn display_goal_status(status: &str) -> &str {
+    match status {
+        "abandoned" => "blocked — retest required",
+        other => other,
+    }
+}
+
+/// Did this capture reach an application, or only a TLS/edge error page?
+/// A plaintext request to port 443 returns a 362-byte Apache mod_ssl 400:
+/// counting that as "the app answered" is the exact false comfort the NMB
+/// report warned about.
+fn is_app_layer_exchange(t: &TrafficEvidence) -> bool {
+    if t.method == "TLS" || t.method == "PROTO" || t.status <= 0 {
+        return false;
+    }
+    if t.status == 400 && t.response_bytes < 1_000 {
+        return false;
+    }
+    true
+}
+
+/// Host part of an asset (`http://h:8001/` -> `h`), used to group findings
+/// that an attacker reaches from the same asset.
+fn asset_host(asset: &str) -> String {
+    let after = asset.split("://").nth(1).unwrap_or(asset);
+    let authority = after.split('/').next().unwrap_or(after);
+    let authority = authority.rsplit('@').next().unwrap_or(authority);
+    if let Some(rest) = authority.strip_prefix('[') {
+        return rest.split(']').next().unwrap_or(rest).to_ascii_lowercase();
+    }
+    match authority.rsplit_once(':') {
+        Some((h, p)) if !h.contains(':') && p.chars().all(|c| c.is_ascii_digit()) => {
+            h.to_ascii_lowercase()
+        }
+        _ => authority.trim_end_matches('.').to_ascii_lowercase(),
+    }
+}
+
 /// Render the full markdown report for a flow.
 pub fn build(db: &Db, flow_id: &str) -> anyhow::Result<String> {
     let flow = db
@@ -57,6 +156,32 @@ pub fn build(db: &Db, flow_id: &str) -> anyhow::Result<String> {
     s.push_str(&format!("- Target: `{}`\n", flow.target));
     s.push_str(&format!("- Scope: `{}`\n", flow.scope));
     s.push_str(&format!("- Status: {}\n", flow.status));
+    let offensive = flow
+        .options
+        .get("offensive")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    s.push_str(&format!(
+        "- Mode: {}\n",
+        if offensive {
+            "offensive (active testing enabled)"
+        } else {
+            "observational (no active exploitation)"
+        }
+    ));
+    let canary = flow
+        .options
+        .get("canary_configured")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    s.push_str(&format!(
+        "- Canary: {}\n",
+        if canary {
+            "configured — data-access proof uses the operator marker only"
+        } else {
+            "not configured — object/database access cannot be proven"
+        }
+    ));
     s.push_str(&format!(
         "- Started: {}\n",
         timeutil::rfc3339(flow.created_at)
@@ -77,7 +202,23 @@ pub fn build(db: &Db, flow_id: &str) -> anyhow::Result<String> {
         s.push_str("> **Active testing was enabled for this flow** (`--offensive`).\n\n");
     }
 
+    let traffic = db.traffic_for_flow(flow_id, 100).unwrap_or_default();
     s.push_str("## Summary\n\n");
+    let app_exchanges = traffic.iter().filter(|t| is_app_layer_exchange(t)).count();
+    if findings.is_empty() {
+        if app_exchanges == 0 {
+            s.push_str(
+                "**Surface not reached — 0 confirmed findings (not a security verdict).** \
+                 No application-layer response was captured, so absent findings mean the \
+                 assessment could not test the surface, not that the target is secure.\n\n",
+            );
+        } else {
+            s.push_str(
+                "**0 confirmed findings.** The surface was reached; absence of a finding \
+                 is not proof of security, and blocked or untested goals are listed below.\n\n",
+            );
+        }
+    }
     // Counters recorded when the flow finished. Flows that predate them fall
     // back to what the rows can actually show: child processes and stages.
     let steps = flow
@@ -114,8 +255,13 @@ pub fn build(db: &Db, flow_id: &str) -> anyhow::Result<String> {
         String::new()
     };
     s.push_str(&format!(
-        "{} finding(s), {} tool invocation(s), {} model step(s){}.\n\n",
+        "{} {}, {} tool invocation(s), {} model step(s){}.\n\n",
         findings.len(),
+        if findings.is_empty() {
+            "confirmed finding(s)"
+        } else {
+            "finding(s)"
+        },
         invocations,
         steps,
         tokens,
@@ -134,7 +280,6 @@ pub fn build(db: &Db, flow_id: &str) -> anyhow::Result<String> {
 
     let goals = db.goals_for_flow(flow_id).unwrap_or_default();
     let assets = db.assets_for_flow(flow_id).unwrap_or_default();
-    let traffic = db.traffic_for_flow(flow_id, 100).unwrap_or_default();
     if !goals.is_empty() {
         let proven = goals.iter().filter(|g| g.status == "proven").count();
         s.push_str(&format!(
@@ -153,7 +298,7 @@ pub fn build(db: &Db, flow_id: &str) -> anyhow::Result<String> {
             s.push_str(&format!(
                 "| {} | {} | {} | {} |\n",
                 g.id,
-                g.status,
+                display_goal_status(&g.status),
                 g.text.replace('|', "/"),
                 g.proof.as_deref().unwrap_or("-").replace('|', "/")
             ));
@@ -364,16 +509,140 @@ pub fn build(db: &Db, flow_id: &str) -> anyhow::Result<String> {
         s.push('\n');
     }
 
-    s.push_str("## Notable events\n\n");
-    let notable: Vec<_> = events
+    // A chain is only shown when two findings share the same host; this is not
+    // an invented exploit path, it is the set of issues an attacker can reach
+    // from one asset.
+    if findings.len() >= 2 {
+        let mut by_host: HashMap<String, Vec<&lantern_core::storage::models::Finding>> =
+            HashMap::new();
+        for f in &findings {
+            by_host.entry(asset_host(&f.asset)).or_default().push(f);
+        }
+        let chains: Vec<(&String, &Vec<&lantern_core::storage::models::Finding>)> =
+            by_host.iter().filter(|(_, v)| v.len() >= 2).collect();
+        if !chains.is_empty() {
+            s.push_str("## Attack path\n\n");
+            for (host, items) in chains {
+                s.push_str(&format!("**{host}**\n\n"));
+                for (i, f) in items.iter().enumerate() {
+                    let arrow = if i == 0 { "-" } else { "  →" };
+                    s.push_str(&format!(
+                        "{arrow} [{}] {} (`{}`)\n",
+                        f.severity,
+                        f.title.replace('\n', " "),
+                        f.asset
+                    ));
+                }
+                s.push('\n');
+            }
+        }
+    }
+
+    // What was actually ruled out is as important as what was found: it keeps
+    // a reader from treating an untested path as clean.
+    let facts = db
+        .nodes_for_flow(flow_id, Some("fact"), Some("confirmed"), 200)
+        .unwrap_or_default();
+    let mut ruled_out = Vec::new();
+    let mut unverified = Vec::new();
+    for f in &facts {
+        let t = f.title.to_ascii_lowercase();
+        if t.contains("limitation")
+            || t.contains("unconfirmed")
+            || t.contains("could not")
+            || t.contains("not tested")
+            || t.contains("undetermined")
+            || t.contains("unanswered")
+        {
+            unverified.push(f.title.clone());
+        } else if t.starts_with("no ")
+            || t.contains("not found")
+            || t.contains("absent")
+            || t.contains("not injectable")
+            || t.contains("not vulnerable")
+            || t.contains("does not exist")
+        {
+            ruled_out.push(f.title.clone());
+        }
+    }
+    if !ruled_out.is_empty() || !unverified.is_empty() {
+        s.push_str("## What was ruled out\n\n");
+        if ruled_out.is_empty() {
+            s.push_str(
+                "_No check produced a negative result that can be stated as ruled out._\n\n",
+            );
+        } else {
+            for r in ruled_out.iter().take(30) {
+                s.push_str(&format!("- {r}\n"));
+            }
+            s.push('\n');
+        }
+        if !unverified.is_empty() {
+            s.push_str("### Unverified / needs retest\n\n");
+            for u in unverified.iter().take(30) {
+                s.push_str(&format!("- {u}\n"));
+            }
+            s.push('\n');
+        }
+    }
+
+    // Limitations first: a blocked transport or unreachable host gates most of
+    // the engagement and must not be buried under tool noise.
+    let mut limitations: Vec<String> = Vec::new();
+    for g in &goals {
+        if g.status == "abandoned" {
+            let proof = g
+                .proof
+                .as_deref()
+                .map(|p| lantern_core::text_clip(p, 80))
+                .unwrap_or_else(|| "no proof recorded".into());
+            limitations.push(format!("goal #{} blocked — retest required: {proof}", g.id));
+        }
+    }
+    let mut seen_limits = std::collections::HashSet::new();
+    for e in &events {
+        if classify_event(&e.level, &e.message) == Some(EventClass::Limitation) {
+            let key = e.message.chars().take(120).collect::<String>();
+            if seen_limits.insert(key) {
+                limitations.push(format!(
+                    "`{}` {} — {}",
+                    timeutil::rfc3339(e.ts),
+                    e.level,
+                    e.message
+                ));
+            }
+        }
+    }
+    s.push_str("## Limitations\n\n");
+    if limitations.is_empty() {
+        s.push_str("_No blocked paths or connectivity failures were recorded._\n\n");
+    } else {
+        s.push_str(
+            "These are limits of the assessment, not findings. A blocked path means the \
+             result is unverified; it must not be read as \"secure\".\n\n",
+        );
+        for l in limitations.iter().take(30) {
+            s.push_str(&format!("- {l}\n"));
+        }
+        if limitations.len() > 30 {
+            s.push_str(&format!(
+                "- …and {} more (see events)\n",
+                limitations.len() - 30
+            ));
+        }
+        s.push('\n');
+    }
+
+    s.push_str("## Engine warnings\n\n");
+    let engine: Vec<_> = events
         .iter()
-        .filter(|e| e.level != "info")
+        .filter(|e| classify_event(&e.level, &e.message) == Some(EventClass::EngineWarning))
         .take(50)
         .collect();
-    if notable.is_empty() {
-        s.push_str("_No warnings or errors._\n");
+    if engine.is_empty() {
+        s.push_str("_No tool, provider, or internal warnings._\n");
     } else {
-        for e in notable {
+        for e in engine {
             s.push_str(&format!(
                 "- `{}` {} — {}\n",
                 timeutil::rfc3339(e.ts),
@@ -495,6 +764,85 @@ mod tests {
         let (_c, db, _) = fixture();
         let err = build(&db, "flw_missing").unwrap_err();
         assert!(err.to_string().contains("no such flow"));
+    }
+
+    #[test]
+    fn asset_host_groups_ports_and_paths() {
+        assert_eq!(asset_host("http://jxr:8001/"), "jxr");
+        assert_eq!(asset_host("jxr:5432"), "jxr");
+        assert_eq!(asset_host("https://[::1]:443/x"), "::1");
+        assert_eq!(asset_host("Example.COM."), "example.com");
+    }
+
+    #[test]
+    fn a_mod_ssl_400_is_not_the_application_layer() {
+        let mut t = TrafficEvidence {
+            id: 1,
+            flow_id: "flw".into(),
+            node_id: None,
+            source: "http_probe".into(),
+            method: "GET".into(),
+            url: "http://www.example.com:443/".into(),
+            request_headers: serde_json::json!({}),
+            request_body: String::new(),
+            status: 400,
+            response_headers: serde_json::json!({}),
+            response_body: String::new(),
+            content_type: "text/html".into(),
+            request_hash: String::new(),
+            response_hash: String::new(),
+            request_bytes: 0,
+            response_bytes: 362,
+            truncated: false,
+            created_at: 0,
+        };
+        assert!(!is_app_layer_exchange(&t));
+        t.response_bytes = 61_000; // a real Django debug page
+        assert!(is_app_layer_exchange(&t));
+        t.status = 200;
+        t.response_bytes = 100;
+        assert!(is_app_layer_exchange(&t));
+        t.method = "TLS".into();
+        assert!(!is_app_layer_exchange(&t));
+    }
+
+    #[test]
+    fn classifies_limitations_separately_from_engine_warnings() {
+        assert_eq!(
+            classify_event(
+                "warn",
+                "http_request: request to https://x/ failed: error sending request"
+            ),
+            Some(EventClass::Limitation)
+        );
+        assert_eq!(
+            classify_event("warn", "connect to host:5432 timed out"),
+            Some(EventClass::Limitation)
+        );
+        assert_eq!(
+            classify_event(
+                "warn",
+                "testssl.sh aborted: no dig/host/drill/nslookup present"
+            ),
+            Some(EventClass::Limitation)
+        );
+        assert_eq!(
+            classify_event("error", "provider api key missing"),
+            Some(EventClass::EngineWarning)
+        );
+        assert_eq!(classify_event("info", "anything"), None);
+        assert_eq!(
+            display_goal_status("abandoned"),
+            "blocked — retest required"
+        );
+    }
+
+    #[test]
+    fn zero_findings_without_http_is_not_a_security_verdict() {
+        let (config, db, flow_id) = fixture();
+        let text = build(&db, &flow_id).unwrap();
+        assert!(text.contains("Surface not reached"), "{text}");
+        assert!(text.contains("not a security verdict"));
     }
 
     #[test]
