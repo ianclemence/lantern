@@ -205,9 +205,13 @@ fn probe_storage_scaling() {
 
     let t = Instant::now();
     db.delete_flow(FLOW).unwrap();
-    println!(
-        "delete_flow (cascade)     {:9.2} ms",
-        t.elapsed().as_secs_f64() * 1_000.0
+    let delete_ms = t.elapsed().as_secs_f64() * 1_000.0;
+    println!("delete_flow (explicit)    {delete_ms:9.2} ms");
+    // Cascade-per-row was ~172 ms; explicit child deletes with FK suspended
+    // are ~49 ms. 100 ms leaves headroom for slower disks.
+    assert!(
+        delete_ms < 100.0,
+        "delete_flow regressed to {delete_ms:.1} ms"
     );
     let _ = std::fs::remove_dir_all(root);
 }

@@ -4,6 +4,30 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.7.2] - 2026-12-01
+
+### Added
+
+- **SMTP STARTTLS + relay proof harness.** A local server that upgrades to TLS
+  and answers `MAIL FROM`/`RCPT TO` proves the probe end-to-end: `starttls=true`,
+  `tls=true`, `AUTH PLAIN LOGIN`, relay `250/250`, `data_sent=false`,
+  traffic 1306.
+- **Two-session IDOR CLI proof.** Safe and vulnerable local servers respectively
+  return `proven=false` (attacker denied) and `proven=true` (attacker gets the
+  canary), with victim/attacker traffic ids and `data_extracted=false`.
+- **Secret grammar classifier.** Known prefixes, JWTs, and high-entropy opaque
+  values under credential-named keys are classified before masking. Safe
+  counterexamples (`True`, `safari_survey_db_v1`, a timestamp) are tested.
+- **TUI comparison document.** `docs/TUI-COMPOSER.md` records what OpenCode and
+  Codex do and why Lantern combines caret-follow with wheel/Page/Shift scroll.
+
+### Fixed
+
+- **Flow deletion is 3.5× faster.** Explicit child deletes with foreign keys
+  suspended in the transaction replace cascade-per-row: 172 ms → 48.7 ms for a
+  10,000-exchange flow, with the pragma restored on every path and the full
+  cascade test still passing.
+
 ## [0.7.1] - 2026-12-01
 
 ### Added

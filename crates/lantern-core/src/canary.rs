@@ -16,6 +16,128 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Token-shaped secret classes. This is a grammar, not a single regex: a
+/// known provider prefix, a JWT, or an opaque high-entropy value after a
+/// credential-named key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecretClass {
+    KnownPrefix,
+    Jwt,
+    HighEntropy,
+    NotSecret,
+}
+
+pub fn shannon_entropy(token: &str) -> f64 {
+    if token.is_empty() {
+        return 0.0;
+    }
+    let mut counts = std::collections::HashMap::new();
+    for b in token.bytes() {
+        *counts.entry(b).or_insert(0usize) += 1;
+    }
+    let len = token.len() as f64;
+    counts
+        .values()
+        .map(|&n| {
+            let p = n as f64 / len;
+            -p * p.log2()
+        })
+        .sum()
+}
+
+fn has_class(token: &str, class: fn(u8) -> bool) -> bool {
+    token.bytes().any(class)
+}
+
+/// Classify one candidate value. Safe structural values (`True`, a database
+/// name, a date) deliberately stay `NotSecret`; the tests include those as
+/// counterexamples.
+pub fn classify_token(token: &str) -> SecretClass {
+    let t = token.trim();
+    if t.len() < 16 {
+        return SecretClass::NotSecret;
+    }
+    if t.starts_with("ghp_")
+        || t.starts_with("gho_")
+        || t.starts_with("github_pat_")
+        || t.starts_with("xoxb-")
+        || t.starts_with("xoxp-")
+        || t.starts_with("sk-")
+        || t.starts_with("AKIA")
+        || t.starts_with("AIza")
+    {
+        return SecretClass::KnownPrefix;
+    }
+    if t.starts_with("eyJ") && t.matches('.').count() == 2 {
+        return SecretClass::Jwt;
+    }
+    let classes = [
+        has_class(t, |b| b.is_ascii_lowercase()),
+        has_class(t, |b| b.is_ascii_uppercase()),
+        has_class(t, |b| b.is_ascii_digit()),
+        has_class(t, |b| b.is_ascii_punctuation()),
+    ]
+    .into_iter()
+    .filter(|v| *v)
+    .count();
+    if t.len() >= 20 && classes >= 3 && shannon_entropy(t) >= 3.5 {
+        SecretClass::HighEntropy
+    } else {
+        SecretClass::NotSecret
+    }
+}
+
+/// Keys whose values are credentials even when the value has no known prefix.
+pub fn credential_key(key: &str) -> bool {
+    let k = key.to_ascii_lowercase();
+    [
+        "token",
+        "secret",
+        "password",
+        "passwd",
+        "pass",
+        "api_key",
+        "apikey",
+        "access_key",
+        "secret_key",
+        "auth",
+        "authorization",
+        "session",
+        "sessionid",
+        "cookie",
+        "credential",
+        "signature",
+        "sig",
+        "hash",
+        "bearer",
+        "jwt",
+    ]
+    .iter()
+    .any(|needle| {
+        k == *needle || k.ends_with(&format!("_{needle}")) || k.starts_with(&format!("{needle}_"))
+    })
+}
+
+/// Mask a value if it is a known token shape or high-entropy under a
+/// credential-named key. Used where a key name is available.
+pub fn mask_if_secret(key: &str, value: &str) -> Option<String> {
+    if !credential_key(key) {
+        return None;
+    }
+    match classify_token(value) {
+        SecretClass::KnownPrefix | SecretClass::Jwt | SecretClass::HighEntropy => {
+            Some("<redacted>".to_string())
+        }
+        SecretClass::NotSecret => {
+            if value.len() >= 8 && !value.starts_with('*') && !value.starts_with("<redacted>") {
+                Some("<redacted>".to_string())
+            } else {
+                None
+            }
+        }
+    }
+}
+
 /// A canary shorter than this is too easy to collide with real content.
 pub const MIN_MARKER: usize = 8;
 
@@ -319,6 +441,45 @@ fn redact_cookie_header(line: &str) -> String {
     format!("{head}{}", parts.join(";"))
 }
 
+/// Mask a credential-named key whose value has no known prefix but is a
+/// high-entropy opaque token. `DEBUG = True` and a database name are left
+/// alone; the classifier test uses both as counterexamples.
+fn redact_credential_assignments(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'=' {
+            let mut ks = i;
+            while ks > 0 && (bytes[ks - 1].is_ascii_alphanumeric() || bytes[ks - 1] == b'_') {
+                ks -= 1;
+            }
+            let key = &line[ks..i];
+            let mut ve = i + 1;
+            while ve < bytes.len()
+                && !bytes[ve].is_ascii_whitespace()
+                && bytes[ve] != b','
+                && bytes[ve] != b';'
+            {
+                ve += 1;
+            }
+            let value = line[i + 1..ve].trim_matches(['"', '\'']);
+            if !key.is_empty()
+                && credential_key(key)
+                && classify_token(value) != SecretClass::NotSecret
+            {
+                out.push_str("=<redacted>");
+                i = ve;
+                continue;
+            }
+        }
+        let ch = line[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 pub fn redact_secrets(text: &str) -> String {
     // Order matters: redact the value first, then strip query-string secrets.
     let mut out = String::with_capacity(text.len());
@@ -385,6 +546,7 @@ pub fn redact_secrets(text: &str) -> String {
         // Query strings, URL userinfo, known token prefixes, and cookie
         // values are the shapes assignment-only redaction missed.
         redacted = redact_query_secrets(&redacted);
+        redacted = redact_credential_assignments(&redacted);
         redacted = redact_url_userinfo(&redacted);
         redacted = redact_prefixed_tokens(&redacted);
         redacted = redact_cookie_header(&redacted);
@@ -463,6 +625,40 @@ mod tests {
         assert!(out.contains("admin:<redacted>@"));
         assert!(out.contains("Path=/; Secure; SameSite=Lax"));
         assert_eq!(redact_secrets(&out), out, "redaction must be idempotent");
+    }
+
+    #[test]
+    fn secret_classifier_has_useful_counterexamples() {
+        assert_eq!(classify_token("True"), SecretClass::NotSecret);
+        assert_eq!(
+            classify_token("safari_survey_db_v1"),
+            SecretClass::NotSecret
+        );
+        assert_eq!(
+            classify_token("2026-12-01T06:45:00Z"),
+            SecretClass::NotSecret
+        );
+        assert_eq!(
+            classify_token("AKIAIOSFODNN7EXAMPLE"),
+            SecretClass::KnownPrefix
+        );
+        assert_eq!(
+            classify_token("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.signature"),
+            SecretClass::Jwt
+        );
+        assert_eq!(
+            classify_token("aB3xK9mQ2pL7vN4rT8wY6zC1"),
+            SecretClass::HighEntropy
+        );
+        assert_eq!(
+            redact_secrets("session_material=aB3xK9mQ2pL7vN4rT8wY6zC1"),
+            "session_material=<redacted>"
+        );
+        assert_eq!(redact_secrets("DEBUG = True"), "DEBUG = True");
+        assert_eq!(
+            redact_secrets("DB_NAME = safari_survey_db_v1"),
+            "DB_NAME = safari_survey_db_v1"
+        );
     }
 
     proptest! {
