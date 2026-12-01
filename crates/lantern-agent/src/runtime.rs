@@ -498,6 +498,18 @@ pub async fn run_flow(agent: &AgentCtx, opts: FlowOptions) -> anyhow::Result<Flo
     outcome
 }
 
+/// A run that stopped with open goals did not achieve its objective.
+/// "completed" is reserved for a run where every goal is proven or blocked.
+fn final_status(aborted: bool, goals_open: usize) -> &'static str {
+    if aborted {
+        "aborted"
+    } else if goals_open > 0 {
+        "partial"
+    } else {
+        "completed"
+    }
+}
+
 async fn run_inner(
     agent: &AgentCtx,
     flow_id: &str,
@@ -520,11 +532,7 @@ async fn run_inner(
             ));
         }
         let footprint = agent.counters.snapshot();
-        let status = if aborted(opts) {
-            "aborted"
-        } else {
-            "completed"
-        };
+        let status = final_status(aborted(opts), auto.goals_open);
         agent.db.set_flow_status(flow_id, status)?;
         agent
             .db
@@ -1510,6 +1518,13 @@ mod tests {
     use crate::ctx::AgentCtx;
     use lantern_core::config::{Config, Paths};
     use lantern_llm::mock::{MockProvider, Scripted};
+
+    #[test]
+    fn open_goals_make_the_flow_partial_not_completed() {
+        assert_eq!(final_status(false, 0), "completed");
+        assert_eq!(final_status(false, 3), "partial");
+        assert_eq!(final_status(true, 3), "aborted");
+    }
 
     fn config() -> Config {
         let root = std::env::temp_dir().join(format!(
