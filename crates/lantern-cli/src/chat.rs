@@ -99,6 +99,18 @@ struct Session {
 
 // --- composer ----------------------------------------------------------------
 
+#[derive(Debug, Clone, Default)]
+struct ComposerLayout {
+    /// Inner text rectangle, excluding the border.
+    inner: Rect,
+    /// Width available to text after the `❯ ` / `  ` prefix.
+    text_w: usize,
+    /// Wrapped visual-line byte ranges.
+    ranges: Vec<(usize, usize)>,
+    /// First visible visual line.
+    start_line: usize,
+}
+
 #[derive(Debug, Default)]
 struct Composer {
     text: String,
@@ -111,9 +123,17 @@ struct Composer {
     /// follow the caret. Scrolling never moves the caret, so a long prompt can
     /// be inspected and edited without losing the insertion point.
     scroll: usize,
+    /// Byte anchor for a selection. `None` means no selection.
+    selection_anchor: Option<usize>,
+    /// Display column remembered while moving vertically through short lines.
+    preferred_col: Option<usize>,
 }
 
 /// Largest byte index `<= i` that lands on a `char` boundary.
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
 fn floor_char_boundary(s: &str, i: usize) -> usize {
     if i >= s.len() {
         return s.len();
@@ -132,11 +152,14 @@ impl Composer {
 
     fn insert(&mut self, s: &str) {
         self.floor();
+        self.delete_selection();
         let clean = s.replace("\r\n", "\n").replace('\r', "\n");
         self.text.insert_str(self.cursor, &clean);
         self.cursor += clean.len();
         self.hist_pos = None;
         self.scroll = 0;
+        self.selection_anchor = None;
+        self.preferred_col = None;
     }
 
     fn move_left(&mut self) {
@@ -153,6 +176,8 @@ impl Composer {
         }
         self.cursor = prev;
         self.scroll = 0;
+        self.selection_anchor = None;
+        self.preferred_col = None;
     }
 
     fn move_right(&mut self) {
@@ -169,10 +194,15 @@ impl Composer {
         }
         self.cursor = next;
         self.scroll = 0;
+        self.selection_anchor = None;
+        self.preferred_col = None;
     }
 
     fn backspace(&mut self) {
         self.floor();
+        if self.delete_selection() {
+            return;
+        }
         if self.cursor == 0 {
             return;
         }
@@ -187,6 +217,7 @@ impl Composer {
         self.cursor = prev;
         self.hist_pos = None;
         self.scroll = 0;
+        self.preferred_col = None;
     }
 
     fn kill_line(&mut self) {
@@ -194,6 +225,8 @@ impl Composer {
         self.cursor = 0;
         self.hist_pos = None;
         self.scroll = 0;
+        self.selection_anchor = None;
+        self.preferred_col = None;
     }
 
     fn submit(&mut self) -> Option<String> {
@@ -203,6 +236,8 @@ impl Composer {
         self.hist_pos = None;
         self.saved.clear();
         self.scroll = 0;
+        self.selection_anchor = None;
+        self.preferred_col = None;
         if line.is_empty() {
             return None;
         }
@@ -237,6 +272,292 @@ impl Composer {
         }
         self.cursor = self.text.len();
         self.scroll = 0;
+        self.selection_anchor = None;
+        self.preferred_col = None;
+    }
+
+    fn selection_range(&self) -> Option<(usize, usize)> {
+        let anchor = self.selection_anchor?;
+        if anchor == self.cursor {
+            None
+        } else {
+            Some((anchor.min(self.cursor), anchor.max(self.cursor)))
+        }
+    }
+
+    fn set_cursor(&mut self, byte: usize, keep_selection: bool) {
+        self.floor();
+        self.cursor = floor_char_boundary(&self.text, byte).min(self.text.len());
+        if !keep_selection {
+            self.selection_anchor = None;
+        }
+        self.scroll = 0;
+        self.preferred_col = None;
+    }
+
+    fn begin_selection(&mut self) {
+        if self.selection_anchor.is_none() {
+            self.selection_anchor = Some(self.cursor);
+        }
+    }
+
+    fn extend_to(&mut self, byte: usize) {
+        self.begin_selection();
+        self.cursor = floor_char_boundary(&self.text, byte).min(self.text.len());
+        self.scroll = 0;
+        self.preferred_col = None;
+    }
+
+    /// Delete a selection if one exists. Returns true when text was removed.
+    fn delete_selection(&mut self) -> bool {
+        let Some((start, end)) = self.selection_range() else {
+            return false;
+        };
+        self.text.drain(start..end);
+        self.cursor = start;
+        self.selection_anchor = None;
+        self.scroll = 0;
+        self.preferred_col = None;
+        true
+    }
+
+    fn delete_forward(&mut self) {
+        self.floor();
+        if self.delete_selection() {
+            return;
+        }
+        if self.cursor >= self.text.len() {
+            return;
+        }
+        let end = self.text[self.cursor..]
+            .chars()
+            .next()
+            .map(|c| self.cursor + c.len_utf8())
+            .unwrap_or(self.cursor);
+        self.text.drain(self.cursor..end);
+        self.hist_pos = None;
+        self.scroll = 0;
+        self.preferred_col = None;
+    }
+
+    fn visual_pos(&self, width: usize) -> (usize, usize) {
+        let ranges = composer_wrap(&self.text, width);
+        let line = ranges
+            .iter()
+            .position(|(start, end)| self.cursor >= *start && self.cursor <= *end)
+            .unwrap_or(ranges.len().saturating_sub(1));
+        let (start, _) = ranges[line];
+        let col = unicode_width::UnicodeWidthStr::width(&self.text[start..self.cursor]);
+        (line, col)
+    }
+
+    fn byte_at_visual(&self, width: usize, line: usize, col: usize) -> usize {
+        let ranges = composer_wrap(&self.text, width);
+        let Some((start, end)) = ranges.get(line).copied() else {
+            return self.text.len();
+        };
+        if col == 0 {
+            return start;
+        }
+        let mut used = 0usize;
+        for (offset, ch) in self.text[start..end].char_indices() {
+            let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(1);
+            if used + w > col {
+                return start + offset;
+            }
+            used += w;
+        }
+        end
+    }
+
+    /// Move the caret one visual line. Returns false at the first/last line so
+    /// the caller can fall back to history recall.
+    fn move_vertical(&mut self, width: usize, delta: isize) -> bool {
+        let ranges = composer_wrap(&self.text, width);
+        let (line, col) = self.visual_pos(width);
+        if delta < 0 && line == 0 {
+            return false;
+        }
+        if delta > 0 && line + 1 >= ranges.len() {
+            return false;
+        }
+        let target = (line as isize + delta) as usize;
+        let preferred = self.preferred_col.unwrap_or(col);
+        if self.preferred_col.is_none() {
+            self.preferred_col = Some(col);
+        }
+        self.cursor = self.byte_at_visual(width, target, preferred);
+        self.scroll = 0;
+        true
+    }
+
+    fn extend_vertical(&mut self, width: usize, delta: isize) -> bool {
+        let before = self.cursor;
+        self.begin_selection();
+        let moved = self.move_vertical(width, delta);
+        if moved {
+            self.selection_anchor = Some(self.selection_anchor.unwrap_or(before));
+        }
+        moved
+    }
+
+    fn byte_left(&self, _width: usize) -> usize {
+        self.text[..self.cursor]
+            .char_indices()
+            .next_back()
+            .map(|(i, _)| i)
+            .unwrap_or(self.cursor)
+    }
+
+    fn byte_right(&self, _width: usize) -> usize {
+        self.text[self.cursor..]
+            .chars()
+            .next()
+            .map(|c| self.cursor + c.len_utf8())
+            .unwrap_or(self.cursor)
+    }
+
+    fn line_start_byte(&self, width: usize) -> usize {
+        let ranges = composer_wrap(&self.text, width);
+        ranges
+            .iter()
+            .find(|(start, end)| self.cursor >= *start && self.cursor <= *end)
+            .map(|(start, _)| *start)
+            .unwrap_or(self.cursor)
+    }
+
+    fn line_end_byte(&self, width: usize) -> usize {
+        let ranges = composer_wrap(&self.text, width);
+        ranges
+            .iter()
+            .find(|(start, end)| self.cursor >= *start && self.cursor <= *end)
+            .map(|(_, end)| *end)
+            .unwrap_or(self.cursor)
+    }
+
+    fn line_start(&mut self, width: usize) {
+        self.cursor = self.line_start_byte(width);
+        self.scroll = 0;
+        self.selection_anchor = None;
+        self.preferred_col = None;
+    }
+
+    fn line_end(&mut self, width: usize) {
+        self.cursor = self.line_end_byte(width);
+        self.scroll = 0;
+        self.selection_anchor = None;
+        self.preferred_col = None;
+    }
+
+    fn word_left(&mut self) {
+        let mut i = self.cursor;
+        while i > 0 {
+            let Some((p, ch)) = self.text[..i].char_indices().next_back() else {
+                break;
+            };
+            if is_word_char(ch) {
+                break;
+            }
+            i = p;
+        }
+        while i > 0 {
+            let Some((p, ch)) = self.text[..i].char_indices().next_back() else {
+                break;
+            };
+            if !is_word_char(ch) {
+                break;
+            }
+            i = p;
+        }
+        self.cursor = i;
+        self.scroll = 0;
+        self.selection_anchor = None;
+        self.preferred_col = None;
+    }
+
+    fn word_right(&mut self) {
+        let mut i = self.cursor;
+        while i < self.text.len() {
+            let Some(ch) = self.text[i..].chars().next() else {
+                break;
+            };
+            if is_word_char(ch) {
+                break;
+            }
+            i += ch.len_utf8();
+        }
+        while i < self.text.len() {
+            let Some(ch) = self.text[i..].chars().next() else {
+                break;
+            };
+            if !is_word_char(ch) {
+                break;
+            }
+            i += ch.len_utf8();
+        }
+        self.cursor = i;
+        self.scroll = 0;
+        self.selection_anchor = None;
+        self.preferred_col = None;
+    }
+
+    fn delete_word_forward(&mut self) {
+        if self.delete_selection() {
+            return;
+        }
+        let start = self.cursor;
+        self.word_right();
+        let end = self.cursor;
+        self.cursor = start;
+        self.text.drain(start..end);
+        self.hist_pos = None;
+        self.scroll = 0;
+        self.preferred_col = None;
+    }
+
+    fn delete_word_back(&mut self) {
+        if self.delete_selection() {
+            return;
+        }
+        let end = self.cursor;
+        self.word_left();
+        let start = self.cursor;
+        self.text.drain(start..end);
+        self.cursor = start;
+        self.hist_pos = None;
+        self.scroll = 0;
+        self.preferred_col = None;
+    }
+
+    fn word_range_at(&self, byte: usize) -> (usize, usize) {
+        let byte = floor_char_boundary(&self.text, byte).min(self.text.len());
+        let mut start = byte;
+        let mut end = byte;
+        while start > 0 {
+            let Some((p, ch)) = self.text[..start].char_indices().next_back() else {
+                break;
+            };
+            if !is_word_char(ch) {
+                break;
+            }
+            start = p;
+        }
+        while end < self.text.len() {
+            let Some(ch) = self.text[end..].chars().next() else {
+                break;
+            };
+            if !is_word_char(ch) {
+                break;
+            }
+            end += ch.len_utf8();
+        }
+        if start == end {
+            let ch = self.text[byte..].chars().next();
+            if let Some(ch) = ch {
+                end = byte + ch.len_utf8();
+            }
+        }
+        (start, end)
     }
 
     /// Scroll the composer window toward earlier lines. The caret is not
@@ -780,6 +1101,9 @@ struct Ui {
     /// to the palette row that was actually on screen.
     last_area: Rect,
     last_composer: Rect,
+    composer_layout: ComposerLayout,
+    last_click: Option<(Instant, u16, u16)>,
+    dragging: bool,
     canary: Option<String>,
     test_accounts: Vec<String>,
     tenants: Vec<String>,
@@ -827,9 +1151,20 @@ impl Ui {
             finding_titles: Vec::new(),
             last_area: Rect::new(0, 0, 0, 0),
             last_composer: Rect::new(0, 0, 0, 0),
+            composer_layout: ComposerLayout::default(),
+            last_click: None,
+            dragging: false,
             canary: None,
             test_accounts: Vec::new(),
             tenants: Vec::new(),
+        }
+    }
+
+    fn composer_text_width(&self) -> usize {
+        if self.composer_layout.text_w > 0 {
+            self.composer_layout.text_w
+        } else {
+            self.last_composer.width.saturating_sub(4).max(1) as usize
         }
     }
 
@@ -3114,6 +3449,12 @@ fn draw_composer(ui: &mut Ui, frame: &mut Frame, area: Rect, compact: bool) -> O
     let max_scroll = follow_start;
     let scroll = ui.composer.scroll.min(max_scroll);
     let start_line = follow_start.saturating_sub(scroll);
+    ui.composer_layout = ComposerLayout {
+        inner,
+        text_w,
+        ranges: ranges.clone(),
+        start_line,
+    };
 
     let title = if ranges.len() > 1 {
         if scroll > 0 {
@@ -3144,18 +3485,20 @@ fn draw_composer(ui: &mut Ui, frame: &mut Frame, area: Rect, compact: bool) -> O
             ),
         ]));
     } else {
+        let selection = ui.composer.selection_range();
         for (idx, (start, end)) in ranges.iter().enumerate().skip(start_line).take(max_lines) {
             let prefix = if idx == 0 { "❯ " } else { "  " };
-            lines.push(Line::from(vec![
-                Span::styled(
-                    prefix,
-                    Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    ui.composer.text[*start..*end].to_string(),
-                    Style::default().fg(Color::Rgb(235, 238, 244)),
-                ),
-            ]));
+            let mut spans = vec![Span::styled(
+                prefix,
+                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+            )];
+            spans.extend(composer_selection_spans(
+                &ui.composer.text,
+                *start,
+                *end,
+                selection,
+            ));
+            lines.push(Line::from(spans));
         }
     }
     frame.render_widget(
@@ -3234,6 +3577,35 @@ fn draw_composer(ui: &mut Ui, frame: &mut Frame, area: Rect, compact: bool) -> O
         inner.x + (col as u16).min(inner.width.saturating_sub(1)),
         inner.y + visible_line as u16,
     ))
+}
+
+fn composer_selection_spans(
+    text: &str,
+    start: usize,
+    end: usize,
+    selection: Option<(usize, usize)>,
+) -> Vec<Span<'static>> {
+    let normal = Style::default().fg(Color::Rgb(235, 238, 244));
+    let selected = Style::default().fg(Color::Rgb(10, 14, 20)).bg(ACCENT);
+    let mut out = Vec::new();
+    let Some((sel_start, sel_end)) = selection else {
+        out.push(Span::styled(text[start..end].to_string(), normal));
+        return out;
+    };
+    let a = sel_start.max(start);
+    let b = sel_end.min(end);
+    if a >= b {
+        out.push(Span::styled(text[start..end].to_string(), normal));
+        return out;
+    }
+    if start < a {
+        out.push(Span::styled(text[start..a].to_string(), normal));
+    }
+    out.push(Span::styled(text[a..b].to_string(), selected));
+    if b < end {
+        out.push(Span::styled(text[b..end].to_string(), normal));
+    }
+    out
 }
 
 fn centered(area: Rect, width: u16, height: u16) -> Rect {
@@ -4413,17 +4785,33 @@ fn handle_key(
                 }
             }
         }
-        (KeyCode::Up, _)
-            if key.modifiers.contains(KeyModifiers::SHIFT)
-                || key.modifiers.contains(KeyModifiers::CONTROL) =>
-        {
+        (KeyCode::Up, _) if key.modifiers.contains(KeyModifiers::CONTROL) => {
             ui.composer.scroll_up(1);
         }
-        (KeyCode::Down, _)
-            if key.modifiers.contains(KeyModifiers::SHIFT)
-                || key.modifiers.contains(KeyModifiers::CONTROL) =>
-        {
+        (KeyCode::Down, _) if key.modifiers.contains(KeyModifiers::CONTROL) => {
             ui.composer.scroll_down(1);
+        }
+        (KeyCode::Up, _) if key.modifiers.contains(KeyModifiers::SHIFT) => {
+            if ui.palette_open() {
+                let n = palette_matches(palette_query(ui)).len();
+                if n > 0 {
+                    ui.palette_sel = (ui.palette_sel + n - 1) % n;
+                }
+            } else {
+                let width = ui.composer_text_width();
+                ui.composer.extend_vertical(width, -1);
+            }
+        }
+        (KeyCode::Down, _) if key.modifiers.contains(KeyModifiers::SHIFT) => {
+            if ui.palette_open() {
+                let n = palette_matches(palette_query(ui)).len();
+                if n > 0 {
+                    ui.palette_sel = (ui.palette_sel + 1) % n;
+                }
+            } else {
+                let width = ui.composer_text_width();
+                ui.composer.extend_vertical(width, 1);
+            }
         }
         (KeyCode::PageUp, _) if !ui.composer.text.is_empty() && !ui.palette_open() => {
             ui.composer.scroll_up(5);
@@ -4438,7 +4826,10 @@ fn handle_key(
                     ui.palette_sel = (ui.palette_sel + n - 1) % n;
                 }
             } else {
-                ui.composer.recall(true);
+                let width = ui.composer_text_width();
+                if !ui.composer.move_vertical(width, -1) {
+                    ui.composer.recall(true);
+                }
             }
         }
         (KeyCode::Down, _) => {
@@ -4448,7 +4839,10 @@ fn handle_key(
                     ui.palette_sel = (ui.palette_sel + 1) % n;
                 }
             } else {
-                ui.composer.recall(false);
+                let width = ui.composer_text_width();
+                if !ui.composer.move_vertical(width, 1) {
+                    ui.composer.recall(false);
+                }
             }
         }
         (KeyCode::PageUp, _) => {
@@ -4475,26 +4869,82 @@ fn handle_key(
         (KeyCode::End, _) => {
             if ui.composer.text.is_empty() {
                 ui.follow = true;
+            } else if key.modifiers.contains(KeyModifiers::CONTROL) {
+                ui.composer.set_cursor(ui.composer.text.len(), false);
+            } else if key.modifiers.contains(KeyModifiers::SHIFT) {
+                let width = ui.composer_text_width();
+                let end = ui.composer.line_end_byte(width);
+                ui.composer.extend_to(end);
             } else {
-                ui.composer.cursor = ui.composer.text.len();
+                let width = ui.composer_text_width();
+                ui.composer.line_end(width);
             }
         }
         (KeyCode::Home, _) => {
             if ui.composer.text.is_empty() {
                 ui.follow = false;
                 ui.scroll = 0;
+            } else if key.modifiers.contains(KeyModifiers::CONTROL) {
+                ui.composer.set_cursor(0, false);
+            } else if key.modifiers.contains(KeyModifiers::SHIFT) {
+                let width = ui.composer_text_width();
+                let start = ui.composer.line_start_byte(width);
+                ui.composer.extend_to(start);
             } else {
-                ui.composer.cursor = 0;
+                let width = ui.composer_text_width();
+                ui.composer.line_start(width);
             }
         }
         (KeyCode::F(1), _) => ui.show_help = true,
         (KeyCode::Char('?'), false) if ui.composer.text.is_empty() => ui.show_help = true,
-        (KeyCode::Left, _) => ui.composer.move_left(),
-        (KeyCode::Right, _) => ui.composer.move_right(),
+        (KeyCode::Left, _) => {
+            if key.modifiers.contains(KeyModifiers::SHIFT) {
+                let width = ui.composer_text_width();
+                let byte = ui.composer.byte_left(width);
+                ui.composer.extend_to(byte);
+            } else if key.modifiers.contains(KeyModifiers::CONTROL)
+                || key.modifiers.contains(KeyModifiers::ALT)
+            {
+                ui.composer.word_left();
+            } else {
+                ui.composer.move_left();
+            }
+        }
+        (KeyCode::Right, _) => {
+            if key.modifiers.contains(KeyModifiers::SHIFT) {
+                let width = ui.composer_text_width();
+                let byte = ui.composer.byte_right(width);
+                ui.composer.extend_to(byte);
+            } else if key.modifiers.contains(KeyModifiers::CONTROL)
+                || key.modifiers.contains(KeyModifiers::ALT)
+            {
+                ui.composer.word_right();
+            } else {
+                ui.composer.move_right();
+            }
+        }
+        (KeyCode::Backspace, _)
+            if key.modifiers.contains(KeyModifiers::CONTROL)
+                || key.modifiers.contains(KeyModifiers::ALT) =>
+        {
+            ui.composer.delete_word_back();
+        }
         (KeyCode::Backspace, _) => ui.composer.backspace(),
-        (KeyCode::Delete, _) => {
-            ui.composer.move_right();
-            ui.composer.backspace();
+        (KeyCode::Delete, _)
+            if key.modifiers.contains(KeyModifiers::CONTROL)
+                || key.modifiers.contains(KeyModifiers::ALT) =>
+        {
+            ui.composer.delete_word_forward();
+        }
+        (KeyCode::Delete, _) => ui.composer.delete_forward(),
+        (KeyCode::Char('w'), true) => ui.composer.delete_word_back(),
+        (KeyCode::Char('a'), true) => {
+            let width = ui.composer_text_width();
+            ui.composer.line_start(width);
+        }
+        (KeyCode::Char('e'), true) => {
+            let width = ui.composer_text_width();
+            ui.composer.line_end(width);
         }
         (KeyCode::Char('j'), true) => ui.composer.insert("\n"),
         (KeyCode::Char('u'), true) => ui.composer.kill_line(),
@@ -4637,10 +5087,18 @@ fn ui_loop(
         let key = match event::read()? {
             Event::Key(key) => key,
             Event::Mouse(m) => {
-                if matches!(m.kind, MouseEventKind::Down(MouseButton::Left)) {
-                    handle_click(&mut ui, m.column, m.row);
-                } else {
-                    handle_mouse(&mut ui, m.kind, m.column, m.row);
+                match m.kind {
+                    MouseEventKind::Down(MouseButton::Left) => handle_click_mod(
+                        &mut ui,
+                        m.column,
+                        m.row,
+                        m.modifiers.contains(KeyModifiers::SHIFT),
+                    ),
+                    MouseEventKind::Drag(MouseButton::Left) => {
+                        handle_drag(&mut ui, m.column, m.row)
+                    }
+                    MouseEventKind::Up(MouseButton::Left) => ui.dragging = false,
+                    _ => handle_mouse(&mut ui, m.kind, m.column, m.row),
                 }
                 continue;
             }
@@ -4705,7 +5163,64 @@ fn handle_mouse(ui: &mut Ui, kind: MouseEventKind, column: u16, row: u16) {
 /// A left click on a palette row selects and completes that command. It never
 /// dispatches: the next Enter sends the completed line, matching the keyboard
 /// complete-then-send flow.
+fn composer_byte_at(ui: &Ui, column: u16, row: u16) -> Option<usize> {
+    let layout = &ui.composer_layout;
+    let inner = layout.inner;
+    if inner.width < 3
+        || inner.height == 0
+        || column < inner.x
+        || column >= inner.x.saturating_add(inner.width)
+        || row < inner.y
+        || row >= inner.y.saturating_add(inner.height)
+    {
+        return None;
+    }
+    let line = layout.start_line + (row - inner.y) as usize;
+    if line >= layout.ranges.len() {
+        return Some(ui.composer.text.len());
+    }
+    let (start, end) = layout.ranges[line];
+    let text_col = column.saturating_sub(inner.x.saturating_add(2)) as usize;
+    let byte = ui
+        .composer
+        .byte_at_visual(layout.text_w.max(1), line, text_col);
+    Some(byte.clamp(start, end))
+}
+
+fn handle_click_mod(ui: &mut Ui, column: u16, row: u16, shift: bool) {
+    if ui.palette_open() {
+        handle_palette_click(ui, column, row);
+        return;
+    }
+    let Some(byte) = composer_byte_at(ui, column, row) else {
+        return;
+    };
+    let now = Instant::now();
+    let double = ui
+        .last_click
+        .map(|(at, x, y)| at.elapsed() < Duration::from_millis(400) && x == column && y == row)
+        .unwrap_or(false);
+    if double {
+        let (start, end) = ui.composer.word_range_at(byte);
+        ui.composer.set_cursor(end, false);
+        ui.composer.selection_anchor = Some(start);
+        ui.last_click = None;
+    } else if shift {
+        ui.composer.extend_to(byte);
+        ui.last_click = Some((now, column, row));
+    } else {
+        ui.composer.set_cursor(byte, false);
+        ui.composer.begin_selection();
+        ui.dragging = true;
+        ui.last_click = Some((now, column, row));
+    }
+}
+
 fn handle_click(ui: &mut Ui, column: u16, row: u16) {
+    handle_click_mod(ui, column, row, false);
+}
+
+fn handle_palette_click(ui: &mut Ui, column: u16, row: u16) {
     if !ui.palette_open() {
         return;
     }
@@ -4733,6 +5248,20 @@ fn handle_click(ui: &mut Ui, column: u16, row: u16) {
             }
         }
     }
+}
+
+fn handle_drag(ui: &mut Ui, column: u16, row: u16) {
+    if ui.palette_open() {
+        return;
+    }
+    let Some(byte) = composer_byte_at(ui, column, row) else {
+        return;
+    };
+    if !ui.dragging {
+        ui.composer.begin_selection();
+        ui.dragging = true;
+    }
+    ui.composer.extend_to(byte);
 }
 
 fn submit_instruction(ui: &mut Ui, config: &Config, line: String, handle: tokio::runtime::Handle) {
@@ -4808,6 +5337,107 @@ mod tests {
         c.move_right();
         c.insert("!");
         assert_eq!(c.text, "hélo!");
+    }
+
+    #[test]
+    fn vertical_movement_follows_visual_lines_and_preserves_column() {
+        let mut c = Composer::default();
+        c.insert("alpha beta\ngamma\ndelta epsilon");
+        // Put the caret at the end of the first line.
+        c.set_cursor(10, false);
+        assert!(c.move_vertical(20, 1));
+        assert_eq!(c.text[..c.cursor].rsplit('\n').next(), Some("gamma"));
+        // Moving down again clamps to the shortest line.
+        assert!(c.move_vertical(20, 1));
+        assert!(c.cursor >= c.text.find("delta").unwrap());
+    }
+
+    #[test]
+    fn up_at_first_line_falls_back_to_history_not_wrap() {
+        let mut c = Composer::default();
+        c.insert("old prompt");
+        c.submit();
+        c.insert("new\nline");
+        c.set_cursor(0, false);
+        assert!(!c.move_vertical(20, -1), "first line reports boundary");
+        c.recall(true);
+        assert_eq!(c.text, "old prompt");
+    }
+
+    #[test]
+    fn click_maps_to_a_byte_and_double_click_selects_a_word() {
+        let mut ui = test_ui();
+        ui.composer.insert("alpha beta\ngamma");
+        let width = 20;
+        ui.composer_layout = ComposerLayout {
+            inner: Rect::new(0, 0, 30, 5),
+            text_w: width,
+            ranges: composer_wrap(&ui.composer.text, width),
+            start_line: 0,
+        };
+        // Click on "b" in "beta": inner x + prefix 2 + column 6.
+        let byte = composer_byte_at(&ui, 2 + 6, 0).unwrap();
+        assert_eq!(&ui.composer.text[byte..byte + 1], "b");
+        // Double click at the same cell selects the word.
+        handle_click_mod(&mut ui, 2 + 6, 0, false);
+        handle_click_mod(&mut ui, 2 + 6, 0, false);
+        assert_eq!(ui.composer.selection_range(), Some((6, 10)));
+    }
+
+    #[test]
+    fn drag_extends_and_release_keeps_the_selection() {
+        let mut ui = test_ui();
+        ui.composer.insert("alpha beta\ngamma");
+        let _ = prompt_buffer(&mut ui);
+        ui.composer_layout = ComposerLayout {
+            inner: Rect::new(0, 0, 30, 5),
+            text_w: 20,
+            ranges: composer_wrap(&ui.composer.text, 20),
+            start_line: 0,
+        };
+        // Down at the start of "alpha", drag to the end of "beta".
+        handle_click_mod(&mut ui, 2, 0, false);
+        handle_drag(&mut ui, 2 + 10, 0);
+        assert_eq!(ui.composer.selection_range(), Some((0, 10)));
+        ui.dragging = false;
+    }
+
+    #[test]
+    fn draw_populates_the_click_layout() {
+        let mut ui = test_ui();
+        ui.composer.insert("alpha beta\ngamma");
+        let _ = prompt_buffer(&mut ui);
+        assert!(ui.composer_layout.inner.width > 0);
+        assert_eq!(ui.composer_layout.ranges.len(), 2);
+        assert_eq!(ui.composer_layout.start_line, 0);
+    }
+
+    #[test]
+    fn selection_replaces_and_deletes_cleanly() {
+        let mut c = Composer::default();
+        c.insert("hello world");
+        c.set_cursor(6, false);
+        c.selection_anchor = Some(6);
+        c.set_cursor(11, true);
+        c.insert("there");
+        assert_eq!(c.text, "hello there");
+        c.set_cursor(6, false);
+        c.selection_anchor = Some(6);
+        c.set_cursor(11, true);
+        c.backspace();
+        assert_eq!(c.text, "hello ");
+    }
+
+    #[test]
+    fn home_and_end_are_visual_line_operations() {
+        let mut c = Composer::default();
+        c.insert("alpha beta\ngamma delta");
+        c.set_cursor(12, false);
+        let width = 20;
+        c.line_start(width);
+        assert_eq!(c.cursor, 11);
+        c.line_end(width);
+        assert_eq!(c.cursor, 22);
     }
 
     #[test]

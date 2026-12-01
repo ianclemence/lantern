@@ -441,12 +441,15 @@ pub async fn run_flow(agent: &AgentCtx, opts: FlowOptions) -> anyhow::Result<Flo
             // report was rendered; only the completion event is left. An
             // aborted flow keeps its own status rather than being
             // re-labelled completed here.
-            let status = agent
+            let current = agent
                 .db
                 .get_flow(&flow_id)?
                 .map(|f| f.status)
                 .unwrap_or_default();
-            if status != "aborted" {
+            // `aborted` and `partial` are conclusions from run_inner; the
+            // wrapper must not flatten them back to "completed".
+            let final_status = wrapper_status(&current);
+            if final_status == "completed" {
                 agent.db.set_flow_status(&flow_id, "completed")?;
             }
             agent.db.add_event(
@@ -455,7 +458,7 @@ pub async fn run_flow(agent: &AgentCtx, opts: FlowOptions) -> anyhow::Result<Flo
                 "info",
                 "flow",
                 &format!(
-                    "flow {status}: {} finding(s) in {} ms",
+                    "flow {final_status}: {} finding(s) in {} ms",
                     o.findings,
                     started.elapsed().as_millis()
                 ),
@@ -496,6 +499,15 @@ pub async fn run_flow(agent: &AgentCtx, opts: FlowOptions) -> anyhow::Result<Flo
         }
     }
     outcome
+}
+
+/// The outer wrapper may complete only a flow that run_inner left running.
+/// `partial`, `aborted`, and `failed` are conclusions, not intermediate states.
+fn wrapper_status(current: &str) -> &str {
+    match current {
+        "aborted" | "partial" | "failed" => current,
+        _ => "completed",
+    }
 }
 
 /// A run that stopped with open goals did not achieve its objective.
@@ -1518,6 +1530,14 @@ mod tests {
     use crate::ctx::AgentCtx;
     use lantern_core::config::{Config, Paths};
     use lantern_llm::mock::{MockProvider, Scripted};
+
+    #[test]
+    fn outer_wrapper_does_not_flatten_partial_to_completed() {
+        assert_eq!(wrapper_status("partial"), "partial");
+        assert_eq!(wrapper_status("aborted"), "aborted");
+        assert_eq!(wrapper_status("failed"), "failed");
+        assert_eq!(wrapper_status("running"), "completed");
+    }
 
     #[test]
     fn open_goals_make_the_flow_partial_not_completed() {

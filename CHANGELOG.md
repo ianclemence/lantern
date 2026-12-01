@@ -4,6 +4,30 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.7.5] - 2026-12-01
+
+### Added
+
+- **Prompt editing parity.** Up/Down move the caret by visual line and fall
+  back to history at the boundaries; Home/End operate on the visual line;
+  Ctrl+Home/End operate on the buffer; Ctrl/Alt+Left/Right move by word;
+  Ctrl+W and Alt/Ctrl+Backspace delete the previous word.
+- **Click, drag, and selection in the prompt.** Clicking a character places
+  the caret at the clicked UTF-8 boundary; Shift+click, mouse drag, and
+  Shift+arrows select; double-click selects a word; typing replaces the
+  selection.
+- **Composer geometry is retained per frame.** The same wrapped ranges used to
+  draw the caret now power hit-testing and selection, including scroll offsets
+  and wide Unicode characters.
+
+### Fixed
+
+- **Partial runs stay partial.** The outer flow wrapper no longer overwrites
+  `partial`/`aborted`/`failed` with `completed`.
+- **Outcome panel no longer dumps a wall of repeated warnings.** Warnings are
+  grouped with counts, the flow id is shortened, the report path is shown as
+  `target/file.md`, and role summaries are clipped for narrow terminals.
+
 ## [0.7.4] - 2026-12-01
 
 ### Fixed
