@@ -35,6 +35,10 @@ pub struct Args {
     pub canary: Option<String>,
     pub victim_cookie: Option<String>,
     pub attacker_cookie: Option<String>,
+    pub finding_title: Option<String>,
+    pub severity: Option<String>,
+    pub impact: Option<String>,
+    pub remediation: Option<String>,
 }
 
 fn authority(target: &str) -> String {
@@ -193,18 +197,59 @@ pub async fn run(config: Config, args: Args) -> anyhow::Result<()> {
     let result = registry.execute(tool, input, &ctx).await;
     let outcome = match result {
         Ok(out) => {
+            let traffic_id = out.data.get("traffic_id").and_then(Value::as_i64);
+            let mut finding_id = None;
+            if let Some(title) = &args.finding_title {
+                if out.ok {
+                    let Some(traffic_id) = traffic_id else {
+                        anyhow::bail!(
+                            "--finding-title needs captured traffic; this tool produced none"
+                        );
+                    };
+                    let severity = args.severity.clone().unwrap_or_else(|| "info".into());
+                    let port = args.port.map(i64::from).or_else(|| {
+                        out.data
+                            .get("port")
+                            .and_then(Value::as_u64)
+                            .map(|p| p as i64)
+                    });
+                    let finding = lantern_core::storage::models::NewFinding {
+                        title: title.clone(),
+                        severity,
+                        asset: args.target.clone(),
+                        port,
+                        proto: Some("tcp".into()),
+                        description: args.impact.clone().unwrap_or_else(|| out.summary.clone()),
+                        evidence: Some(format!(
+                            "tool={tool}; traffic_id={traffic_id}; summary={}",
+                            out.summary
+                        )),
+                        remediation: args.remediation.clone(),
+                        confidence: Some(0.9),
+                        judge: None,
+                    };
+                    let id = db.record_finding_with_evidence(
+                        &flow_id,
+                        &finding,
+                        &[(traffic_id, "supports".into(), "probe evidence".into())],
+                        &[],
+                    )?;
+                    finding_id = Some(id);
+                }
+            }
             println!("{}", serde_json::to_string_pretty(&out.data)?);
             println!(
-                "\nflow: {}\ntool: {}\nok: {}\nsummary: {}\ntraffic_id: {}",
+                "\nflow: {}\ntool: {}\nok: {}\nsummary: {}\ntraffic_id: {}{}",
                 flow_id,
                 tool,
                 out.ok,
                 out.summary,
-                out.data
-                    .get("traffic_id")
-                    .and_then(Value::as_i64)
+                traffic_id
                     .map(|v| v.to_string())
-                    .unwrap_or_else(|| "-".into())
+                    .unwrap_or_else(|| "-".into()),
+                finding_id
+                    .map(|id| format!("\nfinding_id: {id}"))
+                    .unwrap_or_default(),
             );
             if out.ok {
                 0
@@ -247,6 +292,10 @@ mod tests {
             canary: None,
             victim_cookie: None,
             attacker_cookie: None,
+            finding_title: None,
+            severity: None,
+            impact: None,
+            remediation: None,
         }
     }
 
