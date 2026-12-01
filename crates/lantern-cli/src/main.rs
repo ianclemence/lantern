@@ -271,6 +271,18 @@ enum Cmd {
         /// Attacker session cookie for `probe idor`
         #[arg(long)]
         attacker_cookie: Option<String>,
+        /// Record a finding bound to this probe's traffic
+        #[arg(long)]
+        finding_title: Option<String>,
+        /// Finding severity: info, low, medium, high, critical
+        #[arg(long)]
+        severity: Option<String>,
+        /// Finding impact text
+        #[arg(long)]
+        impact: Option<String>,
+        /// Finding remediation text
+        #[arg(long)]
+        remediation: Option<String>,
     },
     /// Apply the seven-question gate to a candidate finding (JSON file or stdin)
     Triage {
@@ -908,6 +920,10 @@ async fn real_main() -> anyhow::Result<()> {
             canary,
             victim_cookie,
             attacker_cookie,
+            finding_title,
+            severity,
+            impact,
+            remediation,
         } => {
             probe::run(
                 config.clone(),
@@ -928,6 +944,10 @@ async fn real_main() -> anyhow::Result<()> {
                     canary,
                     victim_cookie,
                     attacker_cookie,
+                    finding_title,
+                    severity,
+                    impact,
+                    remediation,
                 },
             )
             .await?

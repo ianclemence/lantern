@@ -4,6 +4,16 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.6.10] - 2026-12-01
+
+### Added
+
+- **Record a finding from one probe.** `lantern probe ... --finding-title
+  "..." --severity medium` binds the finding to the probe's own `traffic_id`
+  (using the same all-or-nothing evidence writer as the agent), so a direct
+  check leaves an auditable finding instead of only a flow. `--impact` and
+  `--remediation` fill the report text.
+
 ## [0.6.9] - 2026-12-01
 
 ### Added
