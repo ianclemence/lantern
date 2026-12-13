@@ -149,6 +149,7 @@ static ROLES: [Role; 6] = [
             "xss_probe",
             "ssti_probe",
             "auth_compare",
+            "sso_probe",
             "idor_probe",
             "jwt_analyze",
             "host_nmap",

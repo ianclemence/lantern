@@ -60,6 +60,7 @@ struct Fetched {
     status: u16,
     body: String,
     content_type: String,
+    location: Option<String>,
     elapsed_ms: u64,
     traffic_id: Option<i64>,
 }
@@ -100,6 +101,11 @@ async fn fetch(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_string();
+    let location = response
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
     let (body, truncated) = crate::fetch::read_capped_text(response, 128 * 1024).await;
     let elapsed_ms = started.elapsed().as_millis() as u64;
     let traffic_id = ctx
@@ -122,6 +128,7 @@ async fn fetch(
         status,
         body,
         content_type,
+        location,
         elapsed_ms,
         traffic_id,
     })
@@ -709,6 +716,258 @@ impl Tool for AuthCompare {
     }
 }
 
+fn host_of_url(url: &str) -> &str {
+    url.split("://")
+        .nth(1)
+        .unwrap_or(url)
+        .split('/')
+        .next()
+        .unwrap_or("")
+}
+
+/// Replace an existing query parameter or append it. No URL crate: the inputs
+/// are operator-supplied absolute URLs and this keeps the transformation
+/// inspectable.
+pub fn set_query_param(url: &str, key: &str, value: &str) -> String {
+    let (base, fragment) = match url.split_once('#') {
+        Some((b, f)) => (b, Some(f)),
+        None => (url, None),
+    };
+    let (path, query) = match base.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (base, None),
+    };
+    let mut pairs: Vec<(String, String)> = query
+        .map(|q| {
+            q.split('&')
+                .filter(|s| !s.is_empty())
+                .map(|pair| match pair.split_once('=') {
+                    Some((k, v)) => (k.to_string(), v.to_string()),
+                    None => (pair.to_string(), String::new()),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut found = false;
+    for (k, v) in pairs.iter_mut() {
+        if k.eq_ignore_ascii_case(key) {
+            *v = urlencode(value);
+            found = true;
+        }
+    }
+    if !found {
+        pairs.push((key.to_string(), urlencode(value)));
+    }
+    let q = pairs
+        .iter()
+        .map(|(k, v)| {
+            if v.is_empty() {
+                k.clone()
+            } else {
+                format!("{k}={v}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("&");
+    let mut out = format!("{path}?{q}");
+    if let Some(f) = fragment {
+        out.push('#');
+        out.push_str(f);
+    }
+    out
+}
+
+/// Did the authorization endpoint accept the test redirect URI? A 3xx whose
+/// Location points at the test host, or a body that reflects it, counts.
+pub fn redirect_uri_accepted(
+    status: u16,
+    location: Option<&str>,
+    body: &str,
+    test_uri: &str,
+) -> bool {
+    if (300..400).contains(&status) {
+        if let Some(loc) = location {
+            if !loc.is_empty()
+                && (loc.contains(test_uri)
+                    || host_of_url(loc).eq_ignore_ascii_case(host_of_url(test_uri)))
+            {
+                return true;
+            }
+        }
+    }
+    body.contains(test_uri)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SamlFindings {
+    pub assertions_signed_optional: bool,
+    pub authn_requests_signed_optional: bool,
+    pub has_signing_key: bool,
+    pub entity_id: Option<String>,
+}
+
+fn attr_value(text: &str, name: &str) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    let needle = format!("{}=", name.to_ascii_lowercase());
+    let start = lower.find(&needle)? + needle.len();
+    let rest = &text[start..];
+    let quote = rest.chars().next()?;
+    if quote != '"' && quote != '\'' {
+        return None;
+    }
+    let end = rest[1..].find(quote)? + 1;
+    Some(rest[1..end].to_string())
+}
+
+/// Static checks on an IdP metadata document: whether assertions must be
+/// signed, whether authn requests must be signed, whether a signing key is
+/// published, and the entity id.
+pub fn analyze_saml_metadata(text: &str) -> SamlFindings {
+    let lower = text.to_ascii_lowercase();
+    SamlFindings {
+        assertions_signed_optional: lower.contains("wantassertionssigned=\"false\"")
+            || lower.contains("wantassertionssigned='false'"),
+        authn_requests_signed_optional: lower.contains("authnrequestssigned=\"false\"")
+            || lower.contains("authnrequestssigned='false'"),
+        has_signing_key: lower.contains("x509certificate")
+            || lower.contains("use=\"signing\"")
+            || lower.contains("use='signing'"),
+        entity_id: attr_value(text, "entityid"),
+    }
+}
+
+pub struct SsoProbe;
+
+impl Tool for SsoProbe {
+    fn name(&self) -> &'static str {
+        "sso_probe"
+    }
+
+    fn description(&self) -> &'static str {
+        "OAuth/SAML flow checks. `oauth_redirect` sends an authorization request \
+         with a test redirect_uri and reports whether the endpoint accepts it \
+         (open redirect / unvalidated redirect_uri). `saml_metadata` fetches an \
+         IdP metadata document and reports whether assertions/requests must be \
+         signed and whether a signing key is published."
+    }
+
+    fn parameters(&self) -> serde_json::Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "mode": {
+                    "type": "string",
+                    "enum": ["oauth_redirect", "saml_metadata"],
+                    "description": "which check to run"
+                },
+                "url": {"type": "string", "description": "authorization endpoint (oauth_redirect) or IdP metadata URL (saml_metadata)"},
+                "redirect_uri": {"type": "string", "description": "test redirect URI for oauth_redirect, e.g. https://example.invalid/cb"},
+                "client_id": {"type": "string", "description": "optional OAuth client_id"},
+                "response_type": {"type": "string", "description": "optional OAuth response_type, default code"},
+                "scope": {"type": "string", "description": "optional OAuth scope"},
+                "timeout_ms": {"type": "integer", "description": "per-request timeout, default 15000"}
+            },
+            "required": ["mode", "url"]
+        })
+    }
+
+    fn requires_offensive(&self) -> bool {
+        true
+    }
+
+    fn execute<'a>(
+        &'a self,
+        input: serde_json::Value,
+        ctx: &'a ToolCtx,
+    ) -> crate::exec::BoxFutureTool<'a, anyhow::Result<ToolOutput>> {
+        Box::pin(async move {
+            let mode = super::str_field(&input, "mode")?;
+            let url = super::str_field(&input, "url")?;
+            let authority = url
+                .split("://")
+                .nth(1)
+                .unwrap_or(&url)
+                .split('/')
+                .next()
+                .unwrap_or(&url);
+            ctx.check_scope(authority)?;
+            let timeout_ms = super::opt_u64(&input, "timeout_ms", 15_000).clamp(2_000, 40_000);
+
+            match mode.as_str() {
+                "oauth_redirect" => {
+                    let test_uri =
+                        super::opt_str_field(&input, "redirect_uri").ok_or_else(|| {
+                            anyhow::anyhow!("oauth_redirect needs `redirect_uri` (the test target)")
+                        })?;
+                    let mut target = set_query_param(&url, "redirect_uri", &test_uri);
+                    if let Some(response_type) = super::opt_str_field(&input, "response_type") {
+                        target = set_query_param(&target, "response_type", &response_type);
+                    }
+                    if let Some(client_id) = super::opt_str_field(&input, "client_id") {
+                        target = set_query_param(&target, "client_id", &client_id);
+                    }
+                    if let Some(scope) = super::opt_str_field(&input, "scope") {
+                        target = set_query_param(&target, "scope", &scope);
+                    }
+                    let r = fetch(ctx, &target, "sso_probe", None, None, timeout_ms).await?;
+                    let accepted =
+                        redirect_uri_accepted(r.status, r.location.as_deref(), &r.body, &test_uri);
+                    let summary = format!(
+                        "OAuth redirect_uri {target}: accepted={accepted} (status {}, location {})",
+                        r.status,
+                        r.location.as_deref().unwrap_or("none")
+                    );
+                    Ok(ToolOutput::ok(
+                        summary,
+                        json!({
+                            "mode": "oauth_redirect",
+                            "url": url,
+                            "request_url": target,
+                            "test_redirect_uri": test_uri,
+                            "status": r.status,
+                            "location": r.location,
+                            "redirect_accepted": accepted,
+                            "traffic_id": r.traffic_id,
+                            "data_extracted": false,
+                        }),
+                    ))
+                }
+                "saml_metadata" => {
+                    let r = fetch(ctx, &url, "sso_probe", None, None, timeout_ms).await?;
+                    let findings = analyze_saml_metadata(&r.body);
+                    let weak = findings.assertions_signed_optional || !findings.has_signing_key;
+                    let summary = format!(
+                        "SAML metadata {url}: verdict={} (assertions_signed_optional={}, authn_requests_signed_optional={}, signing_key={}, entity_id={})",
+                        if weak { "weak" } else { "ok" },
+                        findings.assertions_signed_optional,
+                        findings.authn_requests_signed_optional,
+                        findings.has_signing_key,
+                        findings.entity_id.as_deref().unwrap_or("unknown")
+                    );
+                    Ok(ToolOutput::ok(
+                        summary,
+                        json!({
+                            "mode": "saml_metadata",
+                            "url": url,
+                            "status": r.status,
+                            "verdict": if weak { "weak" } else { "ok" },
+                            "assertions_signed_optional": findings.assertions_signed_optional,
+                            "authn_requests_signed_optional": findings.authn_requests_signed_optional,
+                            "has_signing_key": findings.has_signing_key,
+                            "entity_id": findings.entity_id,
+                            "traffic_id": r.traffic_id,
+                            "data_extracted": false,
+                        }),
+                    ))
+                }
+                other => anyhow::bail!(
+                    "unknown sso_probe mode `{other}`; use oauth_redirect or saml_metadata"
+                ),
+            }
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1000,5 +1259,123 @@ mod tests {
             .unwrap();
         assert_eq!(out.data["bypass"], true, "{}", out.summary);
         assert_eq!(out.data["verdict"], "bypass");
+    }
+
+    async fn serve_raw<F>(mut respond: F) -> String
+    where
+        F: FnMut(&str) -> String + Send + 'static,
+    {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 8192];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let request = String::from_utf8_lossy(&buf[..n]).to_string();
+                let raw = respond(&request);
+                let _ = sock.write_all(raw.as_bytes()).await;
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[test]
+    fn query_parameter_is_replaced_not_duplicated() {
+        let out = set_query_param(
+            "https://idp/authorize?client_id=x&redirect_uri=old&state=s",
+            "redirect_uri",
+            "https://attacker.invalid/cb",
+        );
+        assert_eq!(out.matches("redirect_uri=").count(), 1);
+        assert!(out.contains("client_id=x"));
+        assert!(out.contains("state=s"));
+        assert!(out.contains("redirect_uri=https%3A%2F%2Fattacker.invalid%2Fcb"));
+        let appended = set_query_param("https://idp/authorize", "response_type", "code");
+        assert_eq!(appended, "https://idp/authorize?response_type=code");
+    }
+
+    #[test]
+    fn saml_metadata_flags_unsigned_assertions_and_missing_key() {
+        let weak = analyze_saml_metadata(
+            r#"<EntityDescriptor entityID="https://idp.example/metadata"><IDPSSODescriptor WantAssertionsSigned="false"><KeyDescriptor use="encryption"/></IDPSSODescriptor></EntityDescriptor>"#,
+        );
+        assert!(weak.assertions_signed_optional);
+        assert!(!weak.has_signing_key);
+        assert_eq!(
+            weak.entity_id.as_deref(),
+            Some("https://idp.example/metadata")
+        );
+
+        let hardened = analyze_saml_metadata(
+            r#"<EntityDescriptor entityID="https://idp.example/metadata"><IDPSSODescriptor WantAssertionsSigned="true"><KeyDescriptor use="signing"><ds:X509Certificate>MIIB</ds:X509Certificate></KeyDescriptor></IDPSSODescriptor></EntityDescriptor>"#,
+        );
+        assert!(!hardened.assertions_signed_optional);
+        assert!(hardened.has_signing_key);
+    }
+
+    #[tokio::test]
+    async fn oauth_probe_flags_an_accepted_foreign_redirect_uri() {
+        let base = serve_raw(|_| {
+            "HTTP/1.1 302 Found\r\nLocation: https://attacker.invalid/cb\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+        })
+        .await;
+        let out = SsoProbe
+            .execute(
+                json!({
+                    "mode": "oauth_redirect",
+                    "url": format!("{base}/authorize?client_id=demo"),
+                    "redirect_uri": "https://attacker.invalid/cb"
+                }),
+                &super::super::test_ctx(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(out.data["redirect_accepted"], true, "{}", out.summary);
+        assert_eq!(out.data["status"], 302);
+        assert_eq!(out.data["data_extracted"], false);
+    }
+
+    #[tokio::test]
+    async fn oauth_probe_accepts_a_rejected_redirect_uri() {
+        let base = serve_raw(|_| {
+            "HTTP/1.1 400 Bad Request\r\nContent-Length: 22\r\nConnection: close\r\n\r\ninvalid redirect_uri".to_string()
+        })
+        .await;
+        let out = SsoProbe
+            .execute(
+                json!({
+                    "mode": "oauth_redirect",
+                    "url": format!("{base}/authorize"),
+                    "redirect_uri": "https://attacker.invalid/cb"
+                }),
+                &super::super::test_ctx(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(out.data["redirect_accepted"], false, "{}", out.summary);
+        assert_eq!(out.data["status"], 400);
+    }
+
+    #[tokio::test]
+    async fn saml_probe_reports_weak_metadata() {
+        let base = serve(|_| {
+            r#"<EntityDescriptor entityID="https://idp.example/metadata"><IDPSSODescriptor WantAssertionsSigned="false"/></EntityDescriptor>"#
+                .to_string()
+        })
+        .await;
+        let out = SsoProbe
+            .execute(
+                json!({"mode": "saml_metadata", "url": format!("{base}/metadata")}),
+                &super::super::test_ctx(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(out.data["verdict"], "weak", "{}", out.summary);
+        assert_eq!(out.data["assertions_signed_optional"], true);
+        assert_eq!(out.data["has_signing_key"], false);
     }
 }

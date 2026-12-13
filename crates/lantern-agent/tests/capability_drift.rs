@@ -66,6 +66,8 @@ fn prompts_do_not_deny_registered_capabilities() {
             "no graphql-aware",
             "no jwt",
             "no jwt claim",
+            "no oauth",
+            "no saml",
         ] {
             assert!(
                 !lower.contains(false_claim),
@@ -97,9 +99,11 @@ fn prompts_do_not_deny_registered_capabilities() {
         api.contains("jwt_analyze"),
         "api addendum omits jwt_analyze"
     );
+    assert!(web.contains("sso_probe"), "web addendum omits sso_probe");
+    assert!(api.contains("sso_probe"), "api addendum omits sso_probe");
     assert!(
-        api.contains("no structured OAuth/SAML flow tester"),
-        "api addendum must keep the OAuth/SAML gap honest"
+        !api.contains("no structured OAuth/SAML flow tester"),
+        "the addendum must not deny the sso_probe capability"
     );
 }
 

@@ -4,6 +4,22 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.7.11] - 2026-12-13
+
+### Added
+
+- **`sso_probe`.** Two-mode OAuth/SAML flow tester.
+  - `oauth_redirect` sends an authorization request with a test `redirect_uri`
+    (replacing an existing one, not appending a duplicate) and reports
+    `redirect_accepted` when a 3xx `Location` or the body points at the test
+    host.
+  - `saml_metadata` fetches an IdP metadata document and reports
+    `WantAssertionsSigned="false"`, `AuthnRequestsSigned="false"`, whether a
+    signing key/certificate is published, and the `entityID`.
+- Prompts and the capability matrix now name `sso_probe`; the remaining gap is
+  a full interactive token exchange and SAML assertion-signature validation.
+- Local-server tests for both modes and their negative cases.
+
 ## [0.7.10] - 2026-12-13
 
 ### Added
