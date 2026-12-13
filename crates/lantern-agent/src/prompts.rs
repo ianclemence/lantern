@@ -14,8 +14,8 @@ use crate::roles::{Role, RoleId};
 /// field uses), and say plainly what this toolset cannot actually check for
 /// that profile. The second half matters at least as much as the first: a
 /// model told "this is an API engagement" without also being told "you have
-/// no GraphQL/OpenAPI/JWT-specific tooling" will confidently describe checks
-/// it never ran. Keep both halves honest as new adapters land - an addendum
+/// no OAuth/SAML flow tester" will confidently describe checks it
+/// never ran. Keep both halves honest as new adapters land - an addendum
 /// claiming a gap that a later P1/P2/P3 tool closes becomes a lie the day
 /// that tool ships, so update it in the same change that adds the tool.
 pub fn engagement_addendum(profile: EngagementProfile) -> &'static str {
@@ -26,17 +26,22 @@ pub fn engagement_addendum(profile: EngagementProfile) -> &'static str {
              Structure findings around the OWASP Top 10 (injection, broken access control,\n\
              authentication/session handling, security misconfiguration, vulnerable\n\
              components). Good evidence here is the exact request, parameter, header or\n\
-             endpoint a tool actually flagged - never a category name on its own. This\n\
-             toolset has no GraphQL-aware or OpenAPI-schema-aware scanner: http_probe,\n\
-             nikto, sqlmap and nuclei cover conventional HTTP surface, not API semantics -\n\
-             say so plainly rather than asserting coverage you did not run.\n"
+             endpoint a tool actually flagged - never a category name on its own.\n\
+             api_schema_scan parses OpenAPI/Swagger and graphql_introspect probes GraphQL\n\
+             introspection, so schema and endpoint discovery exist; neither validates API\n\
+             semantics. jwt_analyze decodes a supplied token offline, but there is no\n\
+             OAuth/SAML flow tester. http_probe and nuclei cover conventional HTTP\n\
+             surface - say which of these you actually ran rather than asserting coverage\n\
+             you did not obtain.\n"
         }
         EngagementProfile::Api => {
             "\nENGAGEMENT PROFILE: API.\n\
              Structure findings around the OWASP API Security Top 10 (broken object/function\n\
              level authorization, broken authentication, excessive data exposure, resource\n\
-             consumption, mass assignment). This build has no OpenAPI/GraphQL schema parser,\n\
-             no JWT claim/algorithm analysis and no structured OAuth/SAML flow tester yet -\n\
+             consumption, mass assignment). api_schema_scan and graphql_introspect cover\n\
+             OpenAPI/GraphQL schema and endpoint discovery. jwt_analyze decodes a supplied\n\
+             token and flags `alg: none`, key-injection headers and claim/expiry gaps without\n\
+             cracking keys, but there is still no structured OAuth/SAML flow tester -\n\
              http_probe and nuclei can still surface generic HTTP issues on an API endpoint,\n\
              but state clearly when a check needs tooling this build does not have instead of\n\
              describing a result you did not obtain.\n"

@@ -4,6 +4,28 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.7.6] - 2026-12-13
+
+### Added
+
+- **`jwt_analyze` tool.** Decodes a supplied JWT offline and reports the
+  conditions that make a verifier exploitable: `alg: none`, symmetric HMAC
+  default-secret risk, `jku`/`x5u`/`jwk` key-injection headers, a path-shaped or
+  SQL-metacharacter `kid`, missing/expired `exp`, future `nbf`/`iat`, missing
+  `aud`, and privilege-bearing claims (`role`, `admin`, `scope`, …). It never
+  touches the network and never cracks a key.
+- **Capability-drift tests.** `crates/lantern-agent/tests/capability_drift.rs`
+  fails when a role focuses on a tool that does not exist, when a prompt denies
+  a capability the registry ships, or when `docs/CAPABILITY_MATRIX.md` names a
+  tool the build does not have.
+
+### Fixed
+
+- **Prompt capability drift.** The web-app and API addenda no longer claim the
+  build has no OpenAPI/GraphQL parser. They name `api_schema_scan` and
+  `graphql_introspect` (and now `jwt_analyze`) and keep the real remaining gap,
+  the OAuth/SAML flow tester, honest.
+
 ## [0.7.5] - 2026-12-01
 
 ### Added

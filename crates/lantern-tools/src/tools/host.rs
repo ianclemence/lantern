@@ -1279,28 +1279,43 @@ fn john_cracked(text: &str) -> usize {
     0
 }
 
+/// The model-facing name for a host binary. Kept as a free function so the
+/// capability-drift test can resolve every allowlisted binary without
+/// constructing a `HostTool`, and so the mapping exists in exactly one place.
+pub fn host_tool_name(binary: &str) -> &'static str {
+    // Static strings: the composed name is interned once.
+    match binary {
+        "nmap" => "host_nmap",
+        "nikto" => "host_nikto",
+        "tcpdump" => "host_tcpdump",
+        "sqlmap" => "host_sqlmap",
+        "hydra" => "host_hydra",
+        "nuclei" => "host_nuclei",
+        "msfconsole" => "host_msfconsole",
+        "john" => "host_john",
+        "testssl.sh" => "host_testssl",
+        "gobuster" => "host_gobuster",
+        "amass" => "host_amass",
+        "GetUserSPNs.py" => "host_getuserspns",
+        "GetNPUsers.py" => "host_getnpusers",
+        "crackmapexec" => "host_crackmapexec",
+        "bloodhound-python" => "host_bloodhound",
+        "kube-hunter" => "host_kubehunter",
+        _ => "host_unknown",
+    }
+}
+
+/// Every model-facing host-tool name, independent of the operator allowlist.
+pub fn host_tool_names() -> Vec<&'static str> {
+    host_tools()
+        .iter()
+        .map(|h| host_tool_name(h.binary))
+        .collect()
+}
+
 impl Tool for HostTool {
     fn name(&self) -> &'static str {
-        // Static strings: leak the composed name once (single-digit count).
-        match self.entry.binary {
-            "nmap" => "host_nmap",
-            "nikto" => "host_nikto",
-            "tcpdump" => "host_tcpdump",
-            "sqlmap" => "host_sqlmap",
-            "hydra" => "host_hydra",
-            "nuclei" => "host_nuclei",
-            "msfconsole" => "host_msfconsole",
-            "john" => "host_john",
-            "testssl.sh" => "host_testssl",
-            "gobuster" => "host_gobuster",
-            "amass" => "host_amass",
-            "GetUserSPNs.py" => "host_getuserspns",
-            "GetNPUsers.py" => "host_getnpusers",
-            "crackmapexec" => "host_crackmapexec",
-            "bloodhound-python" => "host_bloodhound",
-            "kube-hunter" => "host_kubehunter",
-            _ => "host_unknown",
-        }
+        host_tool_name(self.entry.binary)
     }
 
     fn description(&self) -> &'static str {
