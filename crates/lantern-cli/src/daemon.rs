@@ -123,6 +123,7 @@ async fn claim_one(config: &Config) -> anyhow::Result<Option<()>> {
     let args = run::Args {
         target: job.target.clone(),
         scope: job.scope.clone(),
+        resume_of: None,
         roles: job.roles.clone(),
         offensive: job.offensive,
         dry_run: job.dry_run,

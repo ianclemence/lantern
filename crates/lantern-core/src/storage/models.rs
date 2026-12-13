@@ -13,6 +13,19 @@ pub struct Flow {
     pub updated_at: i64,
 }
 
+/// One durable supervisor checkpoint for a flow. `phase` is the last node the
+/// supervisor completed (`init`, `decompose`, `assess`, `verify`, `report`,
+/// `done`); a resumed run continues from the node after it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlowCheckpoint {
+    pub flow_id: String,
+    pub phase: String,
+    pub rounds: i64,
+    pub steps: i64,
+    pub note: String,
+    pub updated_at: i64,
+}
+
 /// One persisted conversational session.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionRow {

@@ -2468,12 +2468,23 @@ pub async fn run(
             .upsert_asset(flow_id, "host", &host, Some(root.id), &json!({}), "seed")?;
     }
 
-    // Goal decomposition.
-    emit(opts, "goal", "decomposing the instruction into goals", true);
-    if let Err(e) = run_goals(&shared).await {
-        if !aborted(opts) {
-            return Err(e);
+    // Goal decomposition. A resumed flow already has goals; re-running the
+    // decomposer would duplicate them and invalidate the checkpoint.
+    let existing_goals = agent.db.goals_for_flow(flow_id)?;
+    if existing_goals.is_empty() {
+        emit(opts, "goal", "decomposing the instruction into goals", true);
+        if let Err(e) = run_goals(&shared).await {
+            if !aborted(opts) {
+                return Err(e);
+            }
         }
+    } else {
+        emit(
+            opts,
+            "goal",
+            format!("resuming with {} stored goal(s)", existing_goals.len()),
+            true,
+        );
     }
     let goals = agent.db.goals_for_flow(flow_id)?;
     for goal in &goals {
