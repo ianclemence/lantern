@@ -17,6 +17,7 @@ pub mod report;
 pub mod roles;
 pub mod router;
 pub mod runtime;
+pub mod verify;
 
 pub use ctx::{AgentCtx, Footprint};
 pub use provider::provider_for;

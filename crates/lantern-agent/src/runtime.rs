@@ -171,6 +171,9 @@ pub struct FlowOptions {
     /// Strict evidence: an open finding with no bound traffic is downgraded to
     /// `needs-review` before the report renders.
     pub strict_evidence: bool,
+    /// Reproduce-twice: replay each finding's bound request twice and downgrade
+    /// it unless both replays match the captured response.
+    pub verify_findings: bool,
 }
 
 // `progress` and `abort` carry no printable state, so they debug as presence.
@@ -204,6 +207,7 @@ impl std::fmt::Debug for FlowOptions {
             .field("max_requests_per_host", &self.max_requests_per_host)
             .field("max_total_requests", &self.max_total_requests)
             .field("strict_evidence", &self.strict_evidence)
+            .field("verify_findings", &self.verify_findings)
             .finish()
     }
 }
@@ -270,6 +274,7 @@ impl FlowOptions {
             max_requests_per_host: 0,
             max_total_requests: 0,
             strict_evidence: false,
+            verify_findings: false,
         }
     }
 
@@ -346,6 +351,11 @@ impl FlowOptions {
 
     pub fn strict_evidence(mut self, yes: bool) -> Self {
         self.strict_evidence = yes;
+        self
+    }
+
+    pub fn verify_findings(mut self, yes: bool) -> Self {
+        self.verify_findings = yes;
         self
     }
 
@@ -458,6 +468,7 @@ pub async fn run_flow(agent: &AgentCtx, opts: FlowOptions) -> anyhow::Result<Flo
                 "test_accounts": opts.test_accounts,
                 "tenants": opts.tenants,
                 "strict_evidence": opts.strict_evidence,
+                "verify_findings": opts.verify_findings,
             }),
         )?;
     }
@@ -471,7 +482,38 @@ pub async fn run_flow(agent: &AgentCtx, opts: FlowOptions) -> anyhow::Result<Flo
         Some(&json!({"scope": scope, "offensive": opts.offensive})),
     )?;
 
-    let outcome = run_inner(agent, &flow_id, &target, &scope, &opts, &order).await;
+    let mut outcome = run_inner(agent, &flow_id, &target, &scope, &opts, &order).await;
+    // Reproduce-twice runs after the assessment and before the operator sees
+    // the outcome: a finding whose exchange does not replay is downgraded.
+    if opts.verify_findings && outcome.is_ok() && !aborted(&opts) {
+        match agent.tool_ctx(Some(&flow_id), opts.offensive) {
+            Ok(tool_ctx) => match crate::verify::verify_flow(agent, &flow_id, &tool_ctx).await {
+                Ok(summary) => {
+                    let _ = report::write(&agent.config, &agent.db, &flow_id);
+                    if let Ok(o) = &mut outcome {
+                        if summary.needs_review > 0 {
+                            o.warnings.push(format!(
+                                "{} finding(s) did not reproduce 2/2; marked needs-review",
+                                summary.needs_review
+                            ));
+                        }
+                    }
+                }
+                Err(e) => {
+                    if let Ok(o) = &mut outcome {
+                        o.warnings
+                            .push(format!("reproduce-twice verification failed: {e:#}"));
+                    }
+                }
+            },
+            Err(e) => {
+                if let Ok(o) = &mut outcome {
+                    o.warnings
+                        .push(format!("reproduce-twice context failed: {e:#}"));
+                }
+            }
+        }
+    }
     match &outcome {
         Ok(o) => {
             // Status, counters and spend were already on the row before the
