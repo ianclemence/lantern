@@ -297,7 +297,7 @@ impl ChatProvider for OpenAiCompat {
     ) -> BoxFuture<'a, anyhow::Result<ChatReply>> {
         Box::pin(async move {
             let tools: Vec<serde_json::Value> = request.tools.iter().map(|t| t.wire()).collect();
-            let model = self.model_name();
+            let model = request.model.clone().unwrap_or_else(|| self.model_name());
             let reasoning = self.reasoning_fields(request.effort);
             let body = WireRequest {
                 model: &model,

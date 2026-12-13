@@ -103,6 +103,8 @@ done
 note "checksums and signature"
 REL_TOOL="target/release/lantern-release"
 cargo build --release -p lantern-release
+note "software bill of materials"
+"$REL_TOOL" sbom "$OUT/sbom.json" Cargo.lock
 "$REL_TOOL" checksums "$OUT/checksums.txt" "${FILES[@]}"
 "$REL_TOOL" sign "$KEY" "$OUT/checksums.txt"
 
@@ -139,7 +141,7 @@ git rev-parse -q --verify "refs/tags/$VERSION" >/dev/null || git tag "$VERSION"
 git push -q origin "$VERSION"
 if [ "${PRERELEASE:-0}" = 1 ]; then CHANNEL=(--prerelease); else CHANNEL=(--latest); fi
 gh release create "$VERSION" -R "$REPO_SLUG" --title "lantern $VERSION" "${CHANNEL[@]}" \
-  --notes-file "$NOTES" "${FILES[@]}" "$OUT/checksums.txt" "$OUT/checksums.txt.sig"
+  --notes-file "$NOTES" "${FILES[@]}" "$OUT/sbom.json" "$OUT/checksums.txt" "$OUT/checksums.txt.sig"
 echo "== published: https://github.com/$REPO_SLUG/releases/tag/$VERSION"
 
 # Each release leaves a couple of hundred MB of signed binaries behind, and

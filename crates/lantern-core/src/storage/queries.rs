@@ -232,6 +232,21 @@ impl Db {
         })
     }
 
+    /// Strict-evidence gate: an `open` finding with no captured traffic bound
+    /// to it is not proof. Downgrade it to `needs-review` so the report cannot
+    /// present an unsupported claim as confirmed. Returns how many changed.
+    pub fn mark_unverified_findings_needs_review(&self, flow_id: &str) -> Result<usize> {
+        self.with(|c| {
+            Ok(c.execute(
+                "UPDATE findings
+                 SET status = 'needs-review'
+                 WHERE flow_id = ?1 AND status = 'open'
+                   AND id NOT IN (SELECT finding_id FROM finding_traffic)",
+                params![flow_id],
+            )?)
+        })
+    }
+
     // ---------------------------------------------------------------- tasks
 
     pub fn insert_task(

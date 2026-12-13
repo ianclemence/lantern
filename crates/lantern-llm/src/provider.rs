@@ -269,6 +269,10 @@ pub struct ChatRequest {
     pub json_mode: bool,
     /// Reasoning effort for this call. `None` keeps the provider default.
     pub effort: Option<Effort>,
+    /// Per-call model override for routing (cheap model for planning, strong
+    /// model for validation). `None` uses the client's configured model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 impl ChatRequest {
@@ -280,7 +284,15 @@ impl ChatRequest {
             temperature: 0.2,
             json_mode: false,
             effort: None,
+            model: None,
         }
+    }
+
+    /// Route this one call to a specific model, leaving the client's default
+    /// untouched for concurrent callers.
+    pub fn model(mut self, model: impl Into<String>) -> Self {
+        self.model = Some(model.into());
+        self
     }
 
     pub fn with_tools(mut self, tools: Vec<ToolDef>) -> Self {

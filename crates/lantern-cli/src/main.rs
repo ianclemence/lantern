@@ -109,6 +109,10 @@ enum Cmd {
         /// Hard ceiling on total network operations in the flow (0 = unlimited)
         #[arg(long, default_value_t = 0)]
         max_total_requests: u32,
+        /// Downgrade an open finding with no bound traffic to needs-review
+        /// before the report renders
+        #[arg(long)]
+        strict_evidence: bool,
     },
     /// Resume a flow from its last completed supervisor phase
     Resume {
@@ -381,7 +385,11 @@ enum Cmd {
     /// Engagement coverage and finding metrics
     Metrics { name: String },
     /// Run the offline evaluation fixtures
-    Eval,
+    Eval {
+        /// Emit one machine-readable JSON object (for CI)
+        #[arg(long)]
+        json: bool,
+    },
     /// Scan a text file for credential-shaped strings (values redacted)
     TokenScan { file: PathBuf },
     /// Order findings into a chain by severity and dependency
@@ -1087,7 +1095,7 @@ async fn real_main() -> anyhow::Result<()> {
             engagement,
         } => engagement::verify_findings(&config, &file, scope.as_deref(), engagement.as_deref())?,
         Cmd::Metrics { name } => engagement::metrics(&config, &name)?,
-        Cmd::Eval => engagement::eval()?,
+        Cmd::Eval { json } => engagement::eval(json)?,
         Cmd::TokenScan { file } => engagement::token_scan(&file)?,
         Cmd::Chain { file } => engagement::chain(&file)?,
         Cmd::Intel { action } => match action {
@@ -1193,6 +1201,7 @@ async fn real_main() -> anyhow::Result<()> {
                             tenants: Vec::new(),
                             max_requests_per_host: 0,
                             max_total_requests: 0,
+                            strict_evidence: flag("strict_evidence"),
                         },
                     )
                     .await?;
@@ -1215,6 +1224,7 @@ async fn real_main() -> anyhow::Result<()> {
                     tenants,
                     max_requests_per_host,
                     max_total_requests,
+                    strict_evidence,
                 } => {
                     config.offensive = config.offensive || offensive;
                     run::run(
@@ -1238,6 +1248,7 @@ async fn real_main() -> anyhow::Result<()> {
                             tenants,
                             max_requests_per_host,
                             max_total_requests,
+                            strict_evidence,
                         },
                     )
                     .await?;
@@ -1324,7 +1335,7 @@ async fn real_main() -> anyhow::Result<()> {
                 | Cmd::Draft { .. }
                 | Cmd::VerifyFindings { .. }
                 | Cmd::Metrics { .. }
-                | Cmd::Eval
+                | Cmd::Eval { .. }
                 | Cmd::TokenScan { .. }
                 | Cmd::Chain { .. }
                 | Cmd::Intel { .. }

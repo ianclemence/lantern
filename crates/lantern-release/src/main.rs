@@ -32,12 +32,13 @@ fn main() {
         .unwrap_or(("", &[][..]));
     let result = match cmd {
         "keygen" => keygen(rest),
+        "sbom" => sbom(rest),
         "checksums" => checksums(rest),
         "sign" => sign(rest),
         "verify" => verify(rest),
         _ => {
             eprintln!(
-                "usage: lantern-release keygen|checksums|sign|verify ... (see the package comment)"
+                "usage: lantern-release keygen|sbom|checksums|sign|verify ... (see the package comment)"
             );
             std::process::exit(2);
         }
@@ -46,6 +47,19 @@ fn main() {
         eprintln!("lantern-release: {e:#}");
         std::process::exit(1);
     }
+}
+
+/// `sbom <out> <Cargo.lock>`: write a deterministic package inventory beside
+/// the signed binaries. It is not part of the signed checksum list; it is an
+/// operator-readable companion asset.
+fn sbom(args: &[String]) -> Result<()> {
+    if args.len() != 2 {
+        bail!("sbom needs two arguments: <out.json> <Cargo.lock>");
+    }
+    let lock = std::fs::read_to_string(&args[1]).with_context(|| format!("reading {}", args[1]))?;
+    let json = lantern_release::sbom_json(&lock);
+    std::fs::write(&args[0], json).with_context(|| format!("writing {}", args[0]))?;
+    Ok(())
 }
 
 /// `keygen <file>`: write a fresh Ed25519 seed (mode 0600, never overwritten)
