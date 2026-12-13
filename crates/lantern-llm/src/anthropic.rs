@@ -327,7 +327,7 @@ impl ChatProvider for Anthropic {
         request: crate::provider::ChatRequest,
     ) -> BoxFuture<'a, anyhow::Result<ChatReply>> {
         Box::pin(async move {
-            let model = self.model_name();
+            let model = request.model.clone().unwrap_or_else(|| self.model_name());
             let body = build_body(
                 &model,
                 &request.messages,

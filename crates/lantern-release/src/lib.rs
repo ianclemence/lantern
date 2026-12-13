@@ -163,6 +163,68 @@ fn truncate(s: &str, n: usize) -> &str {
     &s[..end]
 }
 
+/// Build a deterministic software bill of materials from a `Cargo.lock`.
+///
+/// One package entry per `[[package]]` block with its name, version and
+/// source. Sorted by name/version so two builds of the same lock produce the
+/// same bytes. This is published beside the signed binaries so an operator can
+/// inventory a release without trusting the build host.
+pub fn sbom_json(lock_text: &str) -> String {
+    fn value(line: &str) -> String {
+        line.trim().trim_matches('"').to_string()
+    }
+    fn esc(s: &str) -> String {
+        s.replace('\\', "\\\\").replace('"', "\\\"")
+    }
+
+    let mut packages: Vec<(String, String, String)> = Vec::new();
+    let mut current: Option<(String, String, String)> = None;
+    for line in lock_text.lines() {
+        let trimmed = line.trim();
+        if trimmed == "[[package]]" {
+            if let Some(p) = current.take() {
+                packages.push(p);
+            }
+            current = Some((String::new(), String::new(), String::new()));
+            continue;
+        }
+        let Some(pkg) = current.as_mut() else {
+            continue;
+        };
+        if let Some(v) = trimmed.strip_prefix("name = ") {
+            if pkg.0.is_empty() {
+                pkg.0 = value(v);
+            }
+        } else if let Some(v) = trimmed.strip_prefix("version = ") {
+            if pkg.1.is_empty() {
+                pkg.1 = value(v);
+            }
+        } else if let Some(v) = trimmed.strip_prefix("source = ") {
+            if pkg.2.is_empty() {
+                pkg.2 = value(v);
+            }
+        }
+    }
+    if let Some(p) = current.take() {
+        packages.push(p);
+    }
+    packages.retain(|(name, _, _)| !name.is_empty());
+    packages.sort();
+
+    let mut out = String::from("{\n  \"format\": \"lantern-sbom/v1\",\n  \"packages\": [\n");
+    for (i, (name, version, source)) in packages.iter().enumerate() {
+        out.push_str(&format!(
+            "    {{\"name\":\"{}\",\"version\":\"{}\",\"source\":\"{}\"}}{}\n",
+            esc(name),
+            esc(version),
+            esc(source),
+            if i + 1 < packages.len() { "," } else { "" }
+        ));
+    }
+    out.push_str("  ]\n}\n");
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -247,6 +309,29 @@ mod tests {
         assert!(
             parse_trusted_keys("abcd").is_err(),
             "a short key is refused"
+        );
+    }
+
+    #[test]
+    fn sbom_lists_lock_packages_sorted() {
+        let lock = r#"
+[[package]]
+name = "zeta"
+version = "1.0.0"
+source = "registry+https://example.test"
+
+[[package]]
+name = "alpha"
+version = "0.2.0"
+source = ""
+"#;
+        let json = sbom_json(lock);
+        assert!(json.contains("\"format\": \"lantern-sbom/v1\""));
+        assert!(json.contains("\"name\":\"alpha\""));
+        assert!(json.contains("\"name\":\"zeta\""));
+        assert!(
+            json.find("alpha").unwrap() < json.find("zeta").unwrap(),
+            "packages are sorted by name"
         );
     }
 }

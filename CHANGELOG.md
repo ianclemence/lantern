@@ -4,6 +4,35 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.7.8] - 2026-12-13
+
+### Added
+
+- **Model routing.** `router::CallClass` (decompose / plan / work / validate)
+  selects a cheap or strong model per call. Set `LANTERN_LLM_MODEL_FAST` and
+  `LANTERN_LLM_MODEL_STRONG`; `ChatRequest::model` carries the per-call
+  override and both the Anthropic and OpenAI-compatible clients honour it, so
+  concurrent workers cannot race a global `set_model`.
+- **Retry with backoff.** A 429, 5xx, overload, timeout, reset, or broken pipe
+  is retried up to the policy's attempts with exponential backoff; a 400/401/
+  403/404 fails immediately. `AgentCtx::with_retry_policy` overrides it.
+- **Structured output.** `AgentCtx::complete_json` asks for JSON mode, retries
+  once with a stricter instruction when the reply is prose, and parses fenced
+  JSON without scraping.
+- **Strict evidence gate.** `--strict-evidence` downgrades an `open` finding
+  with no bound `traffic` to `needs-review` before the report renders
+  (`Db::mark_unverified_findings_needs_review`).
+- **`lantern eval --json`.** One machine-readable object with pass/fail,
+  misses, and the triage gate, for CI.
+- **SBOM.** `lantern-release sbom <out> <Cargo.lock>` writes a deterministic
+  package inventory; the release publishes it as `sbom.json` beside the signed
+  binaries.
+
+### Changed
+
+- Autonomous decomposition, planning, work, and proof calls route through
+  `auto_chat_class`, so the class decides the model.
+
 ## [0.7.7] - 2026-12-13
 
 ### Added

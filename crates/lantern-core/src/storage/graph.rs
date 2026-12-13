@@ -876,4 +876,36 @@ mod tests {
         assert_eq!(second.title, "low");
         assert!(db.claim_next_intent(&flow, "w3").unwrap().is_none());
     }
+
+    #[test]
+    fn strict_evidence_downgrades_only_unbacked_findings() {
+        let (db, flow) = db();
+        let backed = db.add_finding(&flow, &finding()).unwrap();
+        let unbacked = db.add_finding(&flow, &finding()).unwrap();
+        let t = db
+            .add_traffic(&flow, &traffic("https://example.com/"))
+            .unwrap();
+        db.link_finding_traffic(backed, t.id, "proof", "headers")
+            .unwrap();
+
+        assert_eq!(
+            db.mark_unverified_findings_needs_review(&flow).unwrap(),
+            1,
+            "only the finding without bound traffic changes"
+        );
+        let rows = db.findings_for_flow(&flow).unwrap();
+        let status = |id: i64| {
+            rows.iter()
+                .find(|f| f.id == id)
+                .map(|f| f.status.clone())
+                .expect("finding present")
+        };
+        assert_eq!(status(backed), "open");
+        assert_eq!(status(unbacked), "needs-review");
+        assert_eq!(
+            db.mark_unverified_findings_needs_review(&flow).unwrap(),
+            0,
+            "the gate is idempotent"
+        );
+    }
 }

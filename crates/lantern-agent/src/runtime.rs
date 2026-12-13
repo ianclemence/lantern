@@ -168,6 +168,9 @@ pub struct FlowOptions {
     pub max_requests_per_host: u32,
     /// Hard ceiling on total network operations in the flow; 0 means unlimited.
     pub max_total_requests: u32,
+    /// Strict evidence: an open finding with no bound traffic is downgraded to
+    /// `needs-review` before the report renders.
+    pub strict_evidence: bool,
 }
 
 // `progress` and `abort` carry no printable state, so they debug as presence.
@@ -200,6 +203,7 @@ impl std::fmt::Debug for FlowOptions {
             .field("tenants", &self.tenants.len())
             .field("max_requests_per_host", &self.max_requests_per_host)
             .field("max_total_requests", &self.max_total_requests)
+            .field("strict_evidence", &self.strict_evidence)
             .finish()
     }
 }
@@ -265,6 +269,7 @@ impl FlowOptions {
             tenants: Vec::new(),
             max_requests_per_host: 0,
             max_total_requests: 0,
+            strict_evidence: false,
         }
     }
 
@@ -336,6 +341,11 @@ impl FlowOptions {
 
     pub fn max_total_requests(mut self, max: u32) -> Self {
         self.max_total_requests = max;
+        self
+    }
+
+    pub fn strict_evidence(mut self, yes: bool) -> Self {
+        self.strict_evidence = yes;
         self
     }
 
@@ -447,6 +457,7 @@ pub async fn run_flow(agent: &AgentCtx, opts: FlowOptions) -> anyhow::Result<Flo
                 "canary_configured": opts.canary.is_some(),
                 "test_accounts": opts.test_accounts,
                 "tenants": opts.tenants,
+                "strict_evidence": opts.strict_evidence,
             }),
         )?;
     }
@@ -561,7 +572,11 @@ fn finish_from_store(
     agent: &AgentCtx,
     flow_id: &str,
     supervisor: &mut crate::graph::Supervisor,
+    strict_evidence: bool,
 ) -> anyhow::Result<FlowOutcome> {
+    if strict_evidence {
+        let _ = agent.db.mark_unverified_findings_needs_review(flow_id);
+    }
     let findings = agent.db.findings_for_flow(flow_id)?;
     let goals = agent.db.goals_for_flow(flow_id)?;
     let open = goals.iter().filter(|g| g.status == "open").count();
@@ -626,7 +641,7 @@ async fn run_inner(
     // report node. No tool or model call is repeated: the goals, findings and
     // evidence are already in the database.
     if opts.resume_of.is_some() && !supervisor.needs_assessment() {
-        return finish_from_store(agent, flow_id, &mut supervisor);
+        return finish_from_store(agent, flow_id, &mut supervisor, opts.strict_evidence);
     }
     if opts.autonomous {
         let started = std::time::Instant::now();
@@ -668,6 +683,14 @@ async fn run_inner(
                 "goals_total": auto.goals_total,
             }),
         )?;
+        if opts.strict_evidence {
+            let downgraded = agent.db.mark_unverified_findings_needs_review(flow_id)?;
+            if downgraded > 0 {
+                warnings.push(format!(
+                    "{downgraded} finding(s) had no bound traffic; marked needs-review"
+                ));
+            }
+        }
         let findings_count = agent.db.findings_for_flow(flow_id)?.len();
         let path = report::write(&agent.config, &agent.db, flow_id)
             .context("writing the report")
@@ -899,6 +922,14 @@ async fn run_inner(
             "budget": agent.config.token_budget,
         }),
     )?;
+    if opts.strict_evidence {
+        let downgraded = agent.db.mark_unverified_findings_needs_review(flow_id)?;
+        if downgraded > 0 {
+            warnings.push(format!(
+                "{downgraded} finding(s) had no bound traffic; marked needs-review"
+            ));
+        }
+    }
     let findings_count = agent.db.findings_for_flow(flow_id)?.len();
     let path = report::write(&agent.config, &agent.db, flow_id)
         .context("writing the report")

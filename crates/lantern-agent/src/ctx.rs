@@ -7,7 +7,7 @@ use lantern_core::config::{Config, EmbedMode};
 use lantern_core::scope::Scope;
 use lantern_core::storage::Db;
 use lantern_llm::embed::{Embedder, NoEmbedder, OllamaEmbedder};
-use lantern_llm::provider::{ChatProvider, ChatReply, ChatRequest, Effort, Usage};
+use lantern_llm::provider::{ChatProvider, ChatReply, ChatRequest, Effort, Message, Usage};
 use lantern_tools::ctx::ToolCtx;
 use lantern_tools::memory::Memory;
 use lantern_tools::registry::Registry;
@@ -95,6 +95,13 @@ pub struct AgentCtx {
     pub counters: Counters,
     /// IPs observed resolving from in-scope hostnames, shared by every worker.
     pub resolved_ips: Arc<Mutex<HashSet<IpAddr>>>,
+    /// Cheap model for decomposition/planning. `None` keeps the provider's
+    /// configured model.
+    pub fast_model: Option<String>,
+    /// Strong model for tool work and validation. `None` keeps the default.
+    pub strong_model: Option<String>,
+    /// Retry policy for a single model call.
+    pub retry: crate::router::RetryPolicy,
 }
 
 impl AgentCtx {
@@ -144,7 +151,40 @@ impl AgentCtx {
             effort: Arc::new(AtomicU8::new(effort)),
             counters: Counters::default(),
             resolved_ips: Arc::new(Mutex::new(HashSet::new())),
+            fast_model: non_empty_env("LANTERN_LLM_MODEL_FAST"),
+            strong_model: non_empty_env("LANTERN_LLM_MODEL_STRONG"),
+            retry: crate::router::RetryPolicy::default(),
         })
+    }
+
+    /// Override the retry policy (tests use `RetryPolicy::immediate`).
+    pub fn with_retry_policy(mut self, retry: crate::router::RetryPolicy) -> Self {
+        self.retry = retry;
+        self
+    }
+
+    /// Route a call by class: cheap for decomposition/planning, strong for
+    /// work/validation. A `None` route leaves the provider default in place.
+    fn route(&self, class: crate::router::CallClass) -> Option<&str> {
+        if class.is_cheap() {
+            self.fast_model.as_deref()
+        } else {
+            self.strong_model.as_deref()
+        }
+    }
+
+    /// One counted, retried model call with an explicit routing class.
+    pub async fn chat_class(
+        &self,
+        class: crate::router::CallClass,
+        mut request: ChatRequest,
+    ) -> anyhow::Result<ChatReply> {
+        if request.model.is_none() {
+            if let Some(model) = self.route(class) {
+                request.model = Some(model.to_string());
+            }
+        }
+        self.chat(request).await
     }
 
     /// Swap the model provider (tests, `--dry-run` with a fixed script).
@@ -193,11 +233,32 @@ impl AgentCtx {
         if request.effort.is_none() {
             request.effort = self.effort();
         }
-        let reply = self.provider.chat(request).await?;
-        if let Some(u) = reply.usage {
-            self.counters.usage(u);
+        let mut attempt = 0u32;
+        loop {
+            match self.provider.chat(request.clone()).await {
+                Ok(reply) => {
+                    if let Some(u) = reply.usage {
+                        self.counters.usage(u);
+                    }
+                    return Ok(reply);
+                }
+                Err(e) => {
+                    attempt = attempt.saturating_add(1);
+                    if attempt >= self.retry.attempts.max(1)
+                        || !crate::router::is_transient(&format!("{e:#}"))
+                    {
+                        return Err(e);
+                    }
+                    tracing::warn!(
+                        attempt,
+                        error = %e,
+                        delay_ms = self.retry.delay_ms(attempt),
+                        "model call failed; retrying"
+                    );
+                    self.retry.wait(attempt).await;
+                }
+            }
         }
-        Ok(reply)
     }
 
     /// One-shot completion for the planning and reflection phases.
@@ -211,7 +272,8 @@ impl AgentCtx {
         let mut budget = max_tokens.saturating_mul(4).max(2_048);
         for attempt in 0..2u8 {
             let reply = self
-                .chat(
+                .chat_class(
+                    crate::router::CallClass::Plan,
                     lantern_llm::provider::ChatRequest::new(vec![
                         lantern_llm::provider::Message::system(
                             "You are Lantern, a security assessment planner. Answer concisely.",
@@ -230,6 +292,53 @@ impl AgentCtx {
             }
         }
         anyhow::bail!("model returned no content with {budget} tokens of budget")
+    }
+}
+
+fn non_empty_env(key: &str) -> Option<String> {
+    std::env::var(key)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+/// Structured completion: ask for a JSON object, parse it, and retry once with
+/// a stricter instruction when the model wrapped it in prose. This replaces
+/// prose scraping at the pipeline boundaries.
+impl AgentCtx {
+    pub async fn complete_json(
+        &self,
+        prompt: &str,
+        max_tokens: u32,
+    ) -> anyhow::Result<serde_json::Value> {
+        let mut last = String::new();
+        for attempt in 0..2u32 {
+            let mut ask = prompt.to_string();
+            if attempt > 0 {
+                ask.push_str("\n\nReturn ONLY one JSON object. No prose, no code fence.");
+            }
+            let reply = self
+                .chat_class(
+                    crate::router::CallClass::Plan,
+                    ChatRequest::new(vec![
+                        Message::system(
+                            "You are Lantern. Reply with exactly one JSON object and nothing else.",
+                        ),
+                        Message::user(ask),
+                    ])
+                    .max_tokens(max_tokens)
+                    .json(),
+                )
+                .await?;
+            last = reply.text().to_string();
+            if let Some(value) = lantern_llm::util::extract_json::<serde_json::Value>(&last) {
+                return Ok(value);
+            }
+        }
+        anyhow::bail!(
+            "model did not return a JSON object: {}",
+            lantern_core::text_clip(&last, 200)
+        )
     }
 }
 
@@ -409,5 +518,116 @@ mod tests {
         assert_eq!(fp.summarizations, 1);
         assert_eq!(fp.budget_stops, 1);
         assert_eq!(fp.input_tokens, 0, "nothing was called");
+    }
+
+    #[tokio::test]
+    async fn transient_model_failure_is_retried() {
+        use lantern_llm::mock::{MockProvider, Scripted};
+        use std::sync::Arc;
+        let mock = Arc::new(MockProvider::with_script(vec![
+            Scripted::Fail("HTTP 503 Service Unavailable".into()),
+            Scripted::Text("recovered".into()),
+        ]));
+        let ctx = AgentCtx::new(config(), "example.com", true)
+            .unwrap()
+            .with_provider(mock.clone())
+            .with_retry_policy(crate::router::RetryPolicy::immediate());
+        let reply = ctx
+            .chat(ChatRequest::new(vec![Message::user("hi")]))
+            .await
+            .expect("retry recovers");
+        assert_eq!(reply.text(), "recovered");
+        assert_eq!(mock.call_count(), 2);
+    }
+
+    #[tokio::test]
+    async fn permanent_model_failure_is_not_retried() {
+        use lantern_llm::mock::{MockProvider, Scripted};
+        use std::sync::Arc;
+        let mock = Arc::new(MockProvider::with_script(vec![
+            Scripted::Fail("HTTP 401 unauthorized".into()),
+            Scripted::Text("must not run".into()),
+        ]));
+        let ctx = AgentCtx::new(config(), "example.com", true)
+            .unwrap()
+            .with_provider(mock.clone())
+            .with_retry_policy(crate::router::RetryPolicy::immediate());
+        assert!(ctx
+            .chat(ChatRequest::new(vec![Message::user("hi")]))
+            .await
+            .is_err());
+        assert_eq!(mock.call_count(), 1, "a 401 is not a transient error");
+    }
+
+    #[tokio::test]
+    async fn complete_json_retries_prose_and_parses_a_fence() {
+        use lantern_llm::mock::{MockProvider, Scripted};
+        use std::sync::Arc;
+        let mock = Arc::new(MockProvider::with_script(vec![
+            Scripted::Text("Sure, here is the plan in words.".into()),
+            Scripted::Text("```json\n{\"goals\":[{\"text\":\"map surface\"}]}\n```".into()),
+        ]));
+        let ctx = AgentCtx::new(config(), "example.com", true)
+            .unwrap()
+            .with_provider(mock.clone())
+            .with_retry_policy(crate::router::RetryPolicy::immediate());
+        let value = ctx.complete_json("decompose", 100).await.expect("json");
+        assert_eq!(value["goals"][0]["text"], "map surface");
+        assert_eq!(mock.call_count(), 2, "the prose reply is retried");
+    }
+
+    struct Capturing {
+        seen: std::sync::Mutex<Vec<Option<String>>>,
+    }
+
+    impl lantern_llm::provider::ChatProvider for Capturing {
+        fn name(&self) -> &str {
+            "capturing"
+        }
+        fn chat<'a>(
+            &'a self,
+            request: ChatRequest,
+        ) -> lantern_llm::provider::BoxFuture<'a, anyhow::Result<ChatReply>> {
+            Box::pin(async move {
+                self.seen
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(request.model.clone());
+                Ok(ChatReply {
+                    message: Message::assistant("{}"),
+                    finish_reason: "stop".into(),
+                    usage: None,
+                    model: "capturing".into(),
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn call_class_routes_to_fast_or_strong_model() {
+        use std::sync::Arc;
+        let cap = Arc::new(Capturing {
+            seen: std::sync::Mutex::new(Vec::new()),
+        });
+        let mut ctx = AgentCtx::new(config(), "example.com", true)
+            .unwrap()
+            .with_provider(cap.clone());
+        ctx.fast_model = Some("cheap-model".into());
+        ctx.strong_model = Some("strong-model".into());
+        ctx.chat_class(
+            crate::router::CallClass::Plan,
+            ChatRequest::new(vec![Message::user("plan")]),
+        )
+        .await
+        .unwrap();
+        ctx.chat_class(
+            crate::router::CallClass::Validate,
+            ChatRequest::new(vec![Message::user("validate")]),
+        )
+        .await
+        .unwrap();
+        let seen = cap.seen.lock().unwrap();
+        assert_eq!(seen[0].as_deref(), Some("cheap-model"));
+        assert_eq!(seen[1].as_deref(), Some("strong-model"));
     }
 }

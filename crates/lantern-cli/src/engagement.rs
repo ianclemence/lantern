@@ -813,7 +813,7 @@ pub fn chain(file: &Path) -> Result<()> {
 
 /// Deterministic offline evaluation: does the classifier map the known-safe
 /// and known-vulnerable fixtures to the right class?
-pub fn eval() -> Result<()> {
+pub fn eval(json: bool) -> Result<()> {
     let cases: Value = serde_json::from_str(lantern_skills::EVAL_FP_CASES)
         .context("parsing the evaluation fixtures")?;
     let Value::Array(cases) = cases else {
@@ -821,6 +821,7 @@ pub fn eval() -> Result<()> {
     };
     let mut pass = 0usize;
     let mut fail = 0usize;
+    let mut misses: Vec<Value> = Vec::new();
     for case in &cases {
         let path = case.get("path").and_then(Value::as_str).unwrap_or("");
         let class = case.get("class").and_then(Value::as_str).unwrap_or("");
@@ -831,16 +832,26 @@ pub fn eval() -> Result<()> {
             pass += 1;
         } else {
             fail += 1;
-            println!(
-                "MISS {path} ({class}, ground={ground}) -> {}",
-                got.join(", ")
-            );
+            if !json {
+                println!(
+                    "MISS {path} ({class}, ground={ground}) -> {}",
+                    got.join(", ")
+                );
+            }
+            misses.push(json!({
+                "path": path,
+                "expected": class,
+                "ground": ground,
+                "got": got,
+            }));
         }
     }
-    println!(
-        "classification: {pass} matched, {fail} missed of {}",
-        pass + fail
-    );
+    if !json {
+        println!(
+            "classification: {pass} matched, {fail} missed of {}",
+            pass + fail
+        );
+    }
 
     // The gate must fail an empty candidate and pass a complete one.
     let empty = lantern_skills::triage::triage(&json!({}));
@@ -854,8 +865,21 @@ pub fn eval() -> Result<()> {
         "remediation": "authorize every object read"
     }));
     let gate_ok = empty.gate == "fail" && complete.gate == "pass";
-    println!("triage gate: {}", if gate_ok { "ok" } else { "MISMATCH" });
-    if fail > 0 || !gate_ok {
+    let ok = fail == 0 && gate_ok;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string(&json!({
+                "classification": {"pass": pass, "fail": fail, "total": pass + fail},
+                "triage_gate": if gate_ok { "ok" } else { "mismatch" },
+                "misses": misses,
+                "ok": ok,
+            }))?
+        );
+    } else {
+        println!("triage gate: {}", if gate_ok { "ok" } else { "MISMATCH" });
+    }
+    if !ok {
         bail!("evaluation reported mismatches");
     }
     Ok(())

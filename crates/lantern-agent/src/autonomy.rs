@@ -158,6 +158,14 @@ where
 }
 
 async fn auto_chat(shared: &Shared<'_>, request: ChatRequest) -> anyhow::Result<ChatReply> {
+    auto_chat_class(shared, crate::router::CallClass::Work, request).await
+}
+
+async fn auto_chat_class(
+    shared: &Shared<'_>,
+    class: crate::router::CallClass,
+    request: ChatRequest,
+) -> anyhow::Result<ChatReply> {
     if aborted(shared.opts) {
         anyhow::bail!("aborted by operator");
     }
@@ -178,7 +186,7 @@ async fn auto_chat(shared: &Shared<'_>, request: ChatRequest) -> anyhow::Result<
             .messages
             .push(Message::user(format!("OPERATOR (live steering): {line}")));
     }
-    let reply = abortable(shared, shared.agent.chat(request)).await?;
+    let reply = abortable(shared, shared.agent.chat_class(class, request)).await?;
     if let Some(usage) = reply.usage {
         if let Some(sink) = &shared.opts.progress {
             sink(ProgressEvent::Tokens {
@@ -592,8 +600,9 @@ async fn run_goals(shared: &Shared<'_>) -> anyhow::Result<()> {
         if messages.len() > 2 && added > 0 {
             break;
         }
-        let reply = auto_chat(
+        let reply = auto_chat_class(
             shared,
+            crate::router::CallClass::Decompose,
             ChatRequest::new(messages.clone())
                 .with_tools(tools.clone())
                 .max_tokens(3_000),
@@ -836,8 +845,9 @@ async fn planner_round(shared: &Shared<'_>, round: usize) -> anyhow::Result<()> 
     let mut messages = vec![Message::system(system), Message::user(user)];
     let tools = planner_tools();
     for _ in 0..3 {
-        let reply = auto_chat(
+        let reply = auto_chat_class(
             shared,
+            crate::router::CallClass::Plan,
             ChatRequest::new(messages.clone())
                 .with_tools(tools.clone())
                 .max_tokens(2_500),
@@ -1044,8 +1054,9 @@ async fn run_worker(
                 .map(|d| (d.parameters.to_string().len() + d.description.len()) / 4 + 12)
                 .sum::<usize>();
         shared.agent.counters.context(request_tokens);
-        let reply = match auto_chat(
+        let reply = match auto_chat_class(
             shared,
+            crate::router::CallClass::Work,
             ChatRequest::new(messages.clone())
                 .with_tools(defs)
                 .max_tokens(2_500),
@@ -2392,8 +2403,9 @@ async fn final_proof_round(shared: &Shared<'_>) -> anyhow::Result<()> {
         ),
     ];
     for _ in 0..2 {
-        let reply = auto_chat(
+        let reply = auto_chat_class(
             shared,
+            crate::router::CallClass::Validate,
             ChatRequest::new(messages.clone())
                 .with_tools(tools.clone())
                 .max_tokens(900),

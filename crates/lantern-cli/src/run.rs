@@ -25,6 +25,7 @@ pub struct Args {
     pub tenants: Vec<String>,
     pub max_requests_per_host: u32,
     pub max_total_requests: u32,
+    pub strict_evidence: bool,
 }
 
 pub(crate) fn parse_roles(spec: Option<&str>) -> anyhow::Result<Vec<RoleId>> {
@@ -83,7 +84,8 @@ pub async fn run(config: Config, args: Args) -> anyhow::Result<()> {
         .test_accounts(args.test_accounts.clone())
         .tenants(args.tenants.clone())
         .max_requests_per_host(args.max_requests_per_host)
-        .max_total_requests(args.max_total_requests);
+        .max_total_requests(args.max_total_requests)
+        .strict_evidence(args.strict_evidence);
     opts.max_steps = args.steps;
     if let Some(id) = &args.resume_of {
         opts = opts.resume(id.clone());
