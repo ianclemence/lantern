@@ -4,6 +4,26 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.7.7] - 2026-12-13
+
+### Added
+
+- **Supervisor graph with durable checkpoints.** Every flow now advances
+  through one ordered node set — `init → decompose → assess → verify → report
+  → done` — and records the last completed phase in `flow_checkpoints`
+  (schema v8). The role pipeline and the autonomous goal engine are the node
+  implementations behind that ordering.
+- **`lantern resume <flow>`.** Continues an existing flow from its checkpoint.
+  A flow whose assessment is already recorded goes straight to the report node
+  without replaying a tool or model call; goal decomposition is skipped when
+  goals already exist, so a resume cannot duplicate the plan.
+
+### Changed
+
+- `runtime::run_inner` asks `graph::Supervisor` for its position instead of
+  starting the assessment unconditionally. The fail-closed proof gate and the
+  `partial`/`aborted`/`failed` conclusions are unchanged.
+
 ## [0.7.6] - 2026-12-13
 
 ### Added

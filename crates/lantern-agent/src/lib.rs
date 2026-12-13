@@ -8,6 +8,7 @@
 pub mod autonomy;
 pub mod ctx;
 pub mod findings;
+pub mod graph;
 pub mod intent;
 pub mod memory_extract;
 pub mod prompts;

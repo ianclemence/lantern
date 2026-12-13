@@ -6,7 +6,7 @@
 //! - Embeddings live as little-endian f32 BLOBs; similarity is computed in Rust.
 //! - FTS5 gives keyword search; it degrades to `LIKE` if unavailable.
 
-pub const SCHEMA_VERSION: i64 = 7;
+pub const SCHEMA_VERSION: i64 = 8;
 
 pub const DDL: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -23,6 +23,18 @@ CREATE TABLE IF NOT EXISTS flows (
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     session_id TEXT
+);
+
+-- One durable checkpoint per flow: the last phase the supervisor completed.
+-- A resumed run reads this row instead of restarting the assessment, and the
+-- phase ordering lives in `lantern_agent::graph`.
+CREATE TABLE IF NOT EXISTS flow_checkpoints (
+    flow_id    TEXT PRIMARY KEY REFERENCES flows(id) ON DELETE CASCADE,
+    phase      TEXT NOT NULL DEFAULT 'init',
+    rounds     INTEGER NOT NULL DEFAULT 0,
+    steps      INTEGER NOT NULL DEFAULT 0,
+    note       TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER NOT NULL
 );
 
 -- One row per conversational session. A session owns no flows directly (the

@@ -110,6 +110,11 @@ enum Cmd {
         #[arg(long, default_value_t = 0)]
         max_total_requests: u32,
     },
+    /// Resume a flow from its last completed supervisor phase
+    Resume {
+        /// Flow id (see `lantern flows`)
+        flow: String,
+    },
     /// Conversational terminal over the assessment flow
     Chat {
         /// Resume a specific session id (see `lantern session list`)
@@ -1154,6 +1159,44 @@ async fn real_main() -> anyhow::Result<()> {
                 Cmd::Diagnose { .. } => {
                     unreachable!("diagnose is dispatched before the fallback match")
                 }
+                Cmd::Resume { flow } => {
+                    let db = lantern_core::storage::Db::open(&config.paths.db())?;
+                    let stored = db
+                        .get_flow(&flow)?
+                        .ok_or_else(|| anyhow::anyhow!("no such flow `{flow}`"))?;
+                    let opt = &stored.options;
+                    let flag = |key: &str| opt.get(key).and_then(|v| v.as_bool()).unwrap_or(false);
+                    let num = |key: &str, default: u64| {
+                        opt.get(key).and_then(|v| v.as_u64()).unwrap_or(default)
+                    };
+                    let offensive = flag("offensive");
+                    let dry_run = flag("dry_run");
+                    config.offensive = config.offensive || offensive;
+                    run::run(
+                        config,
+                        run::Args {
+                            target: stored.target.clone(),
+                            scope: stored.scope.clone(),
+                            resume_of: Some(flow.clone()),
+                            roles: None,
+                            offensive,
+                            dry_run,
+                            steps: None,
+                            interactive: false,
+                            autonomous: flag("autonomous"),
+                            workers: num("workers", 2) as usize,
+                            rounds: num("rounds", 6) as usize,
+                            intent_turns: num("intent_turns", 8) as usize,
+                            noise_ms: num("noise_ms", 200),
+                            canary: None,
+                            test_accounts: Vec::new(),
+                            tenants: Vec::new(),
+                            max_requests_per_host: 0,
+                            max_total_requests: 0,
+                        },
+                    )
+                    .await?;
+                }
                 Cmd::Run {
                     target,
                     scope,
@@ -1179,6 +1222,7 @@ async fn real_main() -> anyhow::Result<()> {
                         run::Args {
                             target,
                             scope,
+                            resume_of: None,
                             roles,
                             offensive,
                             dry_run,

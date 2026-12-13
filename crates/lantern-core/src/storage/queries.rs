@@ -176,6 +176,62 @@ impl Db {
         })
     }
 
+    /// Persist the supervisor's last completed phase for a flow. Upsert: a
+    /// resumed run overwrites the checkpoint instead of appending.
+    pub fn save_flow_checkpoint(
+        &self,
+        flow_id: &str,
+        phase: &str,
+        rounds: i64,
+        steps: i64,
+        note: &str,
+    ) -> Result<()> {
+        let now = timeutil::now();
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO flow_checkpoints
+                    (flow_id, phase, rounds, steps, note, updated_at)
+                 VALUES (?1,?2,?3,?4,?5,?6)
+                 ON CONFLICT(flow_id) DO UPDATE SET
+                    phase=excluded.phase,
+                    rounds=excluded.rounds,
+                    steps=excluded.steps,
+                    note=excluded.note,
+                    updated_at=excluded.updated_at",
+                params![flow_id, phase, rounds, steps, note, now],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn flow_checkpoint(&self, flow_id: &str) -> Result<Option<FlowCheckpoint>> {
+        self.one(
+            "SELECT flow_id, phase, rounds, steps, note, updated_at
+             FROM flow_checkpoints WHERE flow_id=?1",
+            params![flow_id],
+            |r| {
+                Ok(FlowCheckpoint {
+                    flow_id: r.get(0)?,
+                    phase: r.get(1)?,
+                    rounds: r.get(2)?,
+                    steps: r.get(3)?,
+                    note: r.get(4)?,
+                    updated_at: r.get(5)?,
+                })
+            },
+        )
+    }
+
+    pub fn delete_flow_checkpoint(&self, flow_id: &str) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "DELETE FROM flow_checkpoints WHERE flow_id=?1",
+                params![flow_id],
+            )?;
+            Ok(())
+        })
+    }
+
     // ---------------------------------------------------------------- tasks
 
     pub fn insert_task(
@@ -640,6 +696,10 @@ impl Db {
                 c.execute("DELETE FROM assets WHERE flow_id=?1", params![flow_id])?;
                 c.execute("DELETE FROM goals WHERE flow_id=?1", params![flow_id])?;
                 c.execute("DELETE FROM constraints WHERE flow_id=?1", params![flow_id])?;
+                c.execute(
+                    "DELETE FROM flow_checkpoints WHERE flow_id=?1",
+                    params![flow_id],
+                )?;
                 c.execute("DELETE FROM tasks WHERE flow_id=?1", params![flow_id])?;
                 let commands =
                     c.execute("DELETE FROM commands WHERE flow_id=?1", params![flow_id])?;
@@ -1769,6 +1829,8 @@ mod tests {
             },
         )
         .unwrap();
+        db.save_flow_checkpoint("flw_d", "assess", 0, 3, "test")
+            .unwrap();
 
         let summary = db.delete_flow("flw_d").unwrap().expect("flow existed");
         assert_eq!(summary.commands, 1);
@@ -1787,6 +1849,10 @@ mod tests {
         assert!(
             db.tasks_for_flow("flw_d").unwrap().is_empty(),
             "cascades via the FK"
+        );
+        assert!(
+            db.flow_checkpoint("flw_d").unwrap().is_none(),
+            "the supervisor checkpoint is removed with the flow"
         );
     }
 

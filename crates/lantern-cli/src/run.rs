@@ -8,6 +8,8 @@ use lantern_core::retention;
 pub struct Args {
     pub target: String,
     pub scope: String,
+    /// Continue an existing flow from its supervisor checkpoint.
+    pub resume_of: Option<String>,
     pub roles: Option<String>,
     pub offensive: bool,
     pub dry_run: bool,
@@ -83,6 +85,9 @@ pub async fn run(config: Config, args: Args) -> anyhow::Result<()> {
         .max_requests_per_host(args.max_requests_per_host)
         .max_total_requests(args.max_total_requests);
     opts.max_steps = args.steps;
+    if let Some(id) = &args.resume_of {
+        opts = opts.resume(id.clone());
+    }
     if args.autonomous {
         opts.autonomous = true;
         opts.workers = args.workers.max(1);

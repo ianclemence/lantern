@@ -145,6 +145,9 @@ pub struct FlowOptions {
     /// boundary into the working set and cross-role memory, so later roles
     /// act on them.
     pub steering: Option<std::sync::Arc<std::sync::Mutex<Vec<String>>>>,
+    /// Resume an existing flow instead of creating a new one. The supervisor
+    /// reads that flow's checkpoint and skips phases it already completed.
+    pub resume_of: Option<String>,
     /// Run the goal/intent graph engine instead of the fixed role pipeline.
     pub autonomous: bool,
     /// Concurrent intent workers.
@@ -186,6 +189,7 @@ impl std::fmt::Debug for FlowOptions {
             .field("progress", &self.progress.is_some())
             .field("abort", &self.abort.is_some())
             .field("steering", &self.steering.is_some())
+            .field("resume_of", &self.resume_of)
             .field("autonomous", &self.autonomous)
             .field("workers", &self.workers)
             .field("rounds", &self.rounds)
@@ -250,6 +254,7 @@ impl FlowOptions {
             progress: None,
             abort: None,
             steering: None,
+            resume_of: None,
             autonomous: false,
             workers: 2,
             rounds: 6,
@@ -280,6 +285,12 @@ impl FlowOptions {
 
     pub fn autonomous(mut self) -> Self {
         self.autonomous = true;
+        self
+    }
+
+    /// Continue an existing flow from its stored checkpoint.
+    pub fn resume(mut self, flow_id: impl Into<String>) -> Self {
+        self.resume_of = Some(flow_id.into());
         self
     }
 
@@ -398,32 +409,47 @@ pub async fn run_flow(agent: &AgentCtx, opts: FlowOptions) -> anyhow::Result<Flo
         .require(&target)
         .with_context(|| format!("target `{target}` is outside the declared scope `{scope}`"))?;
 
-    let flow_id = lantern_core::ids::new_flow();
+    let resume_id = opts
+        .resume_of
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let flow_id = match &resume_id {
+        Some(id) => id.clone(),
+        None => lantern_core::ids::new_flow(),
+    };
     let order: Vec<RoleId> = if opts.roles.is_empty() {
         crate::roles::pipeline().to_vec()
     } else {
         opts.roles.clone()
     };
-    agent.db.create_flow(
-        &flow_id,
-        &target,
-        &scope,
-        &json!({
-            "offensive": opts.offensive,
-            "roles": order.iter().map(|r| r.as_str()).collect::<Vec<_>>(),
-            "dry_run": agent.dry_run,
-            "directive_chars": opts.directive.as_ref().map(|d| d.chars().count()).unwrap_or(0),
-            "session_id": opts.session_id,
-            "autonomous": opts.autonomous,
-            "workers": opts.workers,
-            "rounds": opts.rounds,
-            "intent_turns": opts.intent_turns,
-            "noise_ms": opts.noise_ms,
-            "canary_configured": opts.canary.is_some(),
-            "test_accounts": opts.test_accounts,
-            "tenants": opts.tenants,
-        }),
-    )?;
+    if resume_id.is_some() {
+        if agent.db.get_flow(&flow_id)?.is_none() {
+            anyhow::bail!("cannot resume unknown flow `{flow_id}`");
+        }
+    } else {
+        agent.db.create_flow(
+            &flow_id,
+            &target,
+            &scope,
+            &json!({
+                "offensive": opts.offensive,
+                "roles": order.iter().map(|r| r.as_str()).collect::<Vec<_>>(),
+                "dry_run": agent.dry_run,
+                "directive_chars": opts.directive.as_ref().map(|d| d.chars().count()).unwrap_or(0),
+                "session_id": opts.session_id,
+                "autonomous": opts.autonomous,
+                "workers": opts.workers,
+                "rounds": opts.rounds,
+                "intent_turns": opts.intent_turns,
+                "noise_ms": opts.noise_ms,
+                "canary_configured": opts.canary.is_some(),
+                "test_accounts": opts.test_accounts,
+                "tenants": opts.tenants,
+            }),
+        )?;
+    }
     agent.db.set_flow_status(&flow_id, "running")?;
     agent.db.add_event(
         Some(&flow_id),
@@ -482,7 +508,12 @@ pub async fn run_flow(agent: &AgentCtx, opts: FlowOptions) -> anyhow::Result<Flo
     // is best-effort - it must never turn a finished assessment into an error.
     // An aborted flow must return to the operator immediately; consolidating
     // memory would make another model call after the abort was requested.
-    if outcome.is_ok() && !agent.dry_run && agent.config.memory_consolidate && !aborted(&opts) {
+    if outcome.is_ok()
+        && !agent.dry_run
+        && agent.config.memory_consolidate
+        && !aborted(&opts)
+        && opts.resume_of.is_none()
+    {
         match crate::memory_extract::consolidate(agent, &scope, &flow_id).await {
             Ok(report) => {
                 if report.atoms_stored > 0 || report.scenes > 0 {
@@ -522,6 +553,66 @@ fn final_status(aborted: bool, goals_open: usize) -> &'static str {
     }
 }
 
+/// Finish a flow whose assessment was already recorded. This is the `report`
+/// node of a resumed run: it re-renders the report from stored findings and
+/// goals, preserves `partial` when goals are still open, and advances the
+/// checkpoint to `done`. It never repeats a tool call.
+fn finish_from_store(
+    agent: &AgentCtx,
+    flow_id: &str,
+    supervisor: &mut crate::graph::Supervisor,
+) -> anyhow::Result<FlowOutcome> {
+    let findings = agent.db.findings_for_flow(flow_id)?;
+    let goals = agent.db.goals_for_flow(flow_id)?;
+    let open = goals.iter().filter(|g| g.status == "open").count();
+    let proven = goals.iter().filter(|g| g.status == "proven").count();
+    let status = final_status(false, open);
+    agent.db.set_flow_status(flow_id, status)?;
+
+    let mut warnings = Vec::new();
+    if open > 0 {
+        warnings.push(format!(
+            "{open} goal(s) remain open; the report lists them as incomplete"
+        ));
+    }
+    let path = match report::write(&agent.config, &agent.db, flow_id) {
+        Ok(p) => Some(p),
+        Err(e) => {
+            warnings.push(format!("report not written: {e:#}"));
+            None
+        }
+    };
+    supervisor.complete(
+        &agent.db,
+        crate::graph::Phase::Done,
+        0,
+        0,
+        "resumed; report rendered from stored evidence",
+    )?;
+
+    Ok(FlowOutcome {
+        flow_id: flow_id.to_string(),
+        plan: format!(
+            "resumed flow: {proven}/{} goal(s) proven, {open} open; assessment already recorded",
+            goals.len()
+        ),
+        roles: vec![RoleOutcome {
+            role: RoleId::Orchestrator,
+            summary: "resumed from checkpoint; no tools replayed".into(),
+            steps: 0,
+            findings: findings.len(),
+            error: None,
+        }],
+        findings: findings.len(),
+        steps: 0,
+        tool_calls: 0,
+        report: path,
+        warnings,
+        elapsed_ms: 0,
+        footprint: agent.counters.snapshot(),
+    })
+}
+
 async fn run_inner(
     agent: &AgentCtx,
     flow_id: &str,
@@ -530,9 +621,23 @@ async fn run_inner(
     opts: &FlowOptions,
     order: &[RoleId],
 ) -> anyhow::Result<FlowOutcome> {
+    let mut supervisor = crate::graph::Supervisor::load_or_start(&agent.db, flow_id)?;
+    // A resumed flow that already recorded its assessment goes straight to the
+    // report node. No tool or model call is repeated: the goals, findings and
+    // evidence are already in the database.
+    if opts.resume_of.is_some() && !supervisor.needs_assessment() {
+        return finish_from_store(agent, flow_id, &mut supervisor);
+    }
     if opts.autonomous {
         let started = std::time::Instant::now();
         let auto = crate::autonomy::run(agent, flow_id, target, scope, opts).await?;
+        supervisor.complete(
+            &agent.db,
+            crate::graph::Phase::Verify,
+            auto.intents_done as i64,
+            auto.steps as i64,
+            "autonomous assessment and proof pass complete",
+        )?;
         let mut warnings = auto.warnings.clone();
         if aborted(opts) && !warnings.iter().any(|w| w.contains("aborted")) {
             warnings.push("aborted by operator".to_string());
@@ -571,6 +676,13 @@ async fn run_inner(
                 e
             })
             .ok();
+        supervisor.complete(
+            &agent.db,
+            crate::graph::Phase::Done,
+            auto.intents_done as i64,
+            auto.steps as i64,
+            "autonomous report written",
+        )?;
         return Ok(FlowOutcome {
             flow_id: flow_id.to_string(),
             plan: auto.summary.clone(),
@@ -749,6 +861,14 @@ async fn run_inner(
         }
     }
 
+    supervisor.complete(
+        &agent.db,
+        crate::graph::Phase::Assess,
+        0,
+        steps as i64,
+        "role pipeline complete",
+    )?;
+
     // --- report -----------------------------------------------------------
     // Rendered last, but describing a flow that is finished: status, counters
     // and spend go on the row *before* the report reads them. Otherwise every
@@ -787,6 +907,13 @@ async fn run_inner(
             e
         })
         .ok();
+    supervisor.complete(
+        &agent.db,
+        crate::graph::Phase::Done,
+        0,
+        steps as i64,
+        "role report written",
+    )?;
 
     Ok(FlowOutcome {
         flow_id: flow_id.to_string(),
