@@ -15,6 +15,7 @@ pub mod host;
 pub mod http_probe;
 pub mod http_request;
 pub mod js_analyze;
+pub mod jwt;
 pub mod knowledge;
 pub mod plan;
 pub mod port_scan;
