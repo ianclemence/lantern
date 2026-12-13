@@ -59,6 +59,7 @@ fn urlencode(s: &str) -> String {
 struct Fetched {
     status: u16,
     body: String,
+    content_type: String,
     elapsed_ms: u64,
     traffic_id: Option<i64>,
 }
@@ -120,6 +121,7 @@ async fn fetch(
     Ok(Fetched {
         status,
         body,
+        content_type,
         elapsed_ms,
         traffic_id,
     })
@@ -365,6 +367,348 @@ impl Tool for IdorProbe {
     }
 }
 
+/// A marked payload whose marker is URL-safe, so the server can echo the
+/// decoded value back and the tool still recognizes it after injection.
+const XSS_MARKER: &str = "LANTERN9f3a";
+
+fn looks_like_html(content_type: &str) -> bool {
+    let ct = content_type.to_ascii_lowercase();
+    ct.is_empty()
+        || ct.contains("text/html")
+        || ct.contains("application/xhtml")
+        || ct.contains("javascript")
+        || ct.contains("text/plain")
+}
+
+/// The pure verdict for a reflected-XSS probe: the marker is in the body, the
+/// raw tag survives, nothing escaped it, and the response is a document type a
+/// browser would execute.
+pub fn xss_verdict(baseline: &str, probe: &str, content_type: &str) -> (bool, bool, bool) {
+    let body = probe.to_ascii_lowercase();
+    let reflected = probe.contains(XSS_MARKER);
+    let escaped = body.contains("&lt;svg")
+        || body.contains("&lt;script")
+        || body.contains("&lt;img")
+        || body.contains("&amp;lt;");
+    let raw_tag = body.contains("<svg") || body.contains("<script") || body.contains("<img");
+    let executable = reflected && raw_tag && !escaped && looks_like_html(content_type);
+    let _ = baseline;
+    (reflected, escaped, executable)
+}
+
+pub struct XssProbe;
+
+impl Tool for XssProbe {
+    fn name(&self) -> &'static str {
+        "xss_probe"
+    }
+
+    fn description(&self) -> &'static str {
+        "Reflected-XSS differential check: send a marked payload and a baseline, \
+         then report `executable` only when the marker and an unescaped tag appear \
+         in an HTML/JS response. A reflection that is HTML-escaped is not XSS."
+    }
+
+    fn parameters(&self) -> serde_json::Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "url": {"type": "string", "description": "absolute URL; use {inject} as the injection point or pass param"},
+                "param": {"type": "string", "description": "query parameter name, default value"},
+                "value": {"type": "string", "description": "baseline value, default 1"},
+                "timeout_ms": {"type": "integer", "description": "per-request timeout, default 15000"}
+            },
+            "required": ["url"]
+        })
+    }
+
+    fn requires_offensive(&self) -> bool {
+        true
+    }
+
+    fn execute<'a>(
+        &'a self,
+        input: serde_json::Value,
+        ctx: &'a ToolCtx,
+    ) -> crate::exec::BoxFutureTool<'a, anyhow::Result<ToolOutput>> {
+        Box::pin(async move {
+            let url = super::str_field(&input, "url")?;
+            let authority = url
+                .split("://")
+                .nth(1)
+                .unwrap_or(&url)
+                .split('/')
+                .next()
+                .unwrap_or(&url);
+            ctx.check_scope(authority)?;
+            let param = super::opt_str_field(&input, "param").unwrap_or_else(|| "value".into());
+            let value = super::opt_str_field(&input, "value").unwrap_or_else(|| "1".into());
+            let timeout_ms = super::opt_u64(&input, "timeout_ms", 15_000).clamp(2_000, 40_000);
+
+            let baseline_url = inject(&url, &param, &value);
+            let baseline = fetch(ctx, &baseline_url, "xss_probe", None, None, timeout_ms).await?;
+            let payload = format!("\"><svg/onload=alert('{XSS_MARKER}')>");
+            let probe_url = inject(&url, &param, &payload);
+            let probe = fetch(ctx, &probe_url, "xss_probe", None, None, timeout_ms).await?;
+
+            let (reflected, escaped, executable) =
+                xss_verdict(&baseline.body, &probe.body, &probe.content_type);
+            let summary = format!(
+                "XSS {probe_url}: executable={executable} (reflected={reflected}, escaped={escaped}, content_type={})",
+                probe.content_type
+            );
+            Ok(ToolOutput::ok(
+                summary,
+                json!({
+                    "url": url,
+                    "baseline_url": baseline_url,
+                    "probe_url": probe_url,
+                    "payload": payload,
+                    "reflected": reflected,
+                    "html_escaped": escaped,
+                    "executable": executable,
+                    "content_type": probe.content_type,
+                    "baseline_status": baseline.status,
+                    "probe_status": probe.status,
+                    "baseline_traffic_id": baseline.traffic_id,
+                    "probe_traffic_id": probe.traffic_id,
+                    "data_extracted": false,
+                }),
+            ))
+        })
+    }
+}
+
+/// Template payloads and the arithmetic result that proves evaluation.
+const SSTI_PAYLOADS: &[(&str, &str)] = &[
+    ("{{7*7}}", "jinja/twig"),
+    ("${7*7}", "freemarker/jsp"),
+    ("#{7*7}", "ruby/spring"),
+    ("<%= 7*7 %>", "erb/ejs"),
+];
+
+/// A template engine evaluated the payload when the expected result appears and
+/// the raw payload does not (evaluation replaced it).
+pub fn ssti_evaluated(baseline: &str, probe: &str, payload: &str) -> bool {
+    baseline.contains("49") == false && probe.contains("49") && !probe.contains(payload)
+}
+
+pub struct SstiProbe;
+
+impl Tool for SstiProbe {
+    fn name(&self) -> &'static str {
+        "ssti_probe"
+    }
+
+    fn description(&self) -> &'static str {
+        "Server-side template-injection check: inject `{{7*7}}`, `${7*7}`, `#{7*7}`, \
+         and `<%= 7*7 %>`, and report `evaluated` only when the response contains \
+         the computed `49` and not the literal payload."
+    }
+
+    fn parameters(&self) -> serde_json::Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "url": {"type": "string", "description": "absolute URL; use {inject} as the injection point or pass param"},
+                "param": {"type": "string", "description": "query parameter name, default value"},
+                "value": {"type": "string", "description": "baseline value, default 1"},
+                "timeout_ms": {"type": "integer", "description": "per-request timeout, default 15000"}
+            },
+            "required": ["url"]
+        })
+    }
+
+    fn requires_offensive(&self) -> bool {
+        true
+    }
+
+    fn execute<'a>(
+        &'a self,
+        input: serde_json::Value,
+        ctx: &'a ToolCtx,
+    ) -> crate::exec::BoxFutureTool<'a, anyhow::Result<ToolOutput>> {
+        Box::pin(async move {
+            let url = super::str_field(&input, "url")?;
+            let authority = url
+                .split("://")
+                .nth(1)
+                .unwrap_or(&url)
+                .split('/')
+                .next()
+                .unwrap_or(&url);
+            ctx.check_scope(authority)?;
+            let param = super::opt_str_field(&input, "param").unwrap_or_else(|| "value".into());
+            let value = super::opt_str_field(&input, "value").unwrap_or_else(|| "1".into());
+            let timeout_ms = super::opt_u64(&input, "timeout_ms", 15_000).clamp(2_000, 40_000);
+
+            let baseline_url = inject(&url, &param, &value);
+            let baseline = fetch(ctx, &baseline_url, "ssti_probe", None, None, timeout_ms).await?;
+
+            let mut matched: Option<String> = None;
+            let mut engine: Option<&str> = None;
+            let mut evidence: Vec<serde_json::Value> = Vec::new();
+            for (payload, name) in SSTI_PAYLOADS {
+                let probe_url = inject(&url, &param, payload);
+                let probe = fetch(ctx, &probe_url, "ssti_probe", None, None, timeout_ms).await?;
+                let evaluated = ssti_evaluated(&baseline.body, &probe.body, payload);
+                if evaluated && matched.is_none() {
+                    matched = Some((*payload).to_string());
+                    engine = Some(*name);
+                }
+                evidence.push(json!({
+                    "payload": payload,
+                    "engine_hint": name,
+                    "evaluated": evaluated,
+                    "status": probe.status,
+                    "traffic_id": probe.traffic_id,
+                }));
+            }
+            let evaluated = matched.is_some();
+            let summary = format!(
+                "SSTI {url}: evaluated={evaluated}{}",
+                match (engine, &matched) {
+                    (Some(e), Some(p)) => format!(" ({e}, payload `{p}`)"),
+                    _ => String::new(),
+                }
+            );
+            Ok(ToolOutput::ok(
+                summary,
+                json!({
+                    "url": url,
+                    "baseline_url": baseline_url,
+                    "evaluated": evaluated,
+                    "matched_payload": matched,
+                    "engine_hint": engine,
+                    "probes": evidence,
+                    "data_extracted": false,
+                }),
+            ))
+        })
+    }
+}
+
+pub struct AuthCompare;
+
+impl Tool for AuthCompare {
+    fn name(&self) -> &'static str {
+        "auth_compare"
+    }
+
+    fn description(&self) -> &'static str {
+        "Two-request auth-bypass comparator: send an authorized request and the \
+         same request with the test credentials, then report `bypass` only when \
+         the test response returns the protected content (a canary, or a body \
+         identical to the authorized response)."
+    }
+
+    fn parameters(&self) -> serde_json::Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "url": {"type": "string", "description": "absolute URL of one protected resource"},
+                "authorized_header": {"type": "string", "description": "header for the known-good session, e.g. 'Authorization: Bearer ...' or 'Cookie: a=b'"},
+                "test_header": {"type": "string", "description": "optional header for the test session; omit to test unauthenticated access"},
+                "canary": {"type": "string", "description": "marker only the protected response contains; defaults to the flow canary"},
+                "timeout_ms": {"type": "integer", "description": "per-request timeout, default 15000"}
+            },
+            "required": ["url", "authorized_header"]
+        })
+    }
+
+    fn requires_offensive(&self) -> bool {
+        true
+    }
+
+    fn execute<'a>(
+        &'a self,
+        input: serde_json::Value,
+        ctx: &'a ToolCtx,
+    ) -> crate::exec::BoxFutureTool<'a, anyhow::Result<ToolOutput>> {
+        Box::pin(async move {
+            let url = super::str_field(&input, "url")?;
+            let authority = url
+                .split("://")
+                .nth(1)
+                .unwrap_or(&url)
+                .split('/')
+                .next()
+                .unwrap_or(&url);
+            ctx.check_scope(authority)?;
+            let authorized_header = super::str_field(&input, "authorized_header")?;
+            let test_header = super::opt_str_field(&input, "test_header");
+            let timeout_ms = super::opt_u64(&input, "timeout_ms", 15_000).clamp(2_000, 40_000);
+            let canary = super::opt_str_field(&input, "canary")
+                .or_else(|| ctx.canary().map(|c| c.marker.clone()));
+
+            let authorized = fetch(
+                ctx,
+                &url,
+                "auth_compare",
+                None,
+                Some(&authorized_header),
+                timeout_ms,
+            )
+            .await?;
+            let test = fetch(
+                ctx,
+                &url,
+                "auth_compare",
+                None,
+                test_header.as_deref(),
+                timeout_ms,
+            )
+            .await?;
+
+            let (bypass, reason) = if authorized.status >= 400 {
+                (
+                    false,
+                    "authorized baseline failed; cannot attribute a difference",
+                )
+            } else if let Some(marker) = &canary {
+                let a = authorized.body.contains(marker.as_str());
+                let t = test.body.contains(marker.as_str());
+                if !a {
+                    (false, "authorized response did not contain the canary")
+                } else if t {
+                    (true, "test session returned the protected canary")
+                } else {
+                    (false, "test session did not return the canary")
+                }
+            } else if authorized.body.is_empty() {
+                (false, "authorized body is empty; nothing to compare")
+            } else if test.status < 400
+                && normalize_tokens(&authorized.body) == normalize_tokens(&test.body)
+            {
+                (true, "test response body matches the authorized response")
+            } else {
+                (false, "test response differs from the authorized response")
+            };
+            let summary = format!(
+                "auth_compare {url}: verdict={} — authorized {} / test {} ({reason})",
+                if bypass { "bypass" } else { "denied" },
+                authorized.status,
+                test.status
+            );
+            Ok(ToolOutput::ok(
+                summary,
+                json!({
+                    "url": url,
+                    "bypass": bypass,
+                    "verdict": if bypass { "bypass" } else { "denied" },
+                    "reason": reason,
+                    "canary_configured": canary.is_some(),
+                    "authorized_status": authorized.status,
+                    "test_status": test.status,
+                    "authorized_traffic_id": authorized.traffic_id,
+                    "test_traffic_id": test.traffic_id,
+                    "data_extracted": false,
+                }),
+            ))
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -533,5 +877,128 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("canary"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn xss_probe_requires_an_unescaped_reflection() {
+        let base = serve(|request| {
+            if request.contains(XSS_MARKER) {
+                format!("<svg/onload=alert('{XSS_MARKER}')>")
+            } else {
+                "welcome".to_string()
+            }
+        })
+        .await;
+        let out = XssProbe
+            .execute(
+                json!({"url": format!("{base}/q"), "param": "q", "value": "hi"}),
+                &super::super::test_ctx(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(out.data["executable"], true, "{}", out.summary);
+        assert_eq!(out.data["reflected"], true);
+        assert_eq!(out.data["data_extracted"], false);
+    }
+
+    #[tokio::test]
+    async fn xss_probe_rejects_an_escaped_reflection() {
+        let base = serve(|request| {
+            if request.contains(XSS_MARKER) {
+                format!("&lt;svg/onload=alert('{XSS_MARKER}')&gt;")
+            } else {
+                "welcome".to_string()
+            }
+        })
+        .await;
+        let out = XssProbe
+            .execute(
+                json!({"url": format!("{base}/q"), "param": "q", "value": "hi"}),
+                &super::super::test_ctx(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(out.data["reflected"], true, "{}", out.summary);
+        assert_eq!(out.data["html_escaped"], true);
+        assert_eq!(out.data["executable"], false);
+    }
+
+    #[tokio::test]
+    async fn ssti_probe_requires_the_computed_result() {
+        let base = serve(|request| {
+            if request.contains("7%2A7") || request.contains("7*7") {
+                "49".to_string()
+            } else {
+                "welcome".to_string()
+            }
+        })
+        .await;
+        let out = SstiProbe
+            .execute(
+                json!({"url": format!("{base}/q"), "param": "q", "value": "hi"}),
+                &super::super::test_ctx(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(out.data["evaluated"], true, "{}", out.summary);
+        assert_eq!(out.data["matched_payload"], "{{7*7}}");
+        assert_eq!(out.data["data_extracted"], false);
+    }
+
+    #[tokio::test]
+    async fn ssti_probe_rejects_a_literal_echo() {
+        let base = serve(|_| "welcome".to_string()).await;
+        let out = SstiProbe
+            .execute(
+                json!({"url": format!("{base}/q"), "param": "q", "value": "hi"}),
+                &super::super::test_ctx(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(out.data["evaluated"], false, "{}", out.summary);
+    }
+
+    #[tokio::test]
+    async fn auth_compare_denies_when_the_test_session_is_rejected() {
+        let base = serve(|request| {
+            if request.to_ascii_lowercase().contains("x-auth: yes") {
+                "LANTERN-CANARY-7F3A".to_string()
+            } else {
+                "denied".to_string()
+            }
+        })
+        .await;
+        let out = AuthCompare
+            .execute(
+                json!({
+                    "url": format!("{base}/admin"),
+                    "authorized_header": "X-Auth: yes",
+                    "canary": "LANTERN-CANARY-7F3A"
+                }),
+                &super::super::test_ctx(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(out.data["bypass"], false, "{}", out.summary);
+        assert_eq!(out.data["verdict"], "denied");
+        assert_eq!(out.data["data_extracted"], false);
+    }
+
+    #[tokio::test]
+    async fn auth_compare_flags_a_bypass_when_the_canary_leaks() {
+        let base = serve(|_| "LANTERN-CANARY-7F3A".to_string()).await;
+        let out = AuthCompare
+            .execute(
+                json!({
+                    "url": format!("{base}/admin"),
+                    "authorized_header": "X-Auth: yes",
+                    "canary": "LANTERN-CANARY-7F3A"
+                }),
+                &super::super::test_ctx(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(out.data["bypass"], true, "{}", out.summary);
+        assert_eq!(out.data["verdict"], "bypass");
     }
 }

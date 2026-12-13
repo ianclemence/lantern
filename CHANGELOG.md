@@ -4,6 +4,23 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.7.10] - 2026-12-13
+
+### Added
+
+- **`xss_probe`.** Sends a marked payload and a baseline, then reports
+  `executable` only when the marker and an unescaped tag appear in an HTML/JS
+  response. An HTML-escaped reflection is reported as reflected-but-safe.
+- **`ssti_probe`.** Injects `{{7*7}}`, `${7*7}`, `#{7*7}`, and `<%= 7*7 %>` and
+  reports `evaluated` only when the computed `49` appears and the literal
+  payload does not, with an engine hint.
+- **`auth_compare`.** Two-request comparator: an authorized request and the
+  same request with the test credentials. `bypass` requires the test response
+  to return the protected canary (or a body identical to the authorized one);
+  a failed authorized baseline is inconclusive, never a bypass.
+- Registered all three in the tool registry and the pentester role, and added
+  local-server tests for each verdict plus the negative cases.
+
 ## [0.7.9] - 2026-12-13
 
 ### Added
