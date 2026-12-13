@@ -29,10 +29,11 @@ pub fn engagement_addendum(profile: EngagementProfile) -> &'static str {
              endpoint a tool actually flagged - never a category name on its own.\n\
              api_schema_scan parses OpenAPI/Swagger and graphql_introspect probes GraphQL\n\
              introspection, so schema and endpoint discovery exist; neither validates API\n\
-             semantics. jwt_analyze decodes a supplied token offline, but there is no\n\
-             OAuth/SAML flow tester. http_probe and nuclei cover conventional HTTP\n\
-             surface - say which of these you actually ran rather than asserting coverage\n\
-             you did not obtain.\n"
+             semantics. jwt_analyze decodes a supplied token offline; sso_probe checks\n\
+             OAuth redirect_uri acceptance and SAML metadata, but it does not run a full\n\
+             interactive token exchange or validate assertion signatures. http_probe and\n\
+             nuclei cover conventional HTTP surface - say which of these you actually ran\n\
+             rather than asserting coverage you did not obtain.\n"
         }
         EngagementProfile::Api => {
             "\nENGAGEMENT PROFILE: API.\n\
@@ -41,10 +42,11 @@ pub fn engagement_addendum(profile: EngagementProfile) -> &'static str {
              consumption, mass assignment). api_schema_scan and graphql_introspect cover\n\
              OpenAPI/GraphQL schema and endpoint discovery. jwt_analyze decodes a supplied\n\
              token and flags `alg: none`, key-injection headers and claim/expiry gaps without\n\
-             cracking keys, but there is still no structured OAuth/SAML flow tester -\n\
-             http_probe and nuclei can still surface generic HTTP issues on an API endpoint,\n\
-             but state clearly when a check needs tooling this build does not have instead of\n\
-             describing a result you did not obtain.\n"
+             cracking keys. sso_probe covers OAuth redirect_uri acceptance and SAML metadata,\n\
+             but there is no full interactive token exchange or assertion-signature\n\
+             validation - http_probe and nuclei can still surface generic HTTP issues on an\n\
+             API endpoint, but state clearly when a check needs tooling this build does not\n\
+             have instead of describing a result you did not obtain.\n"
         }
         EngagementProfile::InternalAd => {
             "\nENGAGEMENT PROFILE: internal / Active Directory.\n\

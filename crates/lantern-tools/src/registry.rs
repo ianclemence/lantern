@@ -96,6 +96,7 @@ impl Registry {
             Arc::new(crate::tools::web_probe::XssProbe),
             Arc::new(crate::tools::web_probe::SstiProbe),
             Arc::new(crate::tools::web_probe::AuthCompare),
+            Arc::new(crate::tools::web_probe::SsoProbe),
             Arc::new(crate::tools::web_probe::IdorProbe),
             Arc::new(crate::tools::js_analyze::JsAnalyze),
             Arc::new(crate::tools::jwt::JwtAnalyze),
