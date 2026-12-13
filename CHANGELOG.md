@@ -4,6 +4,20 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.7.9] - 2026-12-13
+
+### Added
+
+- **Reproduce-twice verification.** `--verify-findings` replays each finding's
+  bound GET/HEAD exchange twice through the normal scoped `http_request` tool.
+  Both replays must match the captured status and body hash; otherwise the
+  finding becomes `needs-review` with a judge note. A page that does not replay
+  byte-for-byte is conservatively marked for a human, never confirmed.
+- **Trace export and replay.** `lantern trace export <flow> [--out file]`
+  writes a deterministic `lantern-trace/v1` document (flow row, supervisor
+  checkpoint, events, findings, goals, traffic metadata). `lantern trace
+  replay <flow>` prints the same evidence as a chronological timeline.
+
 ## [0.7.8] - 2026-12-13
 
 ### Added

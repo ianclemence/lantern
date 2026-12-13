@@ -247,6 +247,30 @@ impl Db {
         })
     }
 
+    /// A replay confirmed this finding: record the judge note without changing
+    /// the status (`open` stays `open`).
+    pub fn mark_finding_reproduced(&self, id: i64, note: &str) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE findings SET judge = ?2 WHERE id = ?1",
+                params![id, note],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// A replay did not reproduce: the finding needs a human before it can be
+    /// presented as confirmed.
+    pub fn mark_finding_needs_review(&self, id: i64, note: &str) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE findings SET status = 'needs-review', judge = ?2 WHERE id = ?1",
+                params![id, note],
+            )?;
+            Ok(())
+        })
+    }
+
     // ---------------------------------------------------------------- tasks
 
     pub fn insert_task(

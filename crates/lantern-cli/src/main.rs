@@ -14,6 +14,7 @@ mod prefs;
 mod probe;
 mod run;
 mod setup;
+mod trace;
 mod update;
 mod wizard;
 
@@ -113,6 +114,10 @@ enum Cmd {
         /// before the report renders
         #[arg(long)]
         strict_evidence: bool,
+        /// Replay each finding's bound request twice; downgrade it unless both
+        /// replays match the captured response
+        #[arg(long)]
+        verify_findings: bool,
     },
     /// Resume a flow from its last completed supervisor phase
     Resume {
@@ -390,6 +395,11 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Export or replay a flow's trace
+    Trace {
+        #[command(subcommand)]
+        action: TraceCmd,
+    },
     /// Scan a text file for credential-shaped strings (values redacted)
     TokenScan { file: PathBuf },
     /// Order findings into a chain by severity and dependency
@@ -551,6 +561,19 @@ enum IntelCmd {
     Program { program: String },
     /// Search the embedded corpus for a duplicate pattern
     Duplicates { query: String },
+}
+
+#[derive(Subcommand)]
+enum TraceCmd {
+    /// Export one flow's trace as JSON
+    Export {
+        flow: String,
+        /// Write to a file instead of stdout
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Print one flow's event timeline
+    Replay { flow: String },
 }
 
 #[derive(Subcommand)]
@@ -1202,6 +1225,7 @@ async fn real_main() -> anyhow::Result<()> {
                             max_requests_per_host: 0,
                             max_total_requests: 0,
                             strict_evidence: flag("strict_evidence"),
+                            verify_findings: flag("verify_findings"),
                         },
                     )
                     .await?;
@@ -1225,6 +1249,7 @@ async fn real_main() -> anyhow::Result<()> {
                     max_requests_per_host,
                     max_total_requests,
                     strict_evidence,
+                    verify_findings,
                 } => {
                     config.offensive = config.offensive || offensive;
                     run::run(
@@ -1249,6 +1274,7 @@ async fn real_main() -> anyhow::Result<()> {
                             max_requests_per_host,
                             max_total_requests,
                             strict_evidence,
+                            verify_findings,
                         },
                     )
                     .await?;
@@ -1302,6 +1328,10 @@ async fn real_main() -> anyhow::Result<()> {
                 Cmd::Delete { flow_id, yes } => {
                     println!("{}", misc::delete_flow(&config, &flow_id, yes)?)
                 }
+                Cmd::Trace { action } => match action {
+                    TraceCmd::Export { flow, out } => trace::export(&config, &flow, out)?,
+                    TraceCmd::Replay { flow } => trace::replay(&config, &flow)?,
+                },
                 Cmd::Tools => misc::tools(&config)?,
                 Cmd::Queue { action } => match action {
                     QueueCmd::Add {
@@ -1336,6 +1366,7 @@ async fn real_main() -> anyhow::Result<()> {
                 | Cmd::VerifyFindings { .. }
                 | Cmd::Metrics { .. }
                 | Cmd::Eval { .. }
+                | Cmd::Trace { .. }
                 | Cmd::TokenScan { .. }
                 | Cmd::Chain { .. }
                 | Cmd::Intel { .. }
