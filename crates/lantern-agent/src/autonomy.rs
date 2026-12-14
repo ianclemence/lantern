@@ -2519,6 +2519,10 @@ pub async fn run(
                 .len(),
             agent.db.findings_for_flow(flow_id)?.len(),
             intents_done,
+            agent
+                .db
+                .nodes_for_flow(flow_id, Some("intent"), Some("done"), 1_000)?
+                .len(),
         );
         if round >= base_rounds && round == base_rounds {
             warn(
@@ -2565,7 +2569,32 @@ pub async fn run(
             }
         }
         if claimed.is_empty() {
-            break;
+            // A round that could claim no intent executed nothing. Count it
+            // as a no-progress round instead of breaking immediately, so two
+            // stalled rounds stop the extension with a recorded reason.
+            no_progress += 1;
+            emit(
+                opts,
+                "round",
+                format!("round {round}: no open intent to claim ({no_progress}/2)"),
+                false,
+            );
+            if no_progress >= 2 {
+                warn(
+                    &shared,
+                    format!(
+                        "round {round}: two consecutive rounds with no progress; stopping the extension"
+                    ),
+                );
+                emit(
+                    opts,
+                    "goals",
+                    "no progress for two rounds; stopping the extension",
+                    false,
+                );
+                break;
+            }
+            continue;
         }
         let futures = claimed
             .into_iter()
@@ -2587,6 +2616,50 @@ pub async fn run(
                 }
                 Err(e) => warn(&shared, format!("worker failed: {e:#}")),
             }
+        }
+        // Progress means a new fact, a new finding, a completed intent, or an
+        // explicit dry-run completion recorded against the intent node itself
+        // (the worker marks the node done without writing a fact node).
+        let done_intents = agent
+            .db
+            .nodes_for_flow(flow_id, Some("intent"), Some("done"), 1_000)?
+            .len();
+        let progress_after = (
+            agent
+                .db
+                .nodes_for_flow(flow_id, Some("fact"), None, 10_000)?
+                .len(),
+            agent.db.findings_for_flow(flow_id)?.len(),
+            intents_done,
+            done_intents,
+        );
+        if progress_after == progress_before {
+            no_progress += 1;
+            emit(
+                opts,
+                "round",
+                format!(
+                    "round {round}: no new fact, finding, or completed intent ({no_progress}/2)"
+                ),
+                false,
+            );
+            if no_progress >= 2 {
+                warn(
+                    &shared,
+                    format!(
+                        "round {round}: two consecutive rounds with no progress; stopping the extension"
+                    ),
+                );
+                emit(
+                    opts,
+                    "goals",
+                    "no progress for two rounds; stopping the extension",
+                    false,
+                );
+                break;
+            }
+        } else {
+            no_progress = 0;
         }
         if all_goals_answered(&agent.db, flow_id) {
             emit(
@@ -3907,5 +3980,84 @@ mod tests {
         for g in &first {
             assert!(keys.insert(g.key.clone()), "duplicate key {}", g.key);
         }
+    }
+}
+
+#[cfg(test)]
+mod no_progress_tests {
+    use super::tests_support::*;
+    use std::sync::{Arc, Mutex};
+
+    #[tokio::test]
+    async fn a_loop_with_no_progress_stops_after_two_rounds() {
+        let root = std::env::temp_dir().join(format!("lantern-noprogress-{}", std::process::id()));
+        let agent = dry_agent(&root);
+        // One goal that no dry-run intent can advance: the planner recycles
+        // the same intent, the fact count never moves, and the loop must
+        // recognise two no-progress rounds instead of burning the 4x budget.
+        agent
+            .db
+            .add_goal("flw_np", "Inspect TLS negotiation", 5)
+            .unwrap();
+        let mut opts = lantern_agent_opts(8);
+        let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink_seen = seen.clone();
+        opts.progress = Some(Arc::new(move |event| {
+            if let crate::runtime::ProgressEvent::Auto { label, text, .. } = event {
+                sink_seen.lock().unwrap().push(format!("{label}: {text}"));
+            }
+        }));
+        let out = super::run(&agent, "flw_np", "example.com", "example.com", &opts)
+            .await
+            .expect("run");
+        let events = seen.lock().unwrap().clone();
+        assert!(
+            out.elapsed_ms < 1_000,
+            "the loop must stop early, not burn the hard budget; elapsed {} ms",
+            out.elapsed_ms
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| e.contains("no progress") || e.contains("no new fact")),
+            "the stop reason is emitted: {:?}",
+            events
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests_support {
+    use crate::ctx::AgentCtx;
+    use crate::runtime::FlowOptions;
+    use lantern_core::config::{Config, Paths};
+    use lantern_llm::mock::MockProvider;
+    use std::sync::Arc;
+
+    pub fn dry_agent(root: &std::path::Path) -> AgentCtx {
+        let _ = std::fs::remove_dir_all(root);
+        let mut c = Config::load().unwrap();
+        c.paths = Paths::new(root.to_path_buf());
+        c.paths.ensure().unwrap();
+        let agent = AgentCtx::new(c, "example.com", true)
+            .unwrap()
+            .with_provider(Arc::new(MockProvider::new()));
+        agent
+            .db
+            .create_flow(
+                "flw_np",
+                "example.com",
+                "example.com",
+                &serde_json::json!({}),
+            )
+            .unwrap();
+        agent
+    }
+
+    pub fn lantern_agent_opts(rounds: usize) -> FlowOptions {
+        FlowOptions::new("example.com", "example.com")
+            .autonomous()
+            .workers(1)
+            .rounds(rounds)
     }
 }

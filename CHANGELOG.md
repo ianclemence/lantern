@@ -4,6 +4,21 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.7.13] - 2026-12-14
+
+### Fixed
+
+- **The no-progress early stop actually runs.** `autonomy.rs` declared
+  `no_progress` and `progress_before` (since 0.7.4) but never compared them, so
+  a stalled planner could burn the full 4x round budget and the documented
+  "stop after two no-progress rounds" behaviour never happened. It now
+  compares progress (new fact, new finding, completed intent, or an intent
+  node marked done) after every round, counts a round that could claim no
+  intent as no-progress, and stops at two with a warning and an emitted
+  `round`/`goals` event.
+- **Unit test:** `a_loop_with_no_progress_stops_after_two_rounds` proves a
+  stalled autonomous loop stops early instead of using the 4x budget.
+
 ## [0.7.12] - 2026-12-14
 
 ### Fixed
