@@ -4,6 +4,23 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.7.12] - 2026-12-14
+
+### Fixed
+
+- **Portable host-tool tests.** `offensive_gate_refuses_without_flag` accepts a
+  restricted-PATH lookup failure when `nmap` is not installed (the gate itself
+  still lets the request through), and `tcpdump_iface_is_validated` picks an
+  interface that exists on the host instead of assuming `wlan0`. Both tests
+  were failing on the GitHub Actions runner and now pass there.
+- **Sandbox tests skip when `bwrap` cannot create namespaces.** The
+  `code_run` tests probe the real sandbox command and skip on hosts that
+  refuse unprivileged namespaces, instead of failing on `bwrap: Creating new
+  namespace failed`.
+- **GitHub Actions CI.** `.github/workflows/ci.yml` runs
+  `cargo fmt --all -- --check`, `cargo test --workspace`, and
+  `lantern eval --json` on pushes to `main` and pull requests.
+
 ## [0.7.11] - 2026-12-13
 
 ### Added

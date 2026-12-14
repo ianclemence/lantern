@@ -376,9 +376,21 @@ mod tests {
         c2.offensive = true;
         let mut r = req("nmap", &args);
         r.offensive = true;
-        // With the flag set it must get as far as actually spawning nmap.
+        // With the flag set it must get past the offensive gate. If nmap is
+        // installed it spawns; on a CI runner without nmap the only remaining
+        // failure is the restricted-PATH lookup, which proves the gate itself
+        // let the request through.
         let out = run(r, &c2).await;
-        assert!(out.is_ok(), "expected spawn: {:?}", out.err());
+        match out {
+            Ok(_) => {}
+            Err(e) => {
+                let msg = e.to_string();
+                assert!(
+                    msg.contains("restricted PATH"),
+                    "the offensive gate must not be the error: {msg}"
+                );
+            }
+        }
     }
 
     #[tokio::test]
