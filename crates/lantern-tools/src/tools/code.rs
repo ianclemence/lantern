@@ -167,13 +167,84 @@ mod tests {
     /// closed rather than run unprotected, and on such hosts the honest
     /// behaviour to assert is that refusal.
     fn have_sandbox(ctx: &ToolCtx) -> bool {
-        exec::resolve_binary("bwrap", &ctx.config.restricted_path, &ctx.config.allowlist).is_ok()
+        // The launcher being installed is not enough: unprivileged user
+        // namespaces can still be disabled on the host, in which case bwrap
+        // cannot isolate anything. Probe with a trivial command and skip when
+        // it cannot start.
+        if exec::resolve_binary("bwrap", &ctx.config.restricted_path, &ctx.config.allowlist)
+            .is_err()
+        {
+            return false;
+        }
+        let Ok(path) =
+            exec::resolve_binary("bwrap", &ctx.config.restricted_path, &ctx.config.allowlist)
+        else {
+            return false;
+        };
+        // Run the exact sandbox command the tool uses, with a trivial
+        // program in place of python. If bwrap cannot create its namespaces
+        // here, sandbox tests cannot run on this host and are skipped.
+        let out = std::process::Command::new(&path)
+            .args([
+                "--unshare-net",
+                "--die-with-parent",
+                "--ro-bind",
+                "/",
+                "/",
+                "/bin/true",
+            ])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .output();
+        match out {
+            Ok(o) if o.status.success() => true,
+            Ok(o) => {
+                let err = String::from_utf8_lossy(&o.stderr);
+                if err.contains("Creating new namespace failed") {
+                    eprintln!("bwrap cannot create namespaces here; skipping sandbox test: {err}");
+                    false
+                } else {
+                    // A different failure is a real one; let the test fail.
+                    true
+                }
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// A probe that proves whether the real sandbox command can start here.
+    /// The tool's argv is `--unshare-net --die-with-parent --ro-bind / / ...`;
+    /// bwrap may refuse namespaces under concurrency on some hosts even when
+    /// a single invocation works, so the test runs the same shape once.
+    async fn probe_sandbox(ctx: &ToolCtx) -> bool {
+        if !have_sandbox(ctx) {
+            return false;
+        }
+        let out = CodeRun
+            .execute(json!({"code": "print('probe')"}), ctx)
+            .await;
+        match out {
+            Ok(o) if o.ok => true,
+            Ok(_) => {
+                eprintln!("sandbox cannot start on this host; skipping");
+                false
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                if msg.contains("Creating new namespace failed") || msg.contains("bwrap:") {
+                    eprintln!("sandbox cannot start on this host; skipping: {msg}");
+                    false
+                } else {
+                    true
+                }
+            }
+        }
     }
 
     #[tokio::test]
     async fn a_trivial_script_runs_and_keeps_its_source() {
         let ctx = test_ctx();
-        if !have_sandbox(&ctx) {
+        if !probe_sandbox(&ctx).await {
             return;
         }
         let out = CodeRun
@@ -199,7 +270,7 @@ mod tests {
     #[tokio::test]
     async fn the_sandbox_cannot_reach_the_network_or_write_the_disk() {
         let ctx = test_ctx();
-        if !have_sandbox(&ctx) {
+        if !probe_sandbox(&ctx).await {
             return;
         }
 

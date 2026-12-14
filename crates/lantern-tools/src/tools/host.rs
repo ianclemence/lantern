@@ -1967,13 +1967,27 @@ mod tests {
         let t = HostTool {
             entry: entry("tcpdump"),
         };
-        assert!(t.build_args(&json!({"iface": "wlan0"}), &ctx).is_ok());
         assert!(t
             .build_args(&json!({"iface": "not; rm -rf /"}), &ctx)
             .is_err());
         assert!(t
             .build_args(&json!({"iface": "doesnotexist0"}), &ctx)
             .is_err());
+        // Any real interface works regardless of its name: CI runners use eth0
+        // or lo while a laptop may use wlan0. The check is that the name exists
+        // under /sys/class/net, then the argument carries it verbatim.
+        let ifaces = ["wlan0", "eth0", "lo"];
+        let real = ifaces
+            .iter()
+            .find(|name| std::path::Path::new("/sys/class/net").join(name).exists());
+        if let Some(name) = real {
+            let args = t.build_args(&json!({"iface": *name}), &ctx).unwrap();
+            assert!(args.iter().any(|a| a == name));
+        } else {
+            // A host with no network namespace at all has nothing to validate
+            // against; the malformed-name checks above still ran.
+            eprintln!("no known network interface on this host; skipping the accept case");
+        }
     }
 
     #[test]
