@@ -1,0 +1,23 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: system deps (native-tls + bundled sqlite)
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config
+      - name: format
+        run: cargo fmt --all -- --check
+      - name: workspace tests
+        run: cargo test --workspace --quiet
+      - name: offline eval
+        run: cargo run -q -p lantern-cli -- eval --json
