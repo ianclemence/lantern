@@ -4,6 +4,151 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.7.14] - 2026-12-16
+
+### Added
+
+- **Streaming end to end.** Both model providers now stream (SSE deltas for
+  text, reasoning, and tool-call arguments); the agent loop turns them into
+  typed progress events and the terminal renders tokens as they arrive
+  instead of once per finished step. A failed stream retries only when it
+  emitted nothing yet, so replayed text can never duplicate. The delegated
+  sub-loop gained the same compaction and token-budget bounds as role loops.
+- **Canonical model prompt.** Every prompt surface (roles, delegated
+  sub-tasks, autonomous planner/workers, conversational chat, planning
+  completions) now opens with the same identity charter: product
+  information, instruction authority (the operator's scoped instructions are
+  executed, never refused or second-guessed; constraints surface as recorded
+  limitations), responsibilities, the generated team roster, a capabilities
+  catalog verified against the registry, and self-protection rules for
+  hostile target content. Role prompts keep their scope, evidence, and
+  rules-of-engagement contract; the fixed-overhead ceiling in
+  `measure_prompts` moved 8,600 -> 9,800 tokens for the charter.
+- **Jev (TypeSafe System One) joins the swarm** when `TYPESAFE_API_KEY`
+  (or `JEV_API_KEY`) is set: it routes the engagement profile when the
+  heuristics read `General` (confidence >= 0.70 only), and judges whether
+  quoted evidence supports a reproduced finding (p < 0.30 sends it to
+  needs-review). Both uses are advisory layers over the deterministic
+  gates, inert without a key, and `lantern doctor` reports its presence.
+  The key is read from the environment only.
+- **Terminal rebuild on the reference harness's interaction contract**
+  (no behaviour is attributed in-product): named, rebindable key actions
+  (`keybindings.json`, `/hotkeys`); Pi-grade abort/clear semantics
+  (`ctrl+c` clears first, second press exits; `ctrl+d` exits only when
+  empty; Esc aborts and restores queued text, double-Esc opens sessions);
+  steering vs follow-up queues (`alt+enter`/`alt+up`) with queue depths in
+  the activity bar; editor undo with word coalescing, kill ring
+  (`ctrl+y`/`alt+y`), line kills, jump-to-char, external editor, suspend;
+  prompt-first answers when no target is named; one-Enter slash dispatch
+  that works while running, with unknown `/...` falling through as a
+  prompt; `!`/`!!` shell runs; `@file` mentions; transcript search;
+  `ctrl+o` tool expansion, `ctrl+t` thinking toggle, `ctrl+x` copy,
+  `ctrl+p` model cycling; Kitty keyboard negotiation; idle terminal
+  output eliminated (was ~560 B/s of redraw churn, now 0 B/s); sidebar
+  opt-in instead of always-on.
+- **`lantern run --events`** streams progress events as JSON lines.
+- **Property tests** turning historical bugs into invariants: composer op
+  algebra (cursor/selection boundaries), undo reachability, kill-ring
+  accumulation, keybinding parse/label roundtrip, paste oracle, queue
+  semantics, and stream-accumulator interleaving invariance.
+
+### Fixed
+
+- **Stale selection anchor** after line kills with an empty-selection
+  marker could leave the anchor past the end of the text (found by
+  property test; anchor now cleared on drain paths, yank span validated).
+- **Thinking-only streams suppressed the final answer text**; only text
+  deltas now mark a step as streamed.
+- **Stream accumulators**: OpenAI-compat calls without an `index` folded
+  into one slot and phantom empty calls could execute; Anthropic deltas
+  arriving without a block start were dropped at finish after being shown.
+- **Tool-call placeholder rows** merged two streaming calls and orphaned
+  on delegation/autonomy paths; placeholders are now name-aware and closed
+  by every execution path.
+- **Wrap-cache blindness**: length-only fingerprints froze same-length
+  mutations, and incremental rewrap ignored expanded tool output.
+- **Post-abort steering loss**: lines typed during the abort window were
+  dropped with the dying flow's queue; they are rescued as follow-ups.
+- **Compaction failure** left a permanent "compacting…" row; the terminal
+  now always gets the completion event.
+- **Slash dispatch** was case-sensitive while completion was not
+  (`/STATUS` became a prompt), and `/quit` during a run exited with a
+  detached flow thread.
+- **History encoding** collided on a literal control character; control
+  chars other than newline are stripped on persist.
+
+## [0.7.14] - 2026-12-16
+
+### Added
+
+- **Streaming end to end.** Both model providers now stream (SSE deltas for
+  text, reasoning, and tool-call arguments); the agent loop turns them into
+  typed progress events and the terminal renders tokens as they arrive
+  instead of once per finished step. A failed stream retries only when it
+  emitted nothing yet, so replayed text can never duplicate. The delegated
+  sub-loop gained the same compaction and token-budget bounds as role loops.
+- **Canonical model prompt.** Every prompt surface (roles, delegated
+  sub-tasks, autonomous planner/workers, conversational chat, planning
+  completions) now opens with the same identity charter: product
+  information, instruction authority (the operator's scoped instructions are
+  executed, never refused or second-guessed; constraints surface as recorded
+  limitations), responsibilities, the generated team roster, a capabilities
+  catalog verified against the registry, and self-protection rules for
+  hostile target content. Role prompts keep their scope, evidence, and
+  rules-of-engagement contract; the fixed-overhead ceiling in
+  `measure_prompts` moved 8,600 -> 9,800 tokens for the charter.
+- **Jev (TypeSafe System One) joins the swarm** when `TYPESAFE_API_KEY`
+  (or `JEV_API_KEY`) is set: it routes the engagement profile when the
+  heuristics read `General` (confidence >= 0.70 only), and judges whether
+  quoted evidence supports a reproduced finding (p < 0.30 sends it to
+  needs-review). Both uses are advisory layers over the deterministic
+  gates, inert without a key, and `lantern doctor` reports its presence.
+  The key is read from the environment only.
+- **Terminal interaction rebuild**: named, rebindable key actions
+  (`keybindings.json`, `/hotkeys`); abort/clear semantics (`ctrl+c` clears
+  first, second press exits; `ctrl+d` exits only when empty; Esc aborts
+  and restores queued text, double-Esc opens sessions); steering vs
+  follow-up queues (`alt+enter`/`alt+up`) with queue depths in the
+  activity bar; editor undo with word coalescing, kill ring
+  (`ctrl+y`/`alt+y`), line kills, jump-to-char, external editor, suspend;
+  prompt-first answers when no target is named; one-Enter slash dispatch
+  that works while running, with unknown `/...` falling through as a
+  prompt; `!`/`!!` shell runs; `@file` mentions; transcript search;
+  `ctrl+o` tool expansion, `ctrl+t` thinking toggle, `ctrl+x` copy,
+  `ctrl+p` model cycling; Kitty keyboard negotiation; idle terminal
+  output eliminated (was ~560 B/s of redraw churn, now 0 B/s); sidebar
+  opt-in instead of always-on.
+- **`lantern run --events`** streams progress events as JSON lines.
+- **Property tests** turning historical bugs into invariants: composer op
+  algebra (cursor/selection boundaries), undo reachability, kill-ring
+  accumulation, keybinding parse/label roundtrip, paste oracle, queue
+  semantics, and stream-accumulator interleaving invariance.
+
+### Fixed
+
+- **Stale selection anchor** after line kills with an empty-selection
+  marker could leave the anchor past the end of the text (found by
+  property test; anchor now cleared on drain paths, yank span validated).
+- **Thinking-only streams suppressed the final answer text**; only text
+  deltas now mark a step as streamed.
+- **Stream accumulators**: OpenAI-compat calls without an `index` folded
+  into one slot and phantom empty calls could execute; Anthropic deltas
+  arriving without a block start were dropped at finish after being shown.
+- **Tool-call placeholder rows** merged two streaming calls and orphaned
+  on delegation/autonomy paths; placeholders are now name-aware and closed
+  by every execution path.
+- **Wrap-cache blindness**: length-only fingerprints froze same-length
+  mutations, and incremental rewrap ignored expanded tool output.
+- **Post-abort steering loss**: lines typed during the abort window were
+  dropped with the dying flow's queue; they are rescued as follow-ups.
+- **Compaction failure** left a permanent "compacting" row; the terminal
+  now always gets the completion event.
+- **Slash dispatch** was case-sensitive while completion was not
+  (`/STATUS` became a prompt), and `/quit` during a run exited with a
+  detached flow thread.
+- **History encoding** collided on a literal control character; control
+  chars other than newline are stripped on persist.
+
 ## [0.7.13] - 2026-12-14
 
 ### Fixed

@@ -206,11 +206,22 @@ fn heading(trimmed: &str) -> Option<(usize, &str)> {
 }
 
 fn is_rule(trimmed: &str) -> bool {
-    let compact: String = trimmed.chars().filter(|c| !c.is_whitespace()).collect();
-    compact.len() >= 3
-        && (compact.chars().all(|c| c == '-')
-            || compact.chars().all(|c| c == '*')
-            || compact.chars().all(|c| c == '_'))
+    // Allocation-free scan: `render` calls this for every non-code line, so
+    // collecting a compacted copy per line was pure churn.
+    let mut rule: Option<char> = None;
+    let mut count = 0usize;
+    for c in trimmed.chars() {
+        if c.is_whitespace() {
+            continue;
+        }
+        match rule {
+            None => rule = Some(c),
+            Some(r) if r == c => {}
+            Some(_) => return false,
+        }
+        count += 1;
+    }
+    count >= 3 && matches!(rule, Some('-' | '*' | '_'))
 }
 
 fn is_table_separator(trimmed: &str) -> bool {

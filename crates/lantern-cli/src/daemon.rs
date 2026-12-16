@@ -141,6 +141,7 @@ async fn claim_one(config: &Config) -> anyhow::Result<Option<()>> {
         max_total_requests: 0,
         strict_evidence: false,
         verify_findings: false,
+        events: false,
     };
 
     match run::run(config.clone(), args).await {

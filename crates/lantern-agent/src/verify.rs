@@ -93,6 +93,11 @@ pub async fn verify_flow(
     tool_ctx: &ToolCtx,
 ) -> anyhow::Result<VerifySummary> {
     let findings = agent.db.findings_for_flow(flow_id)?;
+    // Jev (when configured) is the swarm's findings judge: a second,
+    // independent read on whether the quoted evidence supports the claim.
+    // It can only send a reproduced finding to review, never confirm one —
+    // reproduce-twice stays the authority that opens a finding.
+    let jev = crate::jev::JevClient::from_env();
     let mut summary = VerifySummary::default();
     for finding in &findings {
         if finding.status == "needs-review" {
@@ -122,10 +127,46 @@ pub async fn verify_flow(
         }
 
         if replayed {
-            agent
-                .db
-                .mark_finding_reproduced(finding.id, "reproduced 2/2")?;
-            summary.reproduced += 1;
+            let mut judged_down = false;
+            if let Some(jev) = &jev {
+                let state = format!(
+                    "Finding (severity {}): {}\\nDescription: {}\\nQuoted evidence: {}",
+                    finding.severity,
+                    finding.title,
+                    finding.description,
+                    finding.evidence.as_deref().unwrap_or("(none recorded)")
+                );
+                match jev
+                    .noul(
+                        &state,
+                        "Is this security finding supported by the quoted evidence in the state?",
+                        Some("The quoted evidence directly demonstrates the claimed vulnerability on the named asset"),
+                        Some("The evidence is missing, generic, about a different property, or does not demonstrate the claim"),
+                    )
+                    .await
+                {
+                    Ok(p) if p < 0.30 => {
+                        agent.db.mark_finding_needs_review(
+                            finding.id,
+                            &format!(
+                                "reproduced 2/2 but jev evidence-support p={p:.2} (< 0.30)"
+                            ),
+                        )?;
+                        summary.needs_review += 1;
+                        judged_down = true;
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        tracing::warn!(error = %e, finding = finding.id, "jev finding judge unavailable; keeping reproduce-twice result");
+                    }
+                }
+            }
+            if !judged_down {
+                agent
+                    .db
+                    .mark_finding_reproduced(finding.id, "reproduced 2/2")?;
+                summary.reproduced += 1;
+            }
         } else {
             agent
                 .db

@@ -27,6 +27,8 @@ pub struct Args {
     pub max_total_requests: u32,
     pub strict_evidence: bool,
     pub verify_findings: bool,
+    /// Stream ProgressEvents as JSON lines to stdout (reference JSON mode).
+    pub events: bool,
 }
 
 pub(crate) fn parse_roles(spec: Option<&str>) -> anyhow::Result<Vec<RoleId>> {
@@ -55,6 +57,85 @@ pub(crate) fn parse_roles(spec: Option<&str>) -> anyhow::Result<Vec<RoleId>> {
         anyhow::bail!("--roles was given but parsed to nothing");
     }
     Ok(out)
+}
+
+/// One progress event as a JSON line (the reference's JSON event mode): the same event
+/// stream the TUI renders, for scripts and other harnesses.
+pub(crate) fn progress_json(ev: &lantern_agent::ProgressEvent) -> serde_json::Value {
+    use lantern_agent::ProgressEvent as E;
+    match ev {
+        E::PlanStarted => serde_json::json!({"type": "plan_started"}),
+        E::ModelCall { role, step } => serde_json::json!({
+            "type": "model_call", "role": role.as_str(), "step": step
+        }),
+        E::ModelText { role, step, text } => serde_json::json!({
+            "type": "model_text", "role": role.as_str(), "step": step, "text": text
+        }),
+        E::ModelDelta {
+            tag,
+            thinking,
+            delta,
+        } => serde_json::json!({
+            "type": "model_delta", "tag": tag, "thinking": thinking, "delta": delta
+        }),
+        E::ToolCallDelta {
+            name,
+            args_fragment,
+        } => serde_json::json!({
+            "type": "tool_call_delta", "name": name, "args_fragment": args_fragment
+        }),
+        E::Compaction { started } => serde_json::json!({
+            "type": "compaction", "started": started
+        }),
+        E::Tokens { input, output } => serde_json::json!({
+            "type": "tokens", "input": input, "output": output
+        }),
+        E::RoleStarted(id) => serde_json::json!({
+            "type": "role_started", "role": id.as_str()
+        }),
+        E::ToolStarted { name, args } => serde_json::json!({
+            "type": "tool_started", "name": name, "args": args
+        }),
+        E::ToolFinished {
+            name,
+            ok,
+            summary,
+            duration_ms,
+        } => serde_json::json!({
+            "type": "tool_finished", "name": name, "ok": ok,
+            "summary": summary, "duration_ms": duration_ms
+        }),
+        E::RoleFinished { role, steps, error } => serde_json::json!({
+            "type": "role_finished", "role": role.as_str(), "steps": steps, "error": error
+        }),
+        E::DelegateStarted { parent, objective } => serde_json::json!({
+            "type": "delegate_started", "parent": parent.as_str(), "objective": objective
+        }),
+        E::DelegatedModelCall { step } => serde_json::json!({
+            "type": "delegated_model_call", "step": step
+        }),
+        E::DelegatedModelText { step, text } => serde_json::json!({
+            "type": "delegated_model_text", "step": step, "text": text
+        }),
+        E::DelegatedToolStarted { name, args } => serde_json::json!({
+            "type": "delegated_tool_started", "name": name, "args": args
+        }),
+        E::DelegatedToolFinished {
+            name,
+            ok,
+            summary,
+            duration_ms,
+        } => serde_json::json!({
+            "type": "delegated_tool_finished", "name": name, "ok": ok,
+            "summary": summary, "duration_ms": duration_ms
+        }),
+        E::DelegateFinished { steps, error } => serde_json::json!({
+            "type": "delegate_finished", "steps": steps, "error": error
+        }),
+        E::Auto { label, text, ok } => serde_json::json!({
+            "type": "auto", "label": label, "text": text, "ok": ok
+        }),
+    }
 }
 
 pub async fn run(config: Config, args: Args) -> anyhow::Result<()> {
@@ -100,6 +181,12 @@ pub async fn run(config: Config, args: Args) -> anyhow::Result<()> {
         opts.noise_ms = args.noise_ms;
     }
 
+    if args.events {
+        opts.progress = Some(std::sync::Arc::new(|ev| {
+            use std::io::Write as _;
+            let _ = writeln!(std::io::stdout(), "{}", progress_json(&ev));
+        }));
+    }
     if args.interactive {
         println!("operator questions ENABLED (--interactive): roles may pause for your answer\n");
     }

@@ -52,6 +52,16 @@ pub async fn run(config: &Config) -> anyhow::Result<()> {
         budget.cap_bytes() as f64 / MB,
         config.floor_percent
     );
+    // Jev (TypeSafe System One) joins the swarm only when a key is in the
+    // environment; report presence/model, never the key.
+    println!(
+        "  jev       : {}",
+        if lantern_agent::JevConfig::configured() {
+            "configured (TYPESAFE_API_KEY/JEV_API_KEY set) - router + findings judge active"
+        } else {
+            "not configured (set TYPESAFE_API_KEY to add the decision model)"
+        }
+    );
     match fs {
         Some(f) => println!(
             "  disk      : {} free of {} (floor keeps {} free)",

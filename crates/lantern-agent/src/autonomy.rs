@@ -24,14 +24,16 @@ use crate::roles::RoleId;
 use crate::runtime::{FlowOptions, ProgressEvent};
 use futures::future::join_all;
 use lantern_core::storage::models::{ExplorationNode, Goal, NewFinding};
-use lantern_llm::provider::{ChatReply, ChatRequest, Message, Role, ToolDef};
+use lantern_llm::provider::{
+    ChatReply, ChatRequest, Message, Role, StreamEvent, StreamSink, ToolDef,
+};
 use lantern_tools::ctx::ToolCtx;
 use lantern_tools::memory::Memory;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const MAX_GOALS: usize = 8;
@@ -166,6 +168,19 @@ async fn auto_chat_class(
     class: crate::router::CallClass,
     request: ChatRequest,
 ) -> anyhow::Result<ChatReply> {
+    auto_chat_tagged(shared, class, request, None).await
+}
+
+/// `auto_chat_class` with live deltas: when `tag` is set (worker turns),
+/// provider stream events are forwarded as `ModelDelta` progress so the
+/// operator watches the worker's text arrive; planning/validation calls
+/// pass `None` and stay off the transcript.
+async fn auto_chat_tagged(
+    shared: &Shared<'_>,
+    class: crate::router::CallClass,
+    request: ChatRequest,
+    tag: Option<String>,
+) -> anyhow::Result<ChatReply> {
     if aborted(shared.opts) {
         anyhow::bail!("aborted by operator");
     }
@@ -186,7 +201,38 @@ async fn auto_chat_class(
             .messages
             .push(Message::user(format!("OPERATOR (live steering): {line}")));
     }
-    let reply = abortable(shared, shared.agent.chat_class(class, request)).await?;
+    let reply = match (&shared.opts.progress, &tag) {
+        (Some(progress), Some(tag)) => {
+            let progress = progress.clone();
+            let tag = tag.clone();
+            let sink: StreamSink = Arc::new(move |ev: StreamEvent| match ev {
+                StreamEvent::TextDelta(delta) => progress(ProgressEvent::ModelDelta {
+                    tag: tag.clone(),
+                    thinking: false,
+                    delta,
+                }),
+                StreamEvent::ThinkingDelta(delta) => progress(ProgressEvent::ModelDelta {
+                    tag: tag.clone(),
+                    thinking: true,
+                    delta,
+                }),
+                StreamEvent::ToolCallDelta {
+                    name,
+                    args_fragment,
+                    ..
+                } => progress(ProgressEvent::ToolCallDelta {
+                    name,
+                    args_fragment,
+                }),
+            });
+            abortable(
+                shared,
+                shared.agent.chat_class_streaming(class, request, sink),
+            )
+            .await?
+        }
+        _ => abortable(shared, shared.agent.chat_class(class, request)).await?,
+    };
     if let Some(usage) = reply.usage {
         if let Some(sink) = &shared.opts.progress {
             sink(ProgressEvent::Tokens {
@@ -572,7 +618,7 @@ async fn run_goals(shared: &Shared<'_>) -> anyhow::Result<()> {
     }
 
     let system = format!(
-        "You decompose a security assessment into a small set of goals.\n\
+        "{preamble}You decompose a security assessment into a small set of goals.\n\
          Target: {target}\nScope: {scope}\nOperator instruction: {directive}\n\n\
          Rules:\n\
          - Each goal must be independently verifiable and describe an outcome, not a tool.\n\
@@ -589,6 +635,7 @@ async fn run_goals(shared: &Shared<'_>) -> anyhow::Result<()> {
         target = shared.target,
         scope = shared.scope,
         directive = directive_for_goals(directive),
+        preamble = crate::prompts::identity_preamble(),
     );
     let mut messages = vec![
         Message::system(system),
@@ -1054,12 +1101,13 @@ async fn run_worker(
                 .map(|d| (d.parameters.to_string().len() + d.description.len()) / 4 + 12)
                 .sum::<usize>();
         shared.agent.counters.context(request_tokens);
-        let reply = match auto_chat_class(
+        let reply = match auto_chat_tagged(
             shared,
             crate::router::CallClass::Work,
             ChatRequest::new(messages.clone())
                 .with_tools(defs)
                 .max_tokens(2_500),
+            Some(worker.clone()),
         )
         .await
         {

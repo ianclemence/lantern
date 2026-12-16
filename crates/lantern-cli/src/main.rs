@@ -118,6 +118,9 @@ enum Cmd {
         /// replays match the captured response
         #[arg(long)]
         verify_findings: bool,
+        /// Stream progress events as JSON lines (reference JSON mode)
+        #[arg(long)]
+        events: bool,
     },
     /// Resume a flow from its last completed supervisor phase
     Resume {
@@ -1226,6 +1229,7 @@ async fn real_main() -> anyhow::Result<()> {
                             max_total_requests: 0,
                             strict_evidence: flag("strict_evidence"),
                             verify_findings: flag("verify_findings"),
+                            events: false,
                         },
                     )
                     .await?;
@@ -1250,6 +1254,7 @@ async fn real_main() -> anyhow::Result<()> {
                     max_total_requests,
                     strict_evidence,
                     verify_findings,
+                    events,
                 } => {
                     config.offensive = config.offensive || offensive;
                     run::run(
@@ -1275,6 +1280,7 @@ async fn real_main() -> anyhow::Result<()> {
                             max_total_requests,
                             strict_evidence,
                             verify_findings,
+                            events,
                         },
                     )
                     .await?;

@@ -98,8 +98,16 @@ fn the_fixed_overhead_of_a_call_stays_small() {
     // that same role, so the ceiling moved with the capability: 8,600 keeps
     // the fixed prefix bounded while leaving the working set for the
     // conversation.
+    // The canonical model prompt (identity/product information, instruction
+    // authority, responsibilities, team roster, capabilities catalog,
+    // self-protection) adds roughly a thousand tokens of fixed prefix per
+    // role. That is deliberate capability, in the same documented series as
+    // the bumps above: the prompt now carries the whole operating charter
+    // every surface shares, instead of each role re-deriving it. The
+    // ceiling moved 8,600 -> 9,800 to match, leaving the 6,000-token working
+    // set for the conversation itself.
     assert!(
-        worst <= 8_600,
+        worst <= 9_800,
         "the fixed overhead of a call is now {worst} tokens - either shrink the \
          prompts, narrow a role's focus, or move LANTERN_TOKEN_BUDGET"
     );

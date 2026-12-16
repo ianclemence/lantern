@@ -13,14 +13,15 @@ use crate::prompts;
 use crate::report;
 use crate::roles::{role, RoleId};
 use anyhow::Context as _;
-use lantern_llm::provider::{ChatRequest, Message};
+use lantern_llm::provider::{ChatRequest, Message, StreamEvent, StreamSink};
 use lantern_llm::ContextWindow;
 use lantern_tools::ctx::ToolCtx;
 use lantern_tools::memory::Memory;
 use serde_json::json;
 use std::future::Future;
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// One live progress event from a running flow. The terminal renders these as
@@ -37,11 +38,32 @@ pub enum ProgressEvent {
     },
     /// The assistant text a model step produced (clipped by the producer;
     /// this is what lets an operator see the agent's reasoning, not just the
-    /// names of its tools).
+    /// names of its tools). Emitted at step end only when the step produced
+    /// no live deltas; streamed steps arrive as `ModelDelta` instead.
     ModelText {
         role: RoleId,
         step: usize,
         text: String,
+    },
+    /// One live token delta from a streaming model call, tagged with the
+    /// actor that produced it (a role name, `sub-task`, or a worker id).
+    /// `thinking` separates reasoning text from answer text, mirroring the
+    /// provider's own split.
+    ModelDelta {
+        tag: String,
+        thinking: bool,
+        delta: String,
+    },
+    /// A tool call's arguments are streaming in, before execution starts.
+    /// `args_fragment` is the newest piece; name arrives with the call.
+    ToolCallDelta {
+        name: String,
+        args_fragment: String,
+    },
+    /// The working set is being summarized (`started=true`) or has been
+    /// (`started=false`).
+    Compaction {
+        started: bool,
     },
     /// Token usage reported by the endpoint for one call.
     Tokens {
@@ -216,6 +238,51 @@ fn emit(opts: &FlowOptions, ev: ProgressEvent) {
     if let Some(sink) = &opts.progress {
         sink(ev);
     }
+}
+
+/// Build the streaming sink for one model call: provider deltas become
+/// `ModelDelta`/`ToolCallDelta` progress events under `tag`, and `streamed`
+/// records whether any text delta arrived (so the step-final `ModelText`
+/// event is skipped when the operator already watched the text arrive).
+fn delta_sink(opts: &FlowOptions, tag: &str, streamed: Arc<AtomicBool>) -> StreamSink {
+    let progress = opts.progress.clone();
+    let tag = tag.to_string();
+    Arc::new(move |ev: StreamEvent| {
+        let Some(sink) = &progress else { return };
+        match ev {
+            StreamEvent::TextDelta(delta) => {
+                if !delta.is_empty() {
+                    // Only answer text suppresses the final ModelText event;
+                    // a thinking-only stream must not hide the answer (X5).
+                    streamed.store(true, Ordering::Relaxed);
+                }
+                sink(ProgressEvent::ModelDelta {
+                    tag: tag.clone(),
+                    thinking: false,
+                    delta,
+                });
+            }
+            StreamEvent::ThinkingDelta(delta) => {
+                // Reasoning is shown live but does not mark the answer as
+                // streamed (X5): the step-final ModelText still fires.
+                sink(ProgressEvent::ModelDelta {
+                    tag: tag.clone(),
+                    thinking: true,
+                    delta,
+                });
+            }
+            StreamEvent::ToolCallDelta {
+                name,
+                args_fragment,
+                ..
+            } => {
+                sink(ProgressEvent::ToolCallDelta {
+                    name,
+                    args_fragment,
+                });
+            }
+        }
+    })
 }
 
 fn aborted(opts: &FlowOptions) -> bool {
@@ -417,8 +484,66 @@ fn default_plan(target: &str) -> String {
 }
 
 /// Run a complete assessment flow.
-pub async fn run_flow(agent: &AgentCtx, opts: FlowOptions) -> anyhow::Result<FlowOutcome> {
+pub async fn run_flow(agent: &AgentCtx, mut opts: FlowOptions) -> anyhow::Result<FlowOutcome> {
     let started = std::time::Instant::now();
+    // Jev (System One) is the swarm's router: when configured, it may name
+    // the engagement profile the heuristics could not. It only ever
+    // overrides a `General` read, only at high confidence, and any failure
+    // is a silent no-op — deterministic routing stays authoritative.
+    if opts.engagement_profile == crate::intent::EngagementProfile::General {
+        if let Some(jev) = crate::jev::JevClient::from_env() {
+            let directive = opts
+                .directive
+                .clone()
+                .unwrap_or_else(|| opts.target.clone());
+            let criteria: [(&str, &str); 6] = [
+                ("web_application", "A web application security assessment (OWASP territory: injection, access control, auth/session, misconfiguration)"),
+                ("api", "An API security assessment (REST/GraphQL endpoints, object/function authorization, exposed data)"),
+                ("internal_ad", "Internal network or Active Directory assessment (SMB/Kerberos/LDAP, domain services)"),
+                ("cloud", "Cloud posture assessment (cloud storage, identity, exposed cloud endpoints)"),
+                ("network_infrastructure", "Network infrastructure assessment (ports, services, protocols, segmentation)"),
+                ("general", "A general question that is not clearly any of the above assessments"),
+            ];
+            match jev
+                .choice(
+                    &directive,
+                    "What kind of security assessment is the operator asking for?",
+                    &criteria,
+                )
+                .await
+            {
+                Ok(ans) if ans.confidence >= 0.70 => {
+                    let picked = match ans.choice.as_str() {
+                        "web_application" => Some(crate::intent::EngagementProfile::WebApp),
+                        "api" => Some(crate::intent::EngagementProfile::Api),
+                        "internal_ad" => Some(crate::intent::EngagementProfile::InternalAd),
+                        "cloud" => Some(crate::intent::EngagementProfile::Cloud),
+                        "network_infrastructure" => {
+                            Some(crate::intent::EngagementProfile::NetworkInfra)
+                        }
+                        _ => None,
+                    };
+                    if let Some(profile) = picked {
+                        opts.engagement_profile = profile;
+                        if let Some(sink) = &opts.progress {
+                            sink(ProgressEvent::Auto {
+                                label: "jev".into(),
+                                text: format!(
+                                    "engagement profile \u{2192} {} (confidence {:.2})",
+                                    ans.choice, ans.confidence
+                                ),
+                                ok: true,
+                            });
+                        }
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::warn!(error = %e, "jev routing unavailable; continuing with heuristic profile");
+                }
+            }
+        }
+    }
     let target = opts.target.trim().to_string();
     if target.is_empty() {
         anyhow::bail!("empty target");
@@ -1228,7 +1353,9 @@ async fn role_loop(
                 step: steps + 1,
             },
         );
-        let reply = abortable(opts, agent.chat(request))
+        let streamed = Arc::new(AtomicBool::new(false));
+        let sink = delta_sink(opts, id.as_str(), streamed.clone());
+        let reply = abortable(opts, agent.chat_streaming(request, sink))
             .await
             .with_context(|| format!("model call for {id}"))?;
         steps += 1;
@@ -1243,14 +1370,18 @@ async fn role_loop(
         }
 
         if !reply.message.content.trim().is_empty() {
-            emit(
-                opts,
-                ProgressEvent::ModelText {
-                    role: id,
-                    step: steps,
-                    text: lantern_core::text_clip(&reply.message.content, 900),
-                },
-            );
+            // Live deltas already showed this text as it was generated; the
+            // step-final event exists for providers without streaming.
+            if !streamed.load(Ordering::Relaxed) {
+                emit(
+                    opts,
+                    ProgressEvent::ModelText {
+                        role: id,
+                        step: steps,
+                        text: lantern_core::text_clip(&reply.message.content, 900),
+                    },
+                );
+            }
             text.push_str(&reply.message.content);
             text.push('\n');
         }
@@ -1316,7 +1447,7 @@ async fn role_loop(
                             ProgressEvent::ToolFinished {
                                 name: call.name.clone(),
                                 ok: out.ok,
-                                summary: lantern_core::text_clip(&out.summary, 400),
+                                summary: lantern_core::text_clip(&out.summary, 8000),
                                 duration_ms: call_started.elapsed().as_millis() as u64,
                             },
                         );
@@ -1328,7 +1459,7 @@ async fn role_loop(
                             ProgressEvent::ToolFinished {
                                 name: call.name.clone(),
                                 ok: false,
-                                summary: lantern_core::text_clip(&format!("{e:#}"), 400),
+                                summary: lantern_core::text_clip(&format!("{e:#}"), 8000),
                                 duration_ms: call_started.elapsed().as_millis() as u64,
                             },
                         );
@@ -1347,16 +1478,19 @@ async fn role_loop(
         }
 
         if window.needs_summary() {
+            emit(opts, ProgressEvent::Compaction { started: true });
             let transcript = window.material_for_summary();
             let prompt = lantern_llm::context::summarization_prompt(&transcript);
             match abortable(opts, agent.chat(ChatRequest::new(prompt).max_tokens(500))).await {
                 Ok(reply) => {
                     window.apply_summary(reply.text().to_string());
                     agent.counters.summarization();
+                    emit(opts, ProgressEvent::Compaction { started: false });
                 }
                 Err(_) if aborted(opts) => anyhow::bail!("aborted by operator"),
                 Err(e) => {
-                    tracing::warn!(error = %e, "summarization failed; keeping the transcript")
+                    tracing::warn!(error = %e, "summarization failed; keeping the transcript");
+                    emit(opts, ProgressEvent::Compaction { started: false });
                 }
             }
         }
@@ -1540,13 +1674,26 @@ async fn delegated_loop(
         if aborted(opts) {
             anyhow::bail!("aborted by operator");
         }
+        // Live steering reaches sub-tasks too, at their next step boundary
+        // (same drain discipline as `role_loop`: lock dropped before await).
+        if let Some(queue) = &opts.steering {
+            let lines: Vec<String> = {
+                let mut queued = queue.lock().unwrap_or_else(|e| e.into_inner());
+                queued.drain(..).collect()
+            };
+            for line in lines {
+                window.push(Message::user(format!("OPERATOR (live steering): {line}")));
+            }
+        }
         let request = ChatRequest::new(window.render(&system))
             .with_tools(defs.clone())
             .max_tokens(agent.config.llm.max_output_tokens)
             .temperature(agent.config.llm.temperature);
         agent.counters.context(window.tokens());
         emit(opts, ProgressEvent::DelegatedModelCall { step: steps + 1 });
-        let reply = abortable(opts, agent.chat(request))
+        let streamed = Arc::new(AtomicBool::new(false));
+        let sink = delta_sink(opts, "sub-task", streamed.clone());
+        let reply = abortable(opts, agent.chat_streaming(request, sink))
             .await
             .with_context(|| format!("delegated sub-task call for {parent}"))?;
         steps += 1;
@@ -1561,13 +1708,15 @@ async fn delegated_loop(
         }
 
         if !reply.message.content.trim().is_empty() {
-            emit(
-                opts,
-                ProgressEvent::DelegatedModelText {
-                    step: steps,
-                    text: lantern_core::text_clip(&reply.message.content, 900),
-                },
-            );
+            if !streamed.load(Ordering::Relaxed) {
+                emit(
+                    opts,
+                    ProgressEvent::DelegatedModelText {
+                        step: steps,
+                        text: lantern_core::text_clip(&reply.message.content, 900),
+                    },
+                );
+            }
             text.push_str(&reply.message.content);
             text.push('\n');
         }
@@ -1617,7 +1766,7 @@ async fn delegated_loop(
                         ProgressEvent::DelegatedToolFinished {
                             name: call.name.clone(),
                             ok: out.ok,
-                            summary: lantern_core::text_clip(&out.summary, 400),
+                            summary: lantern_core::text_clip(&out.summary, 8000),
                             duration_ms: call_started.elapsed().as_millis() as u64,
                         },
                     );
@@ -1629,7 +1778,7 @@ async fn delegated_loop(
                         ProgressEvent::DelegatedToolFinished {
                             name: call.name.clone(),
                             ok: false,
-                            summary: lantern_core::text_clip(&format!("{e:#}"), 400),
+                            summary: lantern_core::text_clip(&format!("{e:#}"), 8000),
                             duration_ms: call_started.elapsed().as_millis() as u64,
                         },
                     );
@@ -1644,6 +1793,31 @@ async fn delegated_loop(
                 _ => 700,
             };
             window.push(Message::tool(&call.id, ContextWindow::clip(&body, clip)));
+        }
+
+        // Same bounds as the role loop (X10): summarize instead of growing
+        // past the token budget, and stop when the budget is spent. The
+        // step cap alone did not bound a 24k skill body.
+        if window.needs_summary() {
+            emit(opts, ProgressEvent::Compaction { started: true });
+            let transcript = window.material_for_summary();
+            let prompt = lantern_llm::context::summarization_prompt(&transcript);
+            match abortable(opts, agent.chat(ChatRequest::new(prompt).max_tokens(500))).await {
+                Ok(reply) => {
+                    window.apply_summary(reply.text().to_string());
+                    agent.counters.summarization();
+                }
+                Err(_) if aborted(opts) => anyhow::bail!("aborted by operator"),
+                Err(e) => {
+                    tracing::warn!(error = %e, "delegated summarization failed; keeping the transcript");
+                }
+            }
+            emit(opts, ProgressEvent::Compaction { started: false });
+        }
+        agent.counters.context(window.tokens());
+        if window.tokens() >= agent.config.token_budget {
+            agent.counters.budget_stop();
+            break;
         }
     }
 

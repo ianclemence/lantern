@@ -40,6 +40,50 @@ pub async fn read_capped_text(mut resp: Response, cap: usize) -> String {
     String::from_utf8_lossy(&buf).into_owned()
 }
 
+/// Feed complete SSE lines from a streaming response to `on_line` as they
+/// arrive, so token deltas reach the display while the model is still
+/// generating. Bounded by `cap` total bytes, same rationale as
+/// `read_capped_text`. The callback receives lines without their terminator;
+/// a trailing partial line at EOF is delivered too.
+pub async fn read_sse_lines<F: FnMut(&str)>(
+    mut resp: Response,
+    cap: usize,
+    on_line: &mut F,
+) -> anyhow::Result<()> {
+    let mut buf: Vec<u8> = Vec::with_capacity(16 * 1024);
+    let mut total = 0usize;
+    loop {
+        match resp.chunk().await {
+            Ok(Some(chunk)) => {
+                total += chunk.len();
+                if total > cap {
+                    anyhow::bail!("streaming response exceeded {cap} bytes");
+                }
+                buf.extend_from_slice(&chunk);
+                drain_lines(&mut buf, on_line);
+            }
+            Ok(None) => break,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    if !buf.is_empty() {
+        let tail = String::from_utf8_lossy(&buf).into_owned();
+        on_line(tail.trim_end_matches(['\r', '\n']));
+    }
+    Ok(())
+}
+
+fn drain_lines<F: FnMut(&str)>(buf: &mut Vec<u8>, on_line: &mut F) {
+    loop {
+        let Some(pos) = buf.iter().position(|&b| b == b'\n') else {
+            return;
+        };
+        let line: Vec<u8> = buf.drain(..=pos).collect();
+        let text = String::from_utf8_lossy(&line);
+        on_line(text.trim_end_matches(['\r', '\n']));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

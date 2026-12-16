@@ -17,6 +17,7 @@ use lantern_core::config::Config;
 use lantern_core::retention;
 use lantern_core::storage::models::SessionRow;
 use lantern_core::storage::Db;
+use lantern_llm::provider::ChatReply;
 use std::io::IsTerminal as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -24,7 +25,8 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{
     self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyModifiers,
-    MouseButton, MouseEventKind,
+    KeyboardEnhancementFlags, MouseButton, MouseEventKind, PopKeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags,
 };
 use crossterm::execute;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
@@ -127,6 +129,22 @@ struct Composer {
     selection_anchor: Option<usize>,
     /// Display column remembered while moving vertically through short lines.
     preferred_col: Option<usize>,
+    /// Undo snapshots `(text, cursor)`, newest last. Consecutive single
+    /// word-character inserts coalesce into one undo unit (reference editor
+    /// semantics); every other mutation pushes its own snapshot.
+    undo_stack: Vec<(String, usize)>,
+    /// Whether the previous mutation was such a coalescing insert.
+    last_insert: bool,
+    /// Killed text, newest first. Consecutive kills accumulate (forward
+    /// appends, backward prepends) like the reference's kill ring.
+    kill_ring: Vec<String>,
+    /// Consecutive-kill accumulation guard.
+    last_kill: bool,
+    /// Span replaced by the last yank, and which ring entry it holds.
+    yank_span: Option<(usize, usize)>,
+    yank_idx: usize,
+    /// Pending jump-to-character (`ctrl+]` forward, `ctrl+alt+]` back).
+    jump: Option<bool>,
 }
 
 /// Largest byte index `<= i` that lands on a `char` boundary.
@@ -150,16 +168,162 @@ impl Composer {
         self.cursor = floor_char_boundary(&self.text, self.cursor).min(self.text.len());
     }
 
+    fn snapshot(&mut self) {
+        self.undo_stack.push((self.text.clone(), self.cursor));
+        if self.undo_stack.len() > 100 {
+            self.undo_stack.remove(0);
+        }
+    }
+
+    fn note_kill(&mut self, killed: String, forward: bool) {
+        if killed.is_empty() {
+            return;
+        }
+        if self.last_kill {
+            if let Some(front) = self.kill_ring.first_mut() {
+                if forward {
+                    front.push_str(&killed);
+                } else {
+                    *front = format!("{killed}{front}");
+                }
+                self.last_kill = true;
+                return;
+            }
+        }
+        self.kill_ring.insert(0, killed);
+        self.kill_ring.truncate(50);
+        self.last_kill = true;
+        self.yank_idx = 0;
+    }
+
     fn insert(&mut self, s: &str) {
         self.floor();
-        self.delete_selection();
         let clean = s.replace("\r\n", "\n").replace('\r', "\n");
+        let single_word =
+            clean.chars().count() == 1 && clean.chars().next().is_some_and(is_word_char);
+        if !(single_word && self.last_insert) {
+            self.snapshot();
+        }
+        self.last_insert = single_word;
+        self.last_kill = false;
+        self.yank_span = None;
+        self.delete_selection();
         self.text.insert_str(self.cursor, &clean);
         self.cursor += clean.len();
         self.hist_pos = None;
         self.scroll = 0;
         self.selection_anchor = None;
         self.preferred_col = None;
+    }
+
+    /// Replace the whole composer text as one undoable edit (external
+    /// editor, queue restore, palette completion).
+    fn set_text(&mut self, s: &str) {
+        self.snapshot();
+        self.last_insert = false;
+        self.last_kill = false;
+        self.yank_span = None;
+        self.text = s.replace("\r\n", "\n").replace('\r', "\n");
+        self.cursor = self.text.len();
+        self.hist_pos = None;
+        self.scroll = 0;
+        self.selection_anchor = None;
+        self.preferred_col = None;
+    }
+
+    fn undo(&mut self) {
+        let Some((text, cursor)) = self.undo_stack.pop() else {
+            return;
+        };
+        self.text = text;
+        self.cursor = cursor.min(self.text.len());
+        self.floor();
+        self.hist_pos = None;
+        self.scroll = 0;
+        self.selection_anchor = None;
+        self.preferred_col = None;
+        self.last_insert = false;
+        self.last_kill = false;
+        self.yank_span = None;
+    }
+
+    fn yank(&mut self) {
+        let Some(text) = self.kill_ring.first().cloned() else {
+            return;
+        };
+        self.snapshot();
+        self.last_insert = false;
+        self.last_kill = false;
+        self.floor();
+        self.delete_selection();
+        let start = self.cursor;
+        self.text.insert_str(start, &text);
+        self.cursor = start + text.len();
+        self.yank_span = Some((start, self.cursor));
+        self.yank_idx = 0;
+        self.hist_pos = None;
+        self.scroll = 0;
+        self.selection_anchor = None;
+        self.preferred_col = None;
+    }
+
+    fn yank_pop(&mut self) {
+        let Some((start, end)) = self.yank_span else {
+            return;
+        };
+        if end > self.text.len()
+            || start > end
+            || !self.text.is_char_boundary(start)
+            || !self.text.is_char_boundary(end)
+        {
+            // Span went stale (history recall, set_text, restore): the
+            // yank-pop chain is over, never slice blindly.
+            self.yank_span = None;
+            return;
+        }
+        if self.kill_ring.len() < 2 {
+            return;
+        }
+        self.snapshot();
+        self.yank_idx = (self.yank_idx + 1) % self.kill_ring.len();
+        let text = self.kill_ring[self.yank_idx].clone();
+        self.text.replace_range(start..end, &text);
+        self.cursor = start + text.len();
+        self.yank_span = Some((start, self.cursor));
+        self.selection_anchor = None;
+        self.preferred_col = None;
+    }
+
+    /// Jump to the next (`forward`) or previous occurrence of `ch`.
+    /// Returns false when there is none, leaving the cursor put.
+    fn jump_to(&mut self, ch: char, forward: bool) -> bool {
+        self.floor();
+        if forward {
+            if let Some(off) = self.text[self.cursor..]
+                .char_indices()
+                .skip(1)
+                .find_map(|(i, c)| (c == ch).then_some(i))
+            {
+                let idx = self.cursor + off;
+                self.cursor = idx + ch.len_utf8();
+                self.selection_anchor = None;
+                self.preferred_col = None;
+                true
+            } else {
+                false
+            }
+        } else if let Some((idx, _)) = self.text[..self.cursor]
+            .char_indices()
+            .rev()
+            .find(|(_, c)| *c == ch)
+        {
+            self.cursor = idx;
+            self.selection_anchor = None;
+            self.preferred_col = None;
+            true
+        } else {
+            false
+        }
     }
 
     fn move_left(&mut self) {
@@ -200,7 +364,15 @@ impl Composer {
 
     fn backspace(&mut self) {
         self.floor();
+        if self.cursor == 0 && self.selection_range().is_none() {
+            return;
+        }
+        self.snapshot();
+        self.last_insert = false;
+        self.last_kill = false;
+        self.yank_span = None;
         if self.delete_selection() {
+            self.hist_pos = None;
             return;
         }
         if self.cursor == 0 {
@@ -215,18 +387,76 @@ impl Composer {
         }
         self.text.drain(prev..self.cursor);
         self.cursor = prev;
+        self.selection_anchor = None;
         self.hist_pos = None;
         self.scroll = 0;
         self.preferred_col = None;
     }
 
+    /// Clear the whole composer (command paths, first ctrl+c). The cleared
+    /// text goes to the kill ring, so ctrl+y always recovers it.
     fn kill_line(&mut self) {
-        self.text.clear();
+        if self.text.is_empty() {
+            return;
+        }
+        self.snapshot();
+        let killed = std::mem::take(&mut self.text);
+        self.note_kill(killed, false);
         self.cursor = 0;
         self.hist_pos = None;
         self.scroll = 0;
         self.selection_anchor = None;
         self.preferred_col = None;
+        self.last_insert = false;
+        self.yank_span = None;
+    }
+
+    /// `ctrl+u` (reference `tui.editor.deleteToLineStart`): delete from the start
+    /// of the visual line to the cursor, keeping everything after it.
+    fn delete_to_line_start(&mut self, width: usize) {
+        self.floor();
+        if self.delete_selection() {
+            self.last_kill = false;
+            return;
+        }
+        let start = self.line_start_byte(width);
+        if start >= self.cursor {
+            return;
+        }
+        self.snapshot();
+        let killed: String = self.text[start..self.cursor].to_string();
+        self.text.drain(start..self.cursor);
+        self.cursor = start;
+        self.selection_anchor = None;
+        self.note_kill(killed, false);
+        self.hist_pos = None;
+        self.scroll = 0;
+        self.preferred_col = None;
+        self.last_insert = false;
+        self.yank_span = None;
+    }
+
+    /// `ctrl+k` (reference `tui.editor.deleteToLineEnd`).
+    fn delete_to_line_end(&mut self, width: usize) {
+        self.floor();
+        if self.delete_selection() {
+            self.last_kill = false;
+            return;
+        }
+        let end = self.line_end_byte(width);
+        if end <= self.cursor {
+            return;
+        }
+        self.snapshot();
+        let killed: String = self.text[self.cursor..end].to_string();
+        self.text.drain(self.cursor..end);
+        self.selection_anchor = None;
+        self.note_kill(killed, true);
+        self.hist_pos = None;
+        self.scroll = 0;
+        self.preferred_col = None;
+        self.last_insert = false;
+        self.yank_span = None;
     }
 
     fn submit(&mut self) -> Option<String> {
@@ -238,6 +468,11 @@ impl Composer {
         self.scroll = 0;
         self.selection_anchor = None;
         self.preferred_col = None;
+        self.undo_stack.clear();
+        self.last_insert = false;
+        self.last_kill = false;
+        self.yank_span = None;
+        self.jump = None;
         if line.is_empty() {
             return None;
         }
@@ -251,6 +486,8 @@ impl Composer {
         if self.history.is_empty() {
             return;
         }
+        self.yank_span = None;
+        self.last_insert = false;
         match self.hist_pos {
             None if older => {
                 self.saved = std::mem::take(&mut self.text);
@@ -273,6 +510,7 @@ impl Composer {
         self.cursor = self.text.len();
         self.scroll = 0;
         self.selection_anchor = None;
+        self.yank_span = None;
         self.preferred_col = None;
     }
 
@@ -316,6 +554,7 @@ impl Composer {
         self.text.drain(start..end);
         self.cursor = start;
         self.selection_anchor = None;
+        self.yank_span = None;
         self.scroll = 0;
         self.preferred_col = None;
         true
@@ -323,7 +562,15 @@ impl Composer {
 
     fn delete_forward(&mut self) {
         self.floor();
+        if self.selection_range().is_none() && self.cursor >= self.text.len() {
+            return;
+        }
+        self.snapshot();
+        self.last_insert = false;
+        self.last_kill = false;
+        self.yank_span = None;
         if self.delete_selection() {
+            self.hist_pos = None;
             return;
         }
         if self.cursor >= self.text.len() {
@@ -503,30 +750,46 @@ impl Composer {
 
     fn delete_word_forward(&mut self) {
         if self.delete_selection() {
+            self.last_kill = false;
             return;
         }
         let start = self.cursor;
         self.word_right();
         let end = self.cursor;
         self.cursor = start;
-        self.text.drain(start..end);
+        if end > start {
+            self.snapshot();
+            let killed: String = self.text[start..end].to_string();
+            self.text.drain(start..end);
+            self.note_kill(killed, true);
+        }
         self.hist_pos = None;
         self.scroll = 0;
         self.preferred_col = None;
+        self.last_insert = false;
+        self.yank_span = None;
     }
 
     fn delete_word_back(&mut self) {
         if self.delete_selection() {
+            self.last_kill = false;
             return;
         }
         let end = self.cursor;
         self.word_left();
         let start = self.cursor;
-        self.text.drain(start..end);
+        if end > start {
+            self.snapshot();
+            let killed: String = self.text[start..end].to_string();
+            self.text.drain(start..end);
+            self.note_kill(killed, false);
+        }
         self.cursor = start;
         self.hist_pos = None;
         self.scroll = 0;
         self.preferred_col = None;
+        self.last_insert = false;
+        self.yank_span = None;
     }
 
     fn word_range_at(&self, byte: usize) -> (usize, usize) {
@@ -727,6 +990,16 @@ const COMMANDS: &[PaletteCmd] = &[
         needs_args: false,
     },
     PaletteCmd {
+        name: "hotkeys",
+        desc: "active key bindings",
+        needs_args: false,
+    },
+    PaletteCmd {
+        name: "sidebar",
+        desc: "toggle the operation sidebar",
+        needs_args: false,
+    },
+    PaletteCmd {
         name: "quit",
         desc: "exit",
         needs_args: false,
@@ -838,6 +1111,9 @@ fn approval_key(code: &KeyCode, sel: &mut usize) -> Option<bool> {
 enum Kind {
     User,
     Assistant,
+    /// Provider reasoning text, kept apart from answer text (reference thinking
+    /// blocks). `ctrl+t` hides/shows these rows.
+    Thinking,
     System,
     Tool,
     Success,
@@ -895,6 +1171,9 @@ struct Entry {
     tag: Option<String>,
     #[serde(default)]
     meta: EntryMeta,
+    /// Unclipped tool output, shown when tool output is expanded (ctrl+o).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    full: Option<String>,
 }
 
 impl Entry {
@@ -905,6 +1184,7 @@ impl Entry {
             status: Status::Idle,
             tag: None,
             meta: EntryMeta::default(),
+            full: None,
         }
     }
 
@@ -915,6 +1195,7 @@ impl Entry {
             status: Status::Running,
             tag: None,
             meta: EntryMeta::default(),
+            full: None,
         }
     }
 
@@ -922,6 +1203,7 @@ impl Entry {
         match self.kind {
             Kind::User => ("❯", ACCENT, "YOU"),
             Kind::Assistant => ("◆", GREEN, "LANTERN"),
+            Kind::Thinking => ("◇", DIM, "THINKING"),
             Kind::System => ("·", MUTED, "SYSTEM"),
             Kind::Tool => ("→", AMBER, "TOOL"),
             Kind::Success => ("✓", GREEN, "DONE"),
@@ -1061,6 +1343,229 @@ enum PickerAction {
     Delete(String),
 }
 
+// --- keybindings -------------------------------------------------------------
+//
+// reference principle: keys are bound to *named actions*, never hard-coded at the
+// dispatch site, and the user can rebind any action in
+// `<data-root>/keybindings.json` (`{"app.clear": "ctrl+shift+c"}` or a list;
+// an empty list unbinds). Defaults below are the reference's own (`tui.editor.*`,
+// `app.*`) adapted to Lantern's actions.
+
+type KeyBinding = (crossterm::event::KeyCode, crossterm::event::KeyModifiers);
+
+#[derive(Debug, Clone)]
+struct Keybindings {
+    map: std::collections::HashMap<&'static str, Vec<KeyBinding>>,
+}
+
+const ACTION_DEFAULTS: &[(&str, &[&str])] = &[
+    ("app.interrupt", &["escape"]),
+    ("app.clear", &["ctrl+c"]),
+    ("app.exit", &["ctrl+d"]),
+    ("app.suspend", &["ctrl+z"]),
+    ("app.editor.external", &["ctrl+g"]),
+    ("app.tools.expand", &["ctrl+o"]),
+    ("app.thinking.toggle", &["ctrl+t"]),
+    ("app.message.copy", &["ctrl+x"]),
+    ("app.message.followUp", &["alt+enter"]),
+    ("app.message.dequeue", &["alt+up"]),
+    ("app.model.cycleForward", &["ctrl+p"]),
+    ("app.model.select", &["ctrl+l"]),
+    ("app.model.cycleBackward", &["shift+ctrl+p"]),
+    ("tui.altScreen.search", &["ctrl+shift+f"]),
+    ("tui.editor.undo", &["ctrl+-", "ctrl+_"]),
+    ("tui.editor.yank", &["ctrl+y"]),
+    ("tui.editor.yankPop", &["alt+y"]),
+    ("tui.editor.deleteToLineStart", &["ctrl+u"]),
+    ("tui.editor.deleteToLineEnd", &["ctrl+k"]),
+    ("tui.editor.jumpForward", &["ctrl+]"]),
+    ("tui.editor.jumpBackward", &["ctrl+alt+]"]),
+];
+
+fn parse_key_binding(text: &str) -> Option<KeyBinding> {
+    use crossterm::event::{KeyCode, KeyModifiers};
+    let parts: Vec<&str> = text.trim().split('+').collect();
+    let (mods, key) = parts.split_at(parts.len().saturating_sub(1));
+    let mut modifiers = KeyModifiers::NONE;
+    for m in mods {
+        match m.trim().to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => modifiers |= KeyModifiers::CONTROL,
+            "alt" | "meta" => modifiers |= KeyModifiers::ALT,
+            "shift" => modifiers |= KeyModifiers::SHIFT,
+            _ => return None,
+        }
+    }
+    let name = key
+        .first()
+        .copied()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let code = match name.as_str() {
+        "escape" | "esc" => KeyCode::Esc,
+        "enter" | "return" => KeyCode::Enter,
+        "tab" => KeyCode::Tab,
+        "space" => KeyCode::Char(' '),
+        "backspace" => KeyCode::Backspace,
+        "delete" | "del" => KeyCode::Delete,
+        "home" => KeyCode::Home,
+        "end" => KeyCode::End,
+        "pageup" => KeyCode::PageUp,
+        "pagedown" => KeyCode::PageDown,
+        "up" => KeyCode::Up,
+        "down" => KeyCode::Down,
+        "left" => KeyCode::Left,
+        "right" => KeyCode::Right,
+        other => {
+            if let Some(n) = other.strip_prefix('f') {
+                KeyCode::F(n.parse().ok()?)
+            } else if other.chars().count() == 1 {
+                KeyCode::Char(other.chars().next()?)
+            } else {
+                return None;
+            }
+        }
+    };
+    Some((code, modifiers))
+}
+
+fn normalize_key(key: crossterm::event::KeyEvent) -> KeyBinding {
+    use crossterm::event::{KeyCode, KeyModifiers};
+    let mut code = key.code;
+    let modifiers = key.modifiers;
+    if let KeyCode::Char(c) = code {
+        if c.is_ascii_uppercase() {
+            code = KeyCode::Char(c.to_ascii_lowercase());
+            // Crossterm sets SHIFT itself for uppercase letters; do not
+            // synthesize it here or plain-letter bindings stop matching.
+        }
+    }
+    (code, modifiers)
+}
+
+impl Keybindings {
+    fn defaults() -> Self {
+        let mut map = std::collections::HashMap::new();
+        for (action, keys) in ACTION_DEFAULTS {
+            map.insert(
+                *action,
+                keys.iter().filter_map(|k| parse_key_binding(k)).collect(),
+            );
+        }
+        Self { map }
+    }
+
+    /// Defaults overlaid with `<root>/keybindings.json` when present.
+    /// Invalid entries are ignored, never fatal: a typo in a user's
+    /// keybindings file must not take the terminal down with it.
+    fn load(root: &std::path::Path) -> Self {
+        let mut kb = Self::defaults();
+        let path = root.join("keybindings.json");
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return kb;
+        };
+        let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(&text)
+        else {
+            return kb;
+        };
+        for (action, value) in &map {
+            let Some(name) = ACTION_DEFAULTS
+                .iter()
+                .find(|(a, _)| a == action)
+                .map(|(a, _)| *a)
+            else {
+                continue;
+            };
+            let list: Vec<&str> = match value {
+                serde_json::Value::String(s) => vec![s.as_str()],
+                serde_json::Value::Array(items) => {
+                    items.iter().filter_map(serde_json::Value::as_str).collect()
+                }
+                _ => continue,
+            };
+            kb.map.insert(
+                name,
+                list.iter().filter_map(|k| parse_key_binding(k)).collect(),
+            );
+        }
+        kb
+    }
+
+    fn matches(&self, action: &str, key: crossterm::event::KeyEvent) -> bool {
+        let Some(bindings) = self.map.get(action) else {
+            return false;
+        };
+        let (code, mods) = normalize_key(key);
+        bindings.iter().any(|(bcode, bmods)| {
+            *bcode == code
+                && (mods & *bmods) == *bmods
+                && (mods & !*bmods)
+                    .intersection(
+                        crossterm::event::KeyModifiers::CONTROL
+                            | crossterm::event::KeyModifiers::ALT
+                            | crossterm::event::KeyModifiers::SHIFT,
+                    )
+                    .is_empty()
+        })
+    }
+
+    fn describe(&self) -> String {
+        let mut lines = Vec::new();
+        for (action, _) in ACTION_DEFAULTS {
+            let keys = self
+                .map
+                .get(*action)
+                .map(|b| binding_label(b))
+                .unwrap_or_default();
+            lines.push(format!("{action:<28} {keys}"));
+        }
+        lines.join("\n")
+    }
+}
+
+fn binding_label(bindings: &[KeyBinding]) -> String {
+    use crossterm::event::{KeyCode, KeyModifiers};
+    if bindings.is_empty() {
+        return "(unbound)".to_string();
+    }
+    bindings
+        .iter()
+        .map(|(code, mods)| {
+            let mut s = String::new();
+            if mods.contains(KeyModifiers::CONTROL) {
+                s.push_str("ctrl+");
+            }
+            if mods.contains(KeyModifiers::ALT) {
+                s.push_str("alt+");
+            }
+            if mods.contains(KeyModifiers::SHIFT) {
+                s.push_str("shift+");
+            }
+            s.push_str(&match code {
+                KeyCode::Esc => "esc".to_string(),
+                KeyCode::Enter => "enter".to_string(),
+                KeyCode::Tab => "tab".to_string(),
+                KeyCode::Char(' ') => "space".to_string(),
+                KeyCode::Backspace => "backspace".to_string(),
+                KeyCode::Delete => "delete".to_string(),
+                KeyCode::Home => "home".to_string(),
+                KeyCode::End => "end".to_string(),
+                KeyCode::PageUp => "pageup".to_string(),
+                KeyCode::PageDown => "pagedown".to_string(),
+                KeyCode::Up => "up".to_string(),
+                KeyCode::Down => "down".to_string(),
+                KeyCode::Left => "left".to_string(),
+                KeyCode::Right => "right".to_string(),
+                KeyCode::F(n) => format!("f{n}"),
+                KeyCode::Char(c) => c.to_string(),
+                _ => "?".to_string(),
+            });
+            s
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 struct Ui {
     db: Arc<Db>,
     session_row: SessionRow,
@@ -1107,6 +1612,71 @@ struct Ui {
     canary: Option<String>,
     test_accounts: Vec<String>,
     tenants: Vec<String>,
+    /// Named-action keybindings (reference principle): defaults overlaid with
+    /// `<data-root>/keybindings.json`.
+    keybindings: Keybindings,
+    /// Follow-up instructions (`alt+enter` while running): started as new
+    /// instructions when the current flow finishes, reference-style.
+    follow_up: Vec<String>,
+    /// A `!command` shell run in progress (own thread, own abort flag).
+    bash: Option<RunningBash>,
+    /// Output of `!commands` to fold into the next instruction's directive
+    /// (`!!` output is excluded, reference-style).
+    bash_context: Vec<String>,
+    /// A conversational (no-target) streamed answer in progress.
+    conv: Option<ConvRun>,
+    /// Transcript search state (ctrl+shift+f).
+    search: Option<SearchState>,
+    /// Tool-output expansion (ctrl+o) and thinking visibility (ctrl+t) toggles.
+    tools_expanded: bool,
+    hide_thinking: bool,
+    /// Sidebar visible on request (/sidebar) or very wide terminals; the
+    /// reference default is a single full-width transcript column.
+    sidebar: bool,
+    last_ctrl_c: Option<Instant>,
+    last_escape: Option<Instant>,
+    /// Deferred terminal-owning actions, executed by `ui_loop` which owns
+    /// the terminal handle (external editor, suspend).
+    pending_external: bool,
+    pending_suspend: bool,
+    /// True while reasoning deltas append to the open thinking block.
+    streaming_thinking: bool,
+    /// Data root for keybindings/history persistence.
+    history_root: std::path::PathBuf,
+    /// Cached working-directory file list for `@` mentions.
+    files: Option<Vec<(String, bool)>>,
+    /// Memoized `file_matches` result keyed by the lowercased `@` query.
+    /// `draw_file_suggest` runs every frame while the popup is open; without
+    /// this each frame rescanned (and lower-cased) every file. Safe because
+    /// `files` is scanned at most once and never replaced for a `Ui`.
+    file_match_cache: Option<(String, Vec<(String, bool)>)>,
+    file_sel: usize,
+    file_dismissed: bool,
+}
+
+/// One `!` shell execution: thread runs the command, `rx` delivers
+/// `(exit_code, output, cancelled)` once, `abort` kills the child.
+struct RunningBash {
+    cmd: String,
+    exclude: bool,
+    abort: Arc<AtomicBool>,
+    rx: std::sync::mpsc::Receiver<(Option<i32>, String, bool)>,
+    _thread: std::thread::JoinHandle<()>,
+}
+
+/// One conversational answer: a streamed provider call with no flow,
+/// target, or scope attached.
+struct ConvRun {
+    rx: UnboundedReceiver<ProgressEvent>,
+    abort: Arc<AtomicBool>,
+    _thread: std::thread::JoinHandle<()>,
+}
+
+#[derive(Default)]
+struct SearchState {
+    query: String,
+    matches: Vec<usize>,
+    cur: usize,
 }
 
 impl Ui {
@@ -1157,6 +1727,25 @@ impl Ui {
             canary: None,
             test_accounts: Vec::new(),
             tenants: Vec::new(),
+            keybindings: Keybindings::load(&config.paths.root),
+            follow_up: Vec::new(),
+            bash: None,
+            bash_context: Vec::new(),
+            conv: None,
+            search: None,
+            tools_expanded: false,
+            hide_thinking: false,
+            sidebar: false,
+            last_ctrl_c: None,
+            last_escape: None,
+            pending_external: false,
+            pending_suspend: false,
+            streaming_thinking: false,
+            history_root: config.paths.root.clone(),
+            files: None,
+            file_match_cache: None,
+            file_sel: 0,
+            file_dismissed: false,
         }
     }
 
@@ -1170,7 +1759,6 @@ impl Ui {
 
     fn palette_open(&self) -> bool {
         self.approval.is_none()
-            && self.run.is_none()
             && self.composer.text.starts_with('/')
             && !is_complete_command(&self.composer.text)
     }
@@ -1189,6 +1777,7 @@ impl Ui {
 
     fn seal_stream(&mut self) {
         self.streaming = false;
+        self.streaming_thinking = false;
     }
 
     /// Append a model step's text to the current assistant block, starting one
@@ -1200,7 +1789,7 @@ impl Ui {
         }
         if self.streaming {
             if let Some(last) = self.entries.last_mut() {
-                if last.kind == Kind::Assistant {
+                if last.kind == Kind::Assistant && last.tag.as_deref() == Some(role) {
                     if !last.text.is_empty() {
                         last.text.push('\n');
                     }
@@ -1217,8 +1806,318 @@ impl Ui {
         self.streaming = true;
     }
 
+    /// Append one live provider delta. Text deltas extend the open
+    /// assistant block verbatim (no separator: token boundaries are not
+    /// word boundaries); thinking deltas extend the open thinking block.
+    fn stream_delta(&mut self, tag: &str, thinking: bool, delta: &str) {
+        if delta.is_empty() {
+            return;
+        }
+        if thinking {
+            if self.streaming_thinking {
+                if let Some(last) = self.entries.last_mut() {
+                    if last.kind == Kind::Thinking && last.tag.as_deref() == Some(tag) {
+                        last.text.push_str(delta);
+                        self.follow = true;
+                        return;
+                    }
+                }
+            }
+            self.push(Kind::Thinking, delta.to_string());
+            if let Some(entry) = self.entries.last_mut() {
+                entry.tag = Some(tag.to_string());
+            }
+            self.streaming_thinking = true;
+            self.streaming = false;
+            return;
+        }
+        self.streaming_thinking = false;
+        if self.streaming {
+            if let Some(last) = self.entries.last_mut() {
+                if last.kind == Kind::Assistant && last.tag.as_deref() == Some(tag) {
+                    last.text.push_str(delta);
+                    self.follow = true;
+                    return;
+                }
+            }
+        }
+        self.push(Kind::Assistant, delta.to_string());
+        if let Some(entry) = self.entries.last_mut() {
+            entry.tag = Some(tag.to_string());
+        }
+        self.streaming = true;
+    }
+
+    /// Close a streaming tool-call placeholder row in place (used when the
+    /// call's execution path emits no `ToolStarted`, e.g. delegation).
+    fn close_delta_placeholder(&mut self) {
+        if let Some(last) = self.entries.last_mut() {
+            if last.kind == Kind::Tool
+                && last.status == Status::Running
+                && last.tag.as_deref() == Some("delta")
+            {
+                last.status = Status::Done;
+                last.tag = None;
+            }
+        }
+    }
+
+    /// `(steering, follow-up)` queue depths, for the activity bar.
+    fn queue_counts(&self) -> (usize, usize) {
+        let steering = self
+            .run
+            .as_ref()
+            .and_then(|r| r.steering.lock().ok().map(|q| q.len()))
+            .unwrap_or(0);
+        (steering, self.follow_up.len())
+    }
+
+    /// Move every queued message (steering drained from the live flow plus
+    /// follow-ups) back into the composer, reference `restoreQueuedMessagesToEditor`.
+    /// Returns how many lines were restored.
+    fn restore_queues_to_editor(&mut self) -> usize {
+        let mut lines: Vec<String> = Vec::new();
+        if let Some(run) = &self.run {
+            if let Ok(mut q) = run.steering.lock() {
+                lines.append(&mut q);
+            }
+        }
+        lines.append(&mut self.follow_up);
+        if lines.is_empty() {
+            return 0;
+        }
+        let joined = lines.join("\n\n");
+        if self.composer.text.is_empty() {
+            self.composer.set_text(&joined);
+        } else {
+            let text = format!("{}\n\n{}", self.composer.text, joined);
+            self.composer.set_text(&text);
+        }
+        self.file_dismissed = false;
+        lines.len()
+    }
+
+    /// Abort the running flow (or conversational answer) and restore queued
+    /// steering/follow-ups to the editor so nothing typed is lost.
+    fn abort_with_restore(&mut self) {
+        if let Some(flag) = self.run.as_ref().map(|r| r.abort.clone()) {
+            if !flag.swap(true, Ordering::Relaxed) {
+                self.trail.push("■ aborting…".into());
+                self.push(Kind::System, "aborting the running flow…".to_string());
+            }
+        }
+        if let Some(conv) = &self.conv {
+            conv.abort.store(true, Ordering::Relaxed);
+            self.push(Kind::System, "aborting answer…".to_string());
+        }
+        if let Some(bash) = &self.bash {
+            bash.abort.store(true, Ordering::Relaxed);
+            self.push(Kind::System, "aborting command…".to_string());
+        }
+        let restored = self.restore_queues_to_editor();
+        if restored > 0 {
+            self.notice(format!(
+                "{restored} queued message(s) restored to the editor"
+            ));
+        }
+    }
+
+    /// The `@file` suggestion state at the cursor: `(token_start, query)`
+    /// when the cursor sits inside an `@token`.
+    fn file_token(&self) -> Option<(usize, String)> {
+        let cursor = self.composer.cursor.min(self.composer.text.len());
+        let before = &self.composer.text[..cursor];
+        let at = before.rfind('@')?;
+        if before[at..].contains(|c: char| c.is_whitespace()) {
+            return None;
+        }
+        if at > 0 {
+            let prev = before[..at].chars().next_back()?;
+            if !prev.is_whitespace() && prev != '(' && prev != '"' {
+                return None;
+            }
+        }
+        Some((at, before[at + 1..].to_string()))
+    }
+
+    fn file_matches(&mut self) -> Vec<(String, bool)> {
+        let Some((_, query)) = self.file_token() else {
+            return Vec::new();
+        };
+        let q = query.to_ascii_lowercase();
+        if let Some((key, cached)) = &self.file_match_cache {
+            if *key == q {
+                return cached.clone();
+            }
+        }
+        if self.files.is_none() {
+            self.files = Some(scan_workdir_files());
+            self.file_match_cache = None;
+        }
+        let files = self.files.as_ref().expect("just scanned");
+        let mut out: Vec<(String, bool)> = files
+            .iter()
+            .filter(|(path, _)| {
+                // Borrow the path as-is when it has no ASCII uppercase (the
+                // common case) instead of allocating a lowercased copy for
+                // every file on every call.
+                let lower: std::borrow::Cow<'_, str> =
+                    if path.bytes().all(|b| !b.is_ascii_uppercase()) {
+                        std::borrow::Cow::Borrowed(path)
+                    } else {
+                        std::borrow::Cow::Owned(path.to_ascii_lowercase())
+                    };
+                q.is_empty() || lower.contains(&q) || fuzzy_match(&lower, &q)
+            })
+            .take(8)
+            .cloned()
+            .collect();
+        out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        out.truncate(8);
+        self.file_match_cache = Some((q, out.clone()));
+        out
+    }
+
+    fn file_suggestion_open(&self) -> bool {
+        !self.file_dismissed && self.file_token().is_some()
+    }
+
+    /// Replace the `@token` at the cursor with the selected path. Selecting
+    /// a directory keeps the search open inside it (reference behaviour).
+    fn apply_file_suggestion(&mut self) -> bool {
+        let Some((at, _)) = self.file_token() else {
+            return false;
+        };
+        let matches = self.file_matches();
+        if matches.is_empty() {
+            return false;
+        }
+        let sel = self.file_sel.min(matches.len() - 1);
+        let (path, is_dir) = matches[sel].clone();
+        let cursor = self.composer.cursor;
+        let mut replacement = path.clone();
+        if is_dir {
+            replacement.push('/');
+        }
+        self.composer.snapshot();
+        self.composer.text.replace_range(at..cursor, &replacement);
+        self.composer.cursor = at + replacement.len();
+        self.composer.selection_anchor = None;
+        self.composer.preferred_col = None;
+        self.file_sel = 0;
+        if !is_dir {
+            self.file_dismissed = true;
+        }
+        true
+    }
+
+    fn search_recompute(&mut self) {
+        if let Some(search) = &mut self.search {
+            let q = search.query.to_ascii_lowercase();
+            search.matches = if q.is_empty() {
+                Vec::new()
+            } else {
+                self.entries
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, e)| e.text.to_ascii_lowercase().contains(&q))
+                    .map(|(i, _)| i)
+                    .collect()
+            };
+            if search.cur >= search.matches.len() {
+                search.cur = search.matches.len().saturating_sub(1);
+            }
+        }
+    }
+
+    fn search_jump(&mut self, next: bool) {
+        self.search_recompute();
+        let Some(search) = &self.search else { return };
+        if search.matches.is_empty() {
+            return;
+        }
+        let cur = if next {
+            (search.cur + 1) % search.matches.len()
+        } else if search.cur == 0 {
+            search.matches.len() - 1
+        } else {
+            search.cur - 1
+        };
+        let entry_idx = search.matches[cur];
+        if let Some(search) = &mut self.search {
+            search.cur = cur;
+        }
+        self.follow = false;
+        // Scroll so the matched entry is near the top of the window:
+        // approximate by inverting the transcript from the end.
+        let from_end: usize = self.entries.len().saturating_sub(entry_idx);
+        self.scroll = from_end.saturating_sub(2);
+    }
+
+    /// Copy the last assistant message to the clipboard via OSC 52 (reference
+    /// `app.message.copy` / `/copy`).
+    fn copy_last_assistant(&mut self) {
+        let Some(entry) = self
+            .entries
+            .iter()
+            .rev()
+            .find(|e| e.kind == Kind::Assistant)
+        else {
+            self.notice("nothing to copy yet");
+            return;
+        };
+        let _ = execute!(
+            std::io::stdout(),
+            crossterm::style::Print(format!(
+                "\x1b]52;c;{}\x07",
+                base64_encode(entry.text.as_bytes())
+            ))
+        );
+        self.notice("copied last assistant message");
+    }
+
+    /// Cycle the model through the known provider presets (ctrl+p).
+    fn cycle_model(&mut self, config: &Config, forward: bool, handle: &tokio::runtime::Handle) {
+        let mut presets: Vec<String> = lantern_core::providers::PROVIDERS
+            .iter()
+            .filter(|p| !p.base_url.is_empty() && !p.default_model.is_empty())
+            .map(|p| format!("{}:{}", p.id, p.default_model))
+            .collect();
+        if presets.is_empty() {
+            self.notice("no known provider presets to cycle");
+            return;
+        }
+        let current = format!("{}:{}", self.provider, self.model);
+        let idx = presets.iter().position(|p| p == &current).unwrap_or(0);
+        let next = if forward {
+            (idx + 1) % presets.len()
+        } else if idx == 0 {
+            presets.len() - 1
+        } else {
+            idx - 1
+        };
+        let target = presets[next].clone();
+        presets.clear();
+        if let Err(e) = run_command(self, config, &format!("/model {target}"), handle) {
+            self.notice(format!("model cycle failed: {e:#}"));
+        }
+    }
+
     fn tool_started(&mut self, text: impl Into<String>) {
         self.seal_stream();
+        // A ToolCallDelta placeholder (tag = "delta") already shows this
+        // call streaming in; execution replaces it instead of duplicating.
+        if let Some(last) = self.entries.last_mut() {
+            if last.kind == Kind::Tool
+                && last.status == Status::Running
+                && last.tag.as_deref() == Some("delta")
+            {
+                last.text = text.into();
+                last.tag = None;
+                self.follow = true;
+                return;
+            }
+        }
         self.entries.push(Entry::running(Kind::Tool, text));
         while self.entries.len() > ENTRY_CAP {
             self.entries.remove(0);
@@ -1311,6 +2210,7 @@ impl Ui {
 
     fn auto_tool(&mut self, text: &str, ok: bool) {
         if let Some((worker, tool, target)) = parse_tool_start(text) {
+            self.close_delta_placeholder();
             self.seal_stream();
             let mut entry = Entry::running(Kind::Tool, String::new());
             entry.tag = Some(worker.clone());
@@ -1482,6 +2382,71 @@ impl Ui {
                 ProgressEvent::DelegatedModelText { .. } => {
                     run.last_action = "sub-task responding".into();
                 }
+                ProgressEvent::ModelDelta { thinking, .. } => {
+                    run.last_action = if *thinking {
+                        "thinking".into()
+                    } else {
+                        "responding".into()
+                    };
+                }
+                ProgressEvent::ToolCallDelta {
+                    name,
+                    args_fragment,
+                } => {
+                    self.seal_stream();
+                    let is_placeholder = |e: &Entry| {
+                        e.kind == Kind::Tool
+                            && e.status == Status::Running
+                            && e.tag.as_deref() == Some("delta")
+                    };
+                    let switch = self
+                        .entries
+                        .last()
+                        .map(|e| {
+                            is_placeholder(e)
+                                && !name.is_empty()
+                                && e.meta.tool.as_deref().map(|t| t != name).unwrap_or(false)
+                        })
+                        .unwrap_or(false);
+                    if switch {
+                        // A second call is streaming in: close the first row in
+                        // place instead of merging two calls into one (X2).
+                        if let Some(last) = self.entries.last_mut() {
+                            last.status = Status::Done;
+                            last.tag = None;
+                        }
+                    }
+                    let placeholder = self.entries.last().map(is_placeholder).unwrap_or(false);
+                    if placeholder {
+                        if let Some(last) = self.entries.last_mut() {
+                            if last.meta.tool.is_none() && !name.is_empty() {
+                                last.meta.tool = Some(name.clone());
+                            }
+                            last.text.push_str(&args_fragment);
+                            let clipped = clip(&last.text, 160);
+                            last.text = clipped;
+                        }
+                    } else if !name.is_empty() {
+                        let mut entry = Entry::running(
+                            Kind::Tool,
+                            format!("{name}  {}", clip(&args_fragment, 120)),
+                        );
+                        entry.tag = Some("delta".into());
+                        entry.meta.tool = Some(name.clone());
+                        self.entries.push(entry);
+                        while self.entries.len() > ENTRY_CAP {
+                            self.entries.remove(0);
+                        }
+                    }
+                    self.follow = true;
+                }
+                ProgressEvent::Compaction { started } => {
+                    run.last_action = if *started {
+                        "compacting context".into()
+                    } else {
+                        "context compacted".into()
+                    };
+                }
                 ProgressEvent::DelegatedToolStarted { name, .. } => {
                     run.last_action = format!("sub-task: {name}");
                 }
@@ -1558,6 +2523,55 @@ impl Ui {
             ProgressEvent::ModelText { role, text, .. } => {
                 self.stream_text(role.as_str(), &text);
             }
+            ProgressEvent::ModelDelta {
+                tag,
+                thinking,
+                delta,
+            } => {
+                self.stream_delta(&tag, thinking, &delta);
+            }
+            ProgressEvent::ToolCallDelta {
+                name,
+                args_fragment,
+            } => {
+                self.seal_stream();
+                let placeholder = self
+                    .entries
+                    .last()
+                    .map(|e| {
+                        e.kind == Kind::Tool
+                            && e.status == Status::Running
+                            && e.tag.as_deref() == Some("delta")
+                    })
+                    .unwrap_or(false);
+                if placeholder {
+                    if let Some(last) = self.entries.last_mut() {
+                        last.text.push_str(&args_fragment);
+                        let clipped = clip(&last.text, 160);
+                        last.text = clipped;
+                    }
+                } else if !name.is_empty() {
+                    let mut entry = Entry::running(
+                        Kind::Tool,
+                        format!("{name}  {}", clip(&args_fragment, 120)),
+                    );
+                    entry.tag = Some("delta".into());
+                    self.entries.push(entry);
+                    while self.entries.len() > ENTRY_CAP {
+                        self.entries.remove(0);
+                    }
+                }
+                self.follow = true;
+            }
+            ProgressEvent::Compaction { started } => {
+                if started {
+                    self.seal_stream();
+                    self.trail.push("◇ compacting context".into());
+                    self.push(Kind::System, "compacting context…");
+                } else {
+                    self.push(Kind::System, "context compacted");
+                }
+            }
             ProgressEvent::Tokens { .. } => {}
             ProgressEvent::RoleStarted(id) => {
                 self.seal_stream();
@@ -1583,13 +2597,24 @@ impl Ui {
                 let mark = if ok { "✓" } else { "!" };
                 self.trail
                     .push(format!("{mark} {name} · {}ms", duration_ms));
-                let summary = clip(summary.trim(), 160);
+                let full_summary = summary.trim();
+                let summary = clip(full_summary, 160);
                 let line = if summary.is_empty() {
                     format!("{name} · {}", duration(duration_ms))
                 } else {
                     format!("{name} · {} · {summary}", duration(duration_ms))
                 };
+                let full_line = if full_summary.is_empty() {
+                    format!("{name} · {}", duration(duration_ms))
+                } else {
+                    format!("{name} · {} · {full_summary}", duration(duration_ms))
+                };
                 self.tool_finished(&name, line, ok);
+                if let Some(last) = self.entries.last_mut() {
+                    if last.full.is_none() {
+                        last.full = Some(full_line);
+                    }
+                }
             }
             ProgressEvent::RoleFinished { role, steps, error } => {
                 self.seal_stream();
@@ -1602,6 +2627,7 @@ impl Ui {
                 );
             }
             ProgressEvent::DelegateStarted { parent, objective } => {
+                self.close_delta_placeholder();
                 self.seal_stream();
                 self.trail.push(delegate_started_line(parent, &objective));
                 self.push(Kind::System, delegate_started_line(parent, &objective));
@@ -1753,6 +2779,481 @@ fn duration_suffix(ms: Option<u64>) -> String {
 
 /// Insert a bracketed-paste payload at the composer cursor. A paste is an
 /// edit, never a submit: the operator can review it before pressing Enter.
+
+fn base64_encode(data: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        let n = u32::from_be_bytes([0, b[0], b[1], b[2]]);
+        out.push(TABLE[(n >> 18) as usize & 63] as char);
+        out.push(TABLE[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[n as usize & 63] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+/// Working-directory paths for `@` completion: depth-limited, hidden and
+/// build directories skipped, capped so a huge tree cannot stall the UI.
+fn scan_workdir_files() -> Vec<(String, bool)> {
+    let root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let mut out = Vec::new();
+    let mut stack: Vec<(std::path::PathBuf, usize)> = vec![(root.clone(), 0)];
+    while let Some((dir, depth)) = stack.pop() {
+        if out.len() >= 800 {
+            break;
+        }
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') || matches!(name.as_str(), "target" | "node_modules" | "dist")
+            {
+                continue;
+            }
+            let path = entry.path();
+            let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+            let rel = path
+                .strip_prefix(&root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .into_owned();
+            out.push((rel, is_dir));
+            if is_dir && depth < 3 {
+                stack.push((path, depth + 1));
+            }
+        }
+    }
+    out
+}
+
+/// Start a `!command` shell run on its own thread (reference `handleBashCommand`):
+/// output streams back as one entry; `!` output is folded into the next
+/// instruction, `!!` output is not.
+fn start_bash(ui: &mut Ui, raw: &str) {
+    let (exclude, cmd) = if let Some(rest) = raw.strip_prefix("!!") {
+        (true, rest.trim())
+    } else {
+        (false, raw.strip_prefix('!').unwrap_or(raw).trim())
+    };
+    if cmd.is_empty() {
+        ui.notice("usage: !<shell command>");
+        return;
+    }
+    if ui.bash.is_some() {
+        ui.notice("a command is already running (Esc aborts it)");
+        return;
+    }
+    let abort = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let thread = {
+        let abort = abort.clone();
+        let cmd = cmd.to_string();
+        std::thread::spawn(move || {
+            let result = (|| -> (Option<i32>, String, bool) {
+                let mut child = match std::process::Command::new("sh")
+                    .arg("-lc")
+                    .arg(&cmd)
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .spawn()
+                {
+                    Ok(c) => c,
+                    Err(e) => return (None, format!("could not spawn sh: {e}"), false),
+                };
+                let mut out_pipe = child.stdout.take();
+                let mut err_pipe = child.stderr.take();
+                let reader = std::thread::spawn(move || {
+                    use std::io::Read;
+                    let mut buf = Vec::new();
+                    if let Some(p) = &mut out_pipe {
+                        let _ = p.read_to_end(&mut buf);
+                    }
+                    if let Some(p) = &mut err_pipe {
+                        let mut ebuf = Vec::new();
+                        let _ = p.read_to_end(&mut ebuf);
+                        buf.extend_from_slice(b"\n");
+                        buf.extend_from_slice(&ebuf);
+                    }
+                    buf
+                });
+                let mut cancelled = false;
+                let status = loop {
+                    match child.try_wait() {
+                        Ok(Some(status)) => break Some(status),
+                        Ok(None) => {
+                            if abort.load(Ordering::Relaxed) {
+                                cancelled = true;
+                                let _ = child.kill();
+                                break child.wait().ok();
+                            }
+                            std::thread::sleep(Duration::from_millis(40));
+                        }
+                        Err(_) => break None,
+                    }
+                };
+                let bytes = reader.join().unwrap_or_default();
+                let cap = 64 * 1024;
+                let text = if bytes.len() > cap {
+                    let tail = &bytes[bytes.len() - cap..];
+                    let tail = match tail.iter().position(|b| *b == b'\n') {
+                        Some(i) => &tail[i..],
+                        None => tail,
+                    };
+                    format!(
+                        "…[{} bytes truncated]…\n{}",
+                        bytes.len() - cap,
+                        String::from_utf8_lossy(tail)
+                    )
+                } else {
+                    String::from_utf8_lossy(&bytes).into_owned()
+                };
+                (
+                    status.and_then(|st| st.code()),
+                    text.trim_end().to_string(),
+                    cancelled,
+                )
+            })();
+            let _ = tx.send(result);
+        })
+    };
+    ui.push(Kind::System, format!("! {cmd}"));
+    ui.bash = Some(RunningBash {
+        cmd: format!("{} {}", if exclude { "!!" } else { "!" }, cmd),
+        exclude,
+        abort,
+        rx,
+        _thread: thread,
+    });
+}
+
+fn poll_bash(ui: &mut Ui) -> bool {
+    let Some(bash) = &ui.bash else { return false };
+    match bash.rx.try_recv() {
+        Ok((code, output, cancelled)) => {
+            let bash = ui.bash.take().expect("checked above");
+            let mut text = format!(
+                "{} exited {}",
+                bash.cmd,
+                code.map(|c| c.to_string()).unwrap_or_else(|| "?".into())
+            );
+            if cancelled {
+                text.push_str(" (aborted)");
+            }
+            if !output.is_empty() {
+                text.push('\n');
+                text.push_str(&output);
+            }
+            ui.seal_stream();
+            ui.push(Kind::Tool, text);
+            if !bash.exclude {
+                ui.bash_context
+                    .push(format!("$ {}\n{}", bash.cmd, clip(&output, 4000)));
+                if ui.bash_context.len() > 4 {
+                    ui.bash_context.remove(0);
+                }
+            }
+            true
+        }
+        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+            ui.bash = None;
+            ui.notice("shell command worker stopped unexpectedly");
+            true
+        }
+        Err(std::sync::mpsc::TryRecvError::Empty) => false,
+    }
+}
+
+/// Start a conversational answer: one streamed provider call, no flow,
+/// target, or scope. This is the reference path for "just ask it something" —
+/// used when the instruction names no target to assess.
+fn start_conv(ui: &mut Ui, config: &Config, instruction: &str, handle: tokio::runtime::Handle) {
+    let provider = match lantern_agent::provider_for(config, ui.session.dry_run) {
+        Ok(p) => p,
+        Err(e) => {
+            ui.notice(format!("could not answer: {e:#}"));
+            return;
+        }
+    };
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<ProgressEvent>();
+    let abort = Arc::new(AtomicBool::new(false));
+    let system = format!(
+        "{}The operator asked a question or gave an instruction that names no target to assess, \
+         so answer directly and concisely in plain text (markdown is fine). Do not invent scan \
+         results. If they want an assessment, say what target to name.",
+        lantern_agent::prompts::identity_preamble()
+    );
+    let request = lantern_llm::provider::ChatRequest::new(vec![
+        lantern_llm::provider::Message::system(system),
+        lantern_llm::provider::Message::user(instruction.to_string()),
+    ])
+    .max_tokens(config.llm.max_output_tokens)
+    .temperature(config.llm.temperature)
+    .effort(ui.effort);
+    let model = ui.model.clone();
+    let mut request = request;
+    request.model = Some(model);
+    let thread = {
+        let abort = abort.clone();
+        std::thread::spawn(move || {
+            let _ = handle;
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build();
+            let Ok(rt) = rt else { return };
+            let _ = rt.block_on(async move {
+                let sink_abort = abort.clone();
+                let tx2 = tx.clone();
+                let sink: lantern_llm::provider::StreamSink = Arc::new(move |ev| {
+                    if sink_abort.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let progress = match ev {
+                        lantern_llm::provider::StreamEvent::TextDelta(delta) => {
+                            ProgressEvent::ModelDelta {
+                                tag: "lantern".into(),
+                                thinking: false,
+                                delta,
+                            }
+                        }
+                        lantern_llm::provider::StreamEvent::ThinkingDelta(delta) => {
+                            ProgressEvent::ModelDelta {
+                                tag: "lantern".into(),
+                                thinking: true,
+                                delta,
+                            }
+                        }
+                        lantern_llm::provider::StreamEvent::ToolCallDelta { .. } => return,
+                    };
+                    let _ = tx2.send(progress);
+                });
+                let call = provider.chat_stream(request, sink);
+                let call = async {
+                    let mut call = std::pin::pin!(call);
+                    loop {
+                        if abort.load(Ordering::Relaxed) {
+                            return Err::<ChatReply, anyhow::Error>(anyhow::anyhow!(
+                                "aborted by operator"
+                            ));
+                        }
+                        tokio::select! {
+                            r = &mut call => return r,
+                            _ = tokio::time::sleep(Duration::from_millis(40)) => {}
+                        }
+                    }
+                };
+                match call.await {
+                    Ok(reply) => {
+                        if let Some(u) = reply.usage {
+                            let _ = tx.send(ProgressEvent::Tokens {
+                                input: u.input_tokens,
+                                output: u.output_tokens,
+                            });
+                        }
+                        let _ = tx.send(ProgressEvent::ModelText {
+                            role: RoleId::Orchestrator,
+                            step: 0,
+                            text: reply.message.content,
+                        });
+                    }
+                    Err(e) => {
+                        let _ = tx.send(ProgressEvent::Auto {
+                            label: "conv-error".into(),
+                            text: format!("{e:#}"),
+                            ok: false,
+                        });
+                    }
+                }
+            });
+        })
+    };
+    ui.conv = Some(ConvRun {
+        rx,
+        abort,
+        _thread: thread,
+    });
+}
+
+fn poll_conv(ui: &mut Ui) -> bool {
+    let Some(conv) = &mut ui.conv else {
+        return false;
+    };
+    let mut any = false;
+    let mut drained: Vec<ProgressEvent> = Vec::new();
+    while let Ok(ev) = conv.rx.try_recv() {
+        drained.push(ev);
+    }
+    let channel_done = conv.rx.is_closed();
+    for ev in drained {
+        any = true;
+        match ev {
+            ProgressEvent::ModelDelta {
+                tag,
+                thinking,
+                delta,
+            } => ui.stream_delta(&tag, thinking, &delta),
+            ProgressEvent::ModelText { text, .. } => {
+                if ui.streaming {
+                    // Deltas already streamed this text; only seal the block.
+                    ui.seal_stream();
+                } else if !text.trim().is_empty() {
+                    // Provider sent no usable deltas (e.g. block-start text
+                    // only): the final text IS the answer, don't drop it.
+                    ui.stream_text("lantern", &text);
+                    ui.seal_stream();
+                }
+            }
+            ProgressEvent::Tokens { .. } => {}
+            ProgressEvent::Auto { label, text, ok } if label == "conv-error" => {
+                ui.seal_stream();
+                ui.push(Kind::Error, format!("answer failed: {text}"));
+                let _ = ok;
+            }
+            _ => {}
+        }
+    }
+    if channel_done {
+        ui.conv = None;
+        ui.seal_stream();
+        any = true;
+    }
+    any
+}
+
+/// History persistence: composer history survives restarts in
+/// `<data-root>/chat-history.txt` (one escaped entry per line).
+fn history_path(root: &std::path::Path) -> std::path::PathBuf {
+    root.join("chat-history.txt")
+}
+
+fn load_history(root: &std::path::Path) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(history_path(root)) else {
+        return Vec::new();
+    };
+    text.lines()
+        .rev()
+        .take(500)
+        .map(|line| {
+            line.replace("\\\\", "\u{1}")
+                .replace("\\n", "\n")
+                .replace("\u{1}", "\\")
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect()
+}
+
+fn persist_history(root: &std::path::Path, history: &[String]) {
+    let tail: Vec<String> = history
+        .iter()
+        .rev()
+        .take(500)
+        .map(|h| {
+            let clean: String = h
+                .chars()
+                .filter(|c| *c == '\n' || !c.is_control())
+                .collect();
+            clean.replace('\\', "\\\\").replace('\n', "\\n")
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    let _ = std::fs::write(history_path(root), tail.join("\n"));
+}
+
+/// Jump the transcript to the previous/next user prompt (reference
+/// `tui.altScreen.previousPrompt/nextPrompt` on ctrl+up/down).
+fn prompt_jump(ui: &mut Ui, previous: bool) {
+    let prompts: Vec<usize> = ui
+        .entries
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.kind == Kind::User)
+        .map(|(i, _)| i)
+        .collect();
+    if prompts.is_empty() {
+        return;
+    }
+    // Current position approximated from the scroll-from-end offset.
+    let current = ui.entries.len().saturating_sub(ui.scroll);
+    let target = if previous {
+        prompts
+            .iter()
+            .rev()
+            .find(|&&i| i + 1 < current)
+            .copied()
+            .or(prompts.first().copied())
+    } else {
+        prompts
+            .iter()
+            .find(|&&i| i > current)
+            .copied()
+            .or(prompts.last().copied())
+    };
+    if let Some(idx) = target {
+        ui.follow = false;
+        ui.scroll = ui.entries.len().saturating_sub(idx).saturating_sub(2);
+    }
+}
+
+/// Tab path completion for `./`, `../`, `~/`-style tokens (reference behaviour):
+/// completes the token at the cursor to the first matching workdir path.
+fn complete_path_token(ui: &mut Ui) -> bool {
+    let cursor = ui.composer.cursor.min(ui.composer.text.len());
+    let before = ui.composer.text[..cursor].to_string();
+    let start = before
+        .rfind(|c: char| c.is_whitespace())
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    let token = &before[start..];
+    if !(token.starts_with("./") || token.starts_with("../") || token.contains('/')) {
+        return false;
+    }
+    let probe = token
+        .strip_prefix("./")
+        .or_else(|| token.strip_prefix("../"))
+        .unwrap_or(token)
+        .to_ascii_lowercase();
+    if ui.files.is_none() {
+        ui.files = Some(scan_workdir_files());
+    }
+    let files = ui.files.as_ref().expect("just scanned");
+    let Some((path, is_dir)) = files
+        .iter()
+        .filter(|(p, _)| p.to_ascii_lowercase().starts_with(&probe))
+        .min_by(|a, b| a.0.len().cmp(&b.0.len()).then_with(|| a.0.cmp(&b.0)))
+        .cloned()
+    else {
+        return false;
+    };
+    let mut replacement = path;
+    if is_dir {
+        replacement.push('/');
+    }
+    ui.composer.snapshot();
+    ui.composer.text.replace_range(start..cursor, &replacement);
+    ui.composer.cursor = start + replacement.len();
+    ui.composer.selection_anchor = None;
+    ui.composer.preferred_col = None;
+    true
+}
+
 fn paste_into(ui: &mut Ui, text: &str) {
     if text.is_empty() {
         return;
@@ -1781,7 +3282,7 @@ fn paste_into(ui: &mut Ui, text: &str) {
 
 fn welcome_text() -> String {
     format!(
-        "lantern chat v{}\nJust say what you want (e.g. \"assess example.com\") - I infer the target and scope. `/` commands · `?` keys · `/sessions` switches conversations.",
+        "lantern chat v{}\nJust type what you want — target and scope are inferred, and plain questions are answered directly. \n`/` commands (one Enter runs) · `!` shell · `@` files · `?` keys · Esc aborts · alt+enter queues a follow-up.",
         env!("CARGO_PKG_VERSION")
     )
 }
@@ -1811,6 +3312,7 @@ fn save_session(ui: &mut Ui) {
         tracing::warn!(error = %e, "could not save chat session");
     }
     ui.session_row = row;
+    persist_history(&ui.history_root, &ui.composer.history.clone());
 }
 
 /// A session that has never held a user instruction or a non-default setting.
@@ -2034,16 +3536,76 @@ fn delegate_finished_line(steps: usize, error: bool) -> String {
 
 // --- terminal guard --------------------------------------------------------------
 
+/// Enter the terminal modes the reference's fullscreen renderer uses: alternate
+/// screen (via ratatui), mouse capture, bracketed paste, and Kitty keyboard
+/// enhancement (disambiguate escape codes + key event types + alternate
+/// keys) so shift/alt/ctrl chords like alt+enter and ctrl+shift+f are
+/// distinguishable from plain keys. Release events are filtered in
+/// `handle_key`.
+fn enable_terminal() -> anyhow::Result<DefaultTerminal> {
+    let terminal = ratatui::init();
+    execute!(
+        std::io::stdout(),
+        event::EnableMouseCapture,
+        EnableBracketedPaste,
+        PushKeyboardEnhancementFlags(
+            KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+                | KeyboardEnhancementFlags::REPORT_EVENT_TYPES
+                | KeyboardEnhancementFlags::REPORT_ALTERNATE_KEYS
+        )
+    )?;
+    Ok(terminal)
+}
+
+fn disable_terminal() {
+    let _ = execute!(
+        std::io::stdout(),
+        DisableBracketedPaste,
+        event::DisableMouseCapture,
+        PopKeyboardEnhancementFlags
+    );
+    ratatui::restore();
+}
+
 struct Guard;
 impl Drop for Guard {
     fn drop(&mut self) {
-        let _ = execute!(
-            std::io::stdout(),
-            DisableBracketedPaste,
-            event::DisableMouseCapture
-        );
-        ratatui::restore();
+        disable_terminal();
     }
+}
+
+/// Run the operator's external editor (ctrl+g, reference `app.editor.external`)
+/// over the current composer text. The terminal is already restored by the
+/// caller; the result becomes one undoable composer edit.
+fn run_external_editor(ui: &mut Ui) {
+    let editor = std::env::var("VISUAL")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| {
+            std::env::var("EDITOR")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+        })
+        .unwrap_or_else(|| "nano".to_string());
+    let path = std::env::temp_dir().join(format!("lantern-chat-{}.md", std::process::id()));
+    if std::fs::write(&path, &ui.composer.text).is_err() {
+        ui.notice("could not write the temp editor file");
+        return;
+    }
+    let status = std::process::Command::new(&editor).arg(&path).status();
+    match status {
+        Ok(st) if st.success() => {
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                let text = text.trim_end_matches('\n').to_string();
+                if text != ui.composer.text {
+                    ui.composer.set_text(&text);
+                }
+            }
+        }
+        Ok(_) => ui.notice(format!("external editor `{editor}` exited unsuccessfully")),
+        Err(e) => ui.notice(format!("could not run editor `{editor}`: {e}")),
+    }
+    let _ = std::fs::remove_file(&path);
 }
 
 // --- drawing ---------------------------------------------------------------------
@@ -2105,6 +3667,20 @@ fn clip(text: &str, max: usize) -> String {
     }
 }
 
+/// Sidebar width under the reference layout principle: the transcript is a single
+/// full-width column by default; the operation sidebar is opt-in
+/// (`/sidebar`) or appears only on very wide terminals.
+fn sidebar_width(ui: &Ui, area: Rect) -> u16 {
+    let show = (ui.sidebar || area.width >= 160) && area.height >= 18;
+    if !show {
+        0
+    } else if area.width >= 128 {
+        38
+    } else {
+        32
+    }
+}
+
 fn draw(ui: &mut Ui, frame: &mut Frame) {
     let area = frame.area();
     ui.last_area = area;
@@ -2119,14 +3695,7 @@ fn draw(ui: &mut Ui, frame: &mut Frame) {
     // columns and 20–35 rows, so the sidebar is a wide-screen privilege and
     // every fixed-height row shrinks with the terminal.
     let compact = area.width < 72;
-    let show_sidebar = area.width >= 92 && area.height >= 18;
-    let sidebar_w = if !show_sidebar {
-        0
-    } else if area.width >= 128 {
-        38
-    } else {
-        32
-    };
+    let sidebar_w = sidebar_width(ui, area);
     let header_h = if compact { 1 } else { 2 };
     let composer_h = composer_height(ui, area.width, area.height);
 
@@ -2169,6 +3738,8 @@ fn draw(ui: &mut Ui, frame: &mut Frame) {
         draw_session_picker(ui, frame, area, rows[3]);
     } else if ui.palette_open() {
         draw_palette(ui, frame, area, rows[3]);
+    } else if ui.file_suggestion_open() {
+        draw_file_suggest(ui, frame, area, rows[3]);
     }
 
     // Paint the cursor last, after every overlay, so it cannot be hidden by a
@@ -2451,6 +4022,7 @@ fn kind_code(kind: Kind) -> u8 {
         Kind::Proof => 11,
         Kind::Goal => 12,
         Kind::Retest => 13,
+        Kind::Thinking => 15,
         Kind::Steer => 14,
     }
 }
@@ -2491,10 +4063,30 @@ fn entry_fingerprint(entry: &Entry) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
     fnv1a(&mut h, &[kind_code(entry.kind), status_code(entry.status)]);
     hash_opt_str(&mut h, entry.tag.as_deref());
-    // Text only grows (streaming) or is replaced together with a status/metadata
-    // change (tool finish), so the length is the content signal. Hashing the
-    // body on every tick cost more than the wrapping it protected.
+    // Content signal: length plus the head/tail bytes. Length alone missed
+    // same-length mutations (clipped streaming placeholders freeze at 160
+    // chars, X3); hashing the whole body every tick cost more than the
+    // wrapping it protected. Head+tail bounds the per-tick cost.
     fnv1a(&mut h, &(entry.text.len() as u64).to_le_bytes());
+    let bytes = entry.text.as_bytes();
+    if bytes.len() <= 128 {
+        // Short rows (most tool/finding lines) hash their whole body once;
+        // the head+tail form below double-hashed the overlap here.
+        fnv1a(&mut h, bytes);
+    } else {
+        let head = &bytes[..64];
+        let tail = &bytes[bytes.len() - 64..];
+        fnv1a(&mut h, head);
+        fnv1a(&mut h, tail);
+    }
+    fnv1a(
+        &mut h,
+        &entry
+            .full
+            .as_ref()
+            .map_or(0u64, |f| f.len() as u64)
+            .to_le_bytes(),
+    );
     hash_opt_str(&mut h, entry.meta.worker.as_deref());
     hash_opt_str(&mut h, entry.meta.tool.as_deref());
     hash_opt_str(&mut h, entry.meta.target.as_deref());
@@ -2527,8 +4119,10 @@ fn wrap_entries(ui: &Ui, width: usize, compact: bool, hashes: Vec<u64>) -> WrapC
     let mut pieces = Vec::with_capacity(ui.entries.len());
     let mut blank_after = Vec::with_capacity(ui.entries.len());
     for entry in &ui.entries {
-        let entry_pieces = wrap_entry_text(entry, body_w, compact);
-        let blank = !matches!(entry.kind, Kind::Tool);
+        let entry_pieces =
+            wrap_shown_entry(entry, ui.tools_expanded, body_w, compact, ui.hide_thinking);
+        let blank = !matches!(entry.kind, Kind::Tool)
+            && !(ui.hide_thinking && entry.kind == Kind::Thinking);
         pieces.push(entry_pieces);
         blank_after.push(blank);
     }
@@ -2555,6 +4149,8 @@ fn refresh_cache(
     body_w: usize,
     compact: bool,
     hashes: &[u64],
+    hide_thinking: bool,
+    tools_expanded: bool,
 ) -> Option<usize> {
     if cache.body_w != body_w || cache.compact != compact {
         return None;
@@ -2566,8 +4162,9 @@ fn refresh_cache(
     // Append-only: the common streaming case.
     if hashes.len() >= old_len && hashes[..old_len] == cache.hashes[..] {
         for entry in entries.iter().skip(old_len) {
-            let pieces = wrap_entry_text(entry, body_w, compact);
-            let blank = !matches!(entry.kind, Kind::Tool);
+            let pieces = wrap_shown_entry(entry, tools_expanded, body_w, compact, hide_thinking);
+            let blank = !matches!(entry.kind, Kind::Tool)
+                && !(hide_thinking && entry.kind == Kind::Thinking);
             cache.pieces.push(pieces);
             cache.blank_after.push(blank);
         }
@@ -2585,8 +4182,9 @@ fn refresh_cache(
         cache.blank_after.remove(0);
         cache.hashes.remove(0);
         if let Some(entry) = entries.last() {
-            let pieces = wrap_entry_text(entry, body_w, compact);
-            let blank = !matches!(entry.kind, Kind::Tool);
+            let pieces = wrap_shown_entry(entry, tools_expanded, body_w, compact, hide_thinking);
+            let blank = !matches!(entry.kind, Kind::Tool)
+                && !(hide_thinking && entry.kind == Kind::Thinking);
             cache.pieces.push(pieces);
             cache.blank_after.push(blank);
         }
@@ -2607,8 +4205,10 @@ fn refresh_cache(
         if changed.len() <= 8 {
             for idx in changed {
                 let entry = &entries[idx];
-                cache.pieces[idx] = wrap_entry_text(entry, body_w, compact);
-                cache.blank_after[idx] = !matches!(entry.kind, Kind::Tool);
+                cache.pieces[idx] =
+                    wrap_shown_entry(entry, tools_expanded, body_w, compact, hide_thinking);
+                cache.blank_after[idx] = !matches!(entry.kind, Kind::Tool)
+                    && !(hide_thinking && entry.kind == Kind::Thinking);
             }
             cache.hashes = hashes.to_vec();
             cache.total = cache_total(cache);
@@ -2625,7 +4225,15 @@ fn transcript_total(ui: &mut Ui, width: usize, compact: bool) -> usize {
     let hashes: Vec<u64> = ui.entries.iter().map(entry_fingerprint).collect();
     if let Some(cache) = ui.wrap_cache.as_mut() {
         if cache.width == width && cache.compact == compact {
-            if let Some(total) = refresh_cache(cache, &ui.entries, body_w, compact, &hashes) {
+            if let Some(total) = refresh_cache(
+                cache,
+                &ui.entries,
+                body_w,
+                compact,
+                &hashes,
+                ui.hide_thinking,
+                ui.tools_expanded,
+            ) {
                 return total;
             }
         }
@@ -2778,12 +4386,59 @@ fn event_spans(entry: &Entry) -> Vec<Span<'static>> {
             out.push(Span::styled("❯ ", Style::default().fg(AMBER)));
             out.push(Span::styled(entry.text.clone(), Style::default().fg(AMBER)));
         }
+        Kind::Thinking => {
+            out.push(Span::styled(
+                entry.text.clone(),
+                Style::default().fg(MUTED).add_modifier(Modifier::ITALIC),
+            ));
+        }
         _ => {}
     }
     out
 }
 
-fn wrap_entry_text(entry: &Entry, body_w: usize, _compact: bool) -> Vec<StyledLine> {
+/// The entry as displayed: with tool output expanded (ctrl+o), the stored
+/// unclipped output replaces the clipped summary line.
+fn display_entry(entry: &Entry, expanded: bool) -> Entry {
+    if expanded {
+        if let Some(full) = &entry.full {
+            let mut owned = entry.clone();
+            owned.text = full.clone();
+            return owned;
+        }
+    }
+    entry.clone()
+}
+
+/// `display_entry` + `wrap_entry_text` without cloning the entry in the
+/// common case (not expanded, or no stored full output). A full rebuild used
+/// to clone every entry — text, tag and meta strings — only to wrap it.
+fn wrap_shown_entry(
+    entry: &Entry,
+    expanded: bool,
+    body_w: usize,
+    compact: bool,
+    hide_thinking: bool,
+) -> Vec<StyledLine> {
+    if expanded {
+        if let Some(full) = &entry.full {
+            let mut owned = entry.clone();
+            owned.text = full.clone();
+            return wrap_entry_text(&owned, body_w, compact, hide_thinking);
+        }
+    }
+    wrap_entry_text(entry, body_w, compact, hide_thinking)
+}
+
+fn wrap_entry_text(
+    entry: &Entry,
+    body_w: usize,
+    _compact: bool,
+    hide_thinking: bool,
+) -> Vec<StyledLine> {
+    if hide_thinking && entry.kind == Kind::Thinking {
+        return Vec::new();
+    }
     // Model prose is markdown and gets the real renderer. User and system
     // lines stay literal: a tool name or a header value must never be
     // reinterpreted as emphasis or a link. Typed graph events get structured
@@ -2840,6 +4495,7 @@ fn build_entry_line(
     let text_color = match (entry.kind, entry.status) {
         (Kind::User, _) => Color::Rgb(238, 242, 248),
         (Kind::Assistant, _) => TEXT,
+        (Kind::Thinking, _) => MUTED,
         (Kind::Tool, Status::Running) => Color::Rgb(238, 228, 200),
         (Kind::Tool, Status::Failed) | (Kind::Error, _) => Color::Rgb(240, 178, 178),
         (Kind::Tool, _) | (Kind::Success, _) => MUTED,
@@ -2985,10 +4641,14 @@ fn transcript_lines(ui: &Ui, width: usize, compact: bool) -> Vec<Line<'static>> 
     let mut lines: Vec<Line<'static>> = Vec::new();
     let last_idx = ui.entries.len().saturating_sub(1);
     for (idx, entry) in ui.entries.iter().enumerate() {
-        let pieces = wrap_entry_text(entry, body_w, compact);
+        if ui.hide_thinking && entry.kind == Kind::Thinking {
+            continue;
+        }
+        let shown = display_entry(entry, ui.tools_expanded);
+        let pieces = wrap_entry_text(&shown, body_w, compact, ui.hide_thinking);
         let n = pieces.len();
         for (i, piece) in pieces.iter().enumerate() {
-            let mut line = build_entry_line(ui, entry, piece, i == 0, body_w, compact);
+            let mut line = build_entry_line(ui, &shown, piece, i == 0, body_w, compact);
             if i + 1 == n
                 && idx == last_idx
                 && ui.streaming
@@ -3265,6 +4925,30 @@ fn pulse_bar(tick: usize, width: usize) -> Vec<Span<'static>> {
 }
 
 fn draw_activity(ui: &Ui, frame: &mut Frame, area: Rect, compact: bool) {
+    if let Some(search) = &ui.search {
+        let total = search.matches.len();
+        let pos = if total == 0 {
+            "0/0".to_string()
+        } else {
+            format!("{}/{}", search.cur + 1, total)
+        };
+        let line = Line::from(vec![
+            Span::styled(
+                " search: ",
+                Style::default().fg(AMBER).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(format!("{}▊  ", search.query), Style::default().fg(TEXT)),
+            Span::styled(
+                format!("{pos} · enter next · esc close"),
+                Style::default().fg(DIM),
+            ),
+        ]);
+        frame.render_widget(
+            Paragraph::new(line).style(Style::default().bg(PANEL_BG)),
+            area,
+        );
+        return;
+    }
     let (left, right) = if let Some(run) = &ui.run {
         let secs = run.started.elapsed().as_secs();
         let mut spans = Vec::new();
@@ -3297,6 +4981,13 @@ fn draw_activity(ui: &Ui, frame: &mut Frame, area: Rect, compact: bool) {
                 ),
                 Style::default().fg(MUTED),
             ));
+            let (steering, follow_up) = ui.queue_counts();
+            if steering > 0 || follow_up > 0 {
+                spans.push(Span::styled(
+                    format!(" · steer {steering} · follow-up {follow_up} (alt+↑ dequeue)"),
+                    Style::default().fg(AMBER),
+                ));
+            }
         }
         let mut right_spans = Vec::new();
         if !compact {
@@ -3643,6 +5334,7 @@ fn palette_geometry(
     composer: Rect,
     n: usize,
     sel: usize,
+    sidebar_w: u16,
 ) -> (Rect, usize, usize, usize) {
     let narrow = area.width < 72;
     let max_h = area
@@ -3650,15 +5342,6 @@ fn palette_geometry(
         .saturating_sub(if narrow { 5 } else { 9 })
         .max(4);
     let h = ((n as u16).saturating_add(2)).clamp(4, max_h);
-    let sidebar_w = if area.width >= 92 && area.height >= 18 {
-        if area.width >= 128 {
-            38
-        } else {
-            32
-        }
-    } else {
-        0
-    };
     let width = if narrow {
         area.width.saturating_sub(2)
     } else {
@@ -3682,12 +5365,75 @@ fn palette_geometry(
     (rect, offset, end, inner_h)
 }
 
+fn draw_file_suggest(ui: &mut Ui, frame: &mut Frame, area: Rect, composer: Rect) {
+    let matches = ui.file_matches();
+    let n = matches.len();
+    let sel = ui.file_sel.min(n.saturating_sub(1));
+    let narrow = area.width < 72;
+    let (rect, offset, end, _inner_h) =
+        palette_geometry(area, composer, n.max(1), sel, sidebar_width(ui, area));
+    let title = if n == 0 {
+        "files · no matches".to_string()
+    } else if narrow {
+        format!("files {}/{}", sel + 1, n)
+    } else {
+        format!("files · {}-{} of {n}", offset + 1, end)
+    };
+    let hint = if narrow {
+        " ↑↓ · Enter insert "
+    } else {
+        " ↑↓ choose · Enter/Tab insert · Esc close "
+    };
+    frame.render_widget(Clear, rect);
+    let block = panel(&title).title_bottom(Span::styled(hint, Style::default().fg(DIM)));
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+    if n == 0 {
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                " no matching files",
+                Style::default().fg(MUTED),
+            )),
+            inner,
+        );
+        return;
+    }
+    let rows: Vec<ListItem> = matches
+        .iter()
+        .enumerate()
+        .map(|(_, (path, is_dir))| {
+            let label = if *is_dir {
+                format!("{path}/")
+            } else {
+                path.clone()
+            };
+            ListItem::new(Line::from(Span::styled(
+                format!(" @{label}"),
+                if *is_dir { ACCENT } else { TEXT },
+            )))
+        })
+        .collect();
+    let list = List::new(rows)
+        .style(Style::default().bg(PANEL_BG))
+        .highlight_style(
+            Style::default()
+                .bg(Color::Rgb(25, 64, 80))
+                .fg(Color::Rgb(236, 250, 255))
+                .add_modifier(Modifier::BOLD),
+        );
+    let mut state = ListState::default()
+        .with_selected(Some(sel))
+        .with_offset(offset);
+    frame.render_stateful_widget(list, inner, &mut state);
+}
+
 fn draw_palette(ui: &Ui, frame: &mut Frame, area: Rect, composer: Rect) {
     let items = palette_matches(palette_query(ui));
     let n = items.len();
     let sel = ui.palette_sel.min(n.saturating_sub(1));
     let narrow = area.width < 72;
-    let (rect, offset, end, _inner_h) = palette_geometry(area, composer, n, sel);
+    let (rect, offset, end, _inner_h) =
+        palette_geometry(area, composer, n, sel, sidebar_width(ui, area));
     let title = if n == 0 {
         "commands · no matches".to_string()
     } else if narrow {
@@ -3698,7 +5444,7 @@ fn draw_palette(ui: &Ui, frame: &mut Frame, area: Rect, composer: Rect) {
     let hint = if narrow {
         " ↑↓ · Enter complete "
     } else {
-        " ↑↓ choose · Tab/Enter complete · Enter again run "
+        " ↑↓ choose · Tab complete · Enter run "
     };
 
     frame.render_widget(Clear, rect);
@@ -4023,10 +5769,20 @@ fn draw_help(ui: &Ui, frame: &mut Frame, area: Rect) {
         ),
         Line::default(),
         heading("KEYS"),
-        plain("   Enter send / steer · Esc abort / close · Tab complete"),
+        plain("   Type anything and press Enter — target/scope are inferred;"),
+        plain("   plain questions are answered without starting a flow."),
+        plain("   Enter send · alt+enter follow-up · alt+↑ dequeue queued"),
+        plain("   While running: Enter steers the next model step."),
+        plain("   Esc abort (queued text returns to the editor) · 2×Esc sessions"),
+        plain("   ^C clear draft, again to exit · ^D fwd-delete, empty exits"),
+        plain("   ^U delete to line start · ^K to line end · ^Y yank · alt+Y cycle"),
+        plain("   ^- undo · ^G external editor · ^O expand tools · ^T thinking"),
+        plain("   ^X copy answer · ^P cycle model · ^L model · ^Z suspend"),
+        plain("   ^] jump-to-char · ^P/^Shift^P models · ^ShiftF search · ^↑↓ prompts"),
         plain("   ↑↓ history / palette · PgUp PgDn scroll · End follow"),
-        plain("   ^C abort or quit · ? / F1 this help"),
-        plain("   Paste inserts at the cursor; multi-line paste is flattened"),
+        plain("   !cmd runs a shell command, !! keeps its output out of the prompt"),
+        plain("   @file mentions insert paths · Paste inserts, never sends"),
+        plain("   /hotkeys lists bindings (rebind in keybindings.json) · ? / F1 help"),
         Line::default(),
         Line::from(Span::styled(
             "   Esc or Enter closes this panel",
@@ -4068,10 +5824,7 @@ fn infer_route(ui: &mut Ui, instruction: &str) -> bool {
             if ui.session.scope.is_none() {
                 ui.session.scope = Some(t.scope.clone());
             }
-            ui.notice(format!(
-                "target inferred: {}  ·  scope {} (from your instruction; /target and /scope override)",
-                t.target, t.scope
-            ));
+            ui.notice(format!("target: {} · scope: {}", t.target, t.scope));
         }
     }
     if ui.session.scope.is_none() {
@@ -4094,7 +5847,9 @@ fn start_flow(
     handle: tokio::runtime::Handle,
 ) {
     if !infer_route(ui, instruction) {
-        ui.notice("I couldn't find a target in that instruction. Name one (e.g. 'assess example.com') or use /target.");
+        // No target named or inferred: answer conversationally (the reference's
+        // plain-prompt path) instead of bouncing the operator into setup.
+        start_conv(ui, config, instruction, handle);
         return;
     }
     let target = ui.session.target.clone().expect("infer_route filled it");
@@ -4116,9 +5871,6 @@ fn start_flow(
     };
 
     let parsed = intent::parse_intent(instruction);
-    if let Some(w) = crate::ask::target_warning(&target, &parsed.contract.target_list()) {
-        ui.notice(format!("note: {w}"));
-    }
 
     let mut flow_config = config.clone();
     flow_config.offensive = flow_config.offensive || offensive;
@@ -4506,13 +6258,40 @@ fn run_command(
             }
             ui.push(Kind::System, text);
         }
+        "hotkeys" => {
+            ui.push(
+                Kind::System,
+                format!(
+                    "active key bindings (rebind in {}\n{})",
+                    "keybindings.json",
+                    ui.keybindings.describe()
+                ),
+            );
+        }
+        "sidebar" => {
+            ui.sidebar = !ui.sidebar;
+            ui.wrap_cache = None;
+            ui.notice(format!(
+                "sidebar {} (wide terminals show it automatically)",
+                if ui.sidebar { "on" } else { "off" }
+            ));
+        }
         "clear" => {
             ui.entries.clear();
+            ui.streaming = false;
+            ui.streaming_thinking = false;
+            ui.wrap_cache = None;
             ui.scroll = 0;
             ui.follow = true;
             save_session(ui);
         }
-        "quit" => return Ok(true),
+        "quit" => {
+            if ui.run.is_some() || ui.conv.is_some() {
+                ui.notice("work is running: Esc aborts it, then /quit exits");
+                return Ok(false);
+            }
+            return Ok(true);
+        }
         _ => ui.notice(format!("unknown command: /{name} (try /help)")),
     }
     Ok(false)
@@ -4689,65 +6468,298 @@ fn handle_key(
         return Ok(false);
     }
 
-    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-    match (&key.code, ctrl) {
-        (KeyCode::Char('c'), true) | (KeyCode::Char('d'), true) => {
-            let abort = ui.run.as_ref().map(|running| running.abort.clone());
-            match abort {
-                Some(flag) => {
-                    // Only report the first press: a second Esc while the
-                    // cancellation is propagating should not spam the view.
-                    if !flag.swap(true, Ordering::Relaxed) {
-                        ui.trail.push("■ aborting…".into());
-                        ui.push(Kind::System, "aborting the running flow…".to_string());
+    // Kitty key-release events are noise unless a component asks for them
+    // (reference filters them by default); handling a release as a press repeats
+    // every action on capable terminals.
+    if key.kind == crossterm::event::KeyEventKind::Release {
+        return Ok(false);
+    }
+
+    // Transcript search owns the keyboard while open (ctrl+shift+f).
+    if ui.search.is_some() {
+        let ctrl_chord = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Esc => ui.search = None,
+            KeyCode::Enter => ui.search_jump(true),
+            KeyCode::Backspace => {
+                if let Some(search) = &mut ui.search {
+                    search.query.pop();
+                    search.cur = 0;
+                }
+                ui.search_recompute();
+            }
+            KeyCode::Char(c) if !ctrl_chord && !key.modifiers.contains(KeyModifiers::ALT) => {
+                if let Some(search) = &mut ui.search {
+                    search.query.push(c);
+                    search.cur = 0;
+                }
+                ui.search_recompute();
+            }
+            KeyCode::Char('g') if ctrl_chord => ui.search_jump(true),
+            KeyCode::Char('G') if ctrl_chord => ui.search_jump(false),
+            _ => {}
+        }
+        return Ok(false);
+    }
+
+    // Named actions (reference keybindings): checked before the editing match so a
+    // binding always wins over a coincidental editor key.
+    {
+        let kb = ui.keybindings.clone();
+        if kb.matches("tui.altScreen.search", key) {
+            ui.search = Some(SearchState::default());
+            return Ok(false);
+        }
+        if kb.matches("app.message.dequeue", key) {
+            let n = ui.restore_queues_to_editor();
+            if n > 0 {
+                ui.notice(format!("{n} queued message(s) restored to the editor"));
+            } else {
+                ui.trail.push("queues are empty".into());
+            }
+            return Ok(false);
+        }
+        if kb.matches("app.message.followUp", key) && key.code == KeyCode::Enter {
+            if ui.run.is_some() || ui.conv.is_some() {
+                if ui.file_suggestion_open() && ui.apply_file_suggestion() {
+                    return Ok(false);
+                }
+                if let Some(line) = ui.composer.submit() {
+                    if line.starts_with('!') {
+                        start_bash(ui, &line);
+                    } else if line.starts_with('/') {
+                        let quit = run_command(ui, config, &line, handle)?;
+                        save_session(ui);
+                        return Ok(quit);
+                    } else {
+                        ui.follow_up.push(line.clone());
+                        ui.trail.push("↳ follow-up queued".into());
+                        ui.push(Kind::Steer, format!("follow-up: {line}"));
                     }
                 }
-                None => return Ok(true),
+                return Ok(false);
+            }
+            // Idle: alt+enter is a plain submit (falls through below).
+        }
+        if kb.matches("app.tools.expand", key) {
+            ui.tools_expanded = !ui.tools_expanded;
+            ui.wrap_cache = None;
+            ui.trail.push(if ui.tools_expanded {
+                "tool output expanded".into()
+            } else {
+                "tool output collapsed".into()
+            });
+            return Ok(false);
+        }
+        if kb.matches("app.thinking.toggle", key) {
+            ui.hide_thinking = !ui.hide_thinking;
+            ui.wrap_cache = None;
+            ui.trail.push(if ui.hide_thinking {
+                "thinking hidden".into()
+            } else {
+                "thinking shown".into()
+            });
+            return Ok(false);
+        }
+        if kb.matches("app.message.copy", key) {
+            ui.copy_last_assistant();
+            return Ok(false);
+        }
+        if kb.matches("app.model.cycleForward", key) {
+            ui.cycle_model(config, true, handle);
+            return Ok(false);
+        }
+        if kb.matches("app.model.cycleBackward", key) {
+            ui.cycle_model(config, false, handle);
+            return Ok(false);
+        }
+        if kb.matches("app.model.select", key) {
+            ui.composer.set_text("/model ");
+            return Ok(false);
+        }
+        if kb.matches("app.editor.external", key) {
+            ui.pending_external = true;
+            return Ok(false);
+        }
+        if kb.matches("app.suspend", key) {
+            ui.pending_suspend = true;
+            return Ok(false);
+        }
+        if kb.matches("tui.editor.undo", key) {
+            ui.composer.undo();
+            return Ok(false);
+        }
+        if kb.matches("tui.editor.yank", key) {
+            ui.composer.yank();
+            return Ok(false);
+        }
+        if kb.matches("tui.editor.yankPop", key) {
+            ui.composer.yank_pop();
+            return Ok(false);
+        }
+        if kb.matches("tui.editor.deleteToLineStart", key) {
+            let width = ui.composer_text_width();
+            ui.composer.delete_to_line_start(width);
+            return Ok(false);
+        }
+        if kb.matches("tui.editor.deleteToLineEnd", key) {
+            let width = ui.composer_text_width();
+            ui.composer.delete_to_line_end(width);
+            return Ok(false);
+        }
+        if kb.matches("tui.editor.jumpForward", key) {
+            ui.composer.jump = Some(true);
+            return Ok(false);
+        }
+        if kb.matches("tui.editor.jumpBackward", key) {
+            ui.composer.jump = Some(false);
+            return Ok(false);
+        }
+        if kb.matches("app.clear", key) {
+            if ui.run.is_some() || ui.conv.is_some() || ui.bash.is_some() {
+                ui.abort_with_restore();
+                ui.last_ctrl_c = None;
+                return Ok(false);
+            }
+            let now = Instant::now();
+            if ui
+                .last_ctrl_c
+                .map(|t| now.duration_since(t) < Duration::from_millis(500))
+                .unwrap_or(false)
+            {
+                return Ok(true);
+            }
+            ui.last_ctrl_c = Some(now);
+            if !ui.composer.text.is_empty() {
+                ui.composer.kill_line();
+                ui.trail
+                    .push("ctrl+c again to exit · ctrl+y recovers the text".into());
+            } else {
+                ui.trail.push("ctrl+c again to exit".into());
+            }
+            return Ok(false);
+        }
+        if kb.matches("app.exit", key) {
+            if ui.run.is_some() || ui.conv.is_some() || ui.bash.is_some() {
+                ui.abort_with_restore();
+                return Ok(false);
+            }
+            if ui.composer.text.is_empty() {
+                return Ok(true);
+            }
+            ui.composer.delete_forward();
+            return Ok(false);
+        }
+    }
+
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    match (&key.code, ctrl) {
+        (KeyCode::Char('c'), true) => {
+            // app.clear unbound by the user: keep the old abort-or-quit.
+            if ui.run.is_some() || ui.conv.is_some() {
+                ui.abort_with_restore();
+            } else {
+                return Ok(true);
             }
         }
+        (KeyCode::Char('d'), true) => ui.composer.delete_forward(),
         (KeyCode::Esc, _) => {
-            if ui.palette_open() {
+            if ui.composer.jump.is_some() {
+                ui.composer.jump = None;
+            } else if ui.file_suggestion_open() {
+                ui.file_dismissed = true;
+            } else if ui.palette_open() {
                 ui.composer.kill_line();
-            } else if let Some(flag) = ui.run.as_ref().map(|running| running.abort.clone()) {
-                if !flag.swap(true, Ordering::Relaxed) {
-                    ui.trail.push("■ aborting…".into());
-                    ui.push(Kind::System, "aborting the running flow…".to_string());
-                }
-            } else if ui.composer.text.is_empty() {
-                return Ok(true);
+            } else if ui.run.is_some() || ui.conv.is_some() || ui.bash.is_some() {
+                ui.abort_with_restore();
+            } else if !ui.composer.text.is_empty() {
+                ui.composer.kill_line();
             } else {
-                ui.composer.kill_line();
+                // Double-escape (reference: tree/fork selector): sessions here.
+                let now = Instant::now();
+                if ui
+                    .last_escape
+                    .map(|t| now.duration_since(t) < Duration::from_millis(500))
+                    .unwrap_or(false)
+                {
+                    ui.last_escape = None;
+                    match ui.db.list_sessions(50) {
+                        Ok(items) if !items.is_empty() => {
+                            ui.session_picker = Some(SessionPicker {
+                                items,
+                                sel: 0,
+                                confirm_delete: false,
+                                query: String::new(),
+                            });
+                        }
+                        Ok(_) => ui.notice("no sessions yet"),
+                        Err(e) => ui.notice(format!("sessions: {e:#}")),
+                    }
+                } else {
+                    ui.last_escape = Some(now);
+                    ui.trail.push("esc again: sessions".into());
+                }
             }
         }
         (KeyCode::Enter, _) if key.modifiers.contains(KeyModifiers::SHIFT) => {
             ui.composer.insert("\n");
         }
         (KeyCode::Enter, _) => {
+            if ui.file_suggestion_open() && ui.apply_file_suggestion() {
+                return Ok(false);
+            }
             if ui.palette_open() {
                 let query = ui.composer.text.clone();
                 let q = first_word(query.trim_start_matches('/'));
                 let items = palette_matches(q);
                 if items.is_empty() {
-                    ui.composer.kill_line();
-                    ui.notice("no matching command (try /help)");
-                    return Ok(false);
-                }
-                let next = palette_complete(&ui.composer.text, ui.palette_sel);
-                ui.composer.text = next;
-                ui.composer.cursor = ui.composer.text.len();
-                ui.palette_sel = 0;
-                return Ok(false);
+                    // Not a command at all: fall through and treat the text
+                    // as a plain instruction (reference fallthrough, X1c).
+                } else {
+                    let next = palette_complete(&ui.composer.text, ui.palette_sel);
+                    ui.composer.text = next.clone();
+                    ui.composer.cursor = ui.composer.text.len();
+                    ui.palette_sel = 0;
+                    // One Enter runs the command (reference confirm-then-submit): an
+                    // argument-taking command with no arguments yet stays open
+                    // for typing; anything complete dispatches immediately.
+                    let name = first_word(next.trim_start_matches('/')).to_ascii_lowercase();
+                    let needs_args = COMMANDS
+                        .iter()
+                        .find(|c| c.name == name)
+                        .map(|c| c.needs_args)
+                        .unwrap_or(false);
+                    let has_args = next.split_whitespace().skip(1).next().is_some();
+                    if needs_args && !has_args {
+                        return Ok(false);
+                    }
+                } // else (palette had matches)
+                  // fall through: submit() below reads the completed text
             }
             let Some(line) = ui.composer.submit() else {
                 return Ok(false);
             };
-            // A completed slash command is dispatched here, after the popup
-            // has closed. This is the second Enter in the complete-then-send
-            // flow; it also makes a manually typed full command run directly.
-            if line.starts_with('/') {
+            if line.starts_with('!') {
+                start_bash(ui, &line);
+                return Ok(false);
+            }
+            // A known slash command dispatches; an unknown one falls
+            // through and is treated as a plain instruction (reference behaviour),
+            // never an error dead-end.
+            if line.starts_with('/')
+                && COMMANDS.iter().any(|c| {
+                    c.name == first_word(line.trim_start_matches('/')).to_ascii_lowercase()
+                })
+            {
                 let quit = run_command(ui, config, &line, handle)?;
                 save_session(ui);
                 return Ok(quit);
+            }
+            if ui.conv.is_some() {
+                ui.follow_up.push(line.clone());
+                ui.trail.push("↳ follow-up queued".into());
+                ui.push(Kind::User, line);
+                return Ok(false);
             }
             if let Some(running) = &ui.run {
                 if running
@@ -4764,6 +6776,9 @@ fn handle_key(
             submit_instruction(ui, config, line, handle.clone());
         }
         (KeyCode::Tab, _) => {
+            if ui.file_suggestion_open() && ui.apply_file_suggestion() {
+                return Ok(false);
+            }
             if ui.palette_open() {
                 let query = ui.composer.text.clone();
                 let q = first_word(query.trim_start_matches('/'));
@@ -4783,13 +6798,15 @@ fn handle_key(
                     ui.composer.cursor = ui.composer.text.len();
                     ui.palette_sel = 0;
                 }
+            } else {
+                complete_path_token(ui);
             }
         }
         (KeyCode::Up, _) if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            ui.composer.scroll_up(1);
+            prompt_jump(ui, true);
         }
         (KeyCode::Down, _) if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            ui.composer.scroll_down(1);
+            prompt_jump(ui, false);
         }
         (KeyCode::Up, _) if key.modifiers.contains(KeyModifiers::SHIFT) => {
             if ui.palette_open() {
@@ -4820,7 +6837,12 @@ fn handle_key(
             ui.composer.scroll_down(5);
         }
         (KeyCode::Up, _) => {
-            if ui.palette_open() {
+            if ui.file_suggestion_open() {
+                let n = ui.file_matches().len();
+                if n > 0 {
+                    ui.file_sel = (ui.file_sel + n - 1) % n;
+                }
+            } else if ui.palette_open() {
                 let n = palette_matches(palette_query(ui)).len();
                 if n > 0 {
                     ui.palette_sel = (ui.palette_sel + n - 1) % n;
@@ -4833,7 +6855,12 @@ fn handle_key(
             }
         }
         (KeyCode::Down, _) => {
-            if ui.palette_open() {
+            if ui.file_suggestion_open() {
+                let n = ui.file_matches().len();
+                if n > 0 {
+                    ui.file_sel = (ui.file_sel + 1) % n;
+                }
+            } else if ui.palette_open() {
                 let n = palette_matches(palette_query(ui)).len();
                 if n > 0 {
                     ui.palette_sel = (ui.palette_sel + 1) % n;
@@ -4947,8 +6974,36 @@ fn handle_key(
             ui.composer.line_end(width);
         }
         (KeyCode::Char('j'), true) => ui.composer.insert("\n"),
-        (KeyCode::Char('u'), true) => ui.composer.kill_line(),
-        (KeyCode::Char(c), false) => ui.composer.insert(&c.to_string()),
+        (KeyCode::Char('u'), true) => {
+            let width = ui.composer_text_width();
+            ui.composer.delete_to_line_start(width);
+        }
+        (KeyCode::Char('k'), true) => {
+            let width = ui.composer_text_width();
+            ui.composer.delete_to_line_end(width);
+        }
+        (KeyCode::Char('b'), true) => ui.composer.move_left(),
+        (KeyCode::Char('f'), true) => ui.composer.move_right(),
+        (KeyCode::Char('b'), false) if key.modifiers.contains(KeyModifiers::ALT) => {
+            ui.composer.word_left()
+        }
+        (KeyCode::Char('f'), false) if key.modifiers.contains(KeyModifiers::ALT) => {
+            ui.composer.word_right()
+        }
+        (KeyCode::Char('d'), false) if key.modifiers.contains(KeyModifiers::ALT) => {
+            ui.composer.delete_word_forward()
+        }
+        (KeyCode::Char(c), false) => {
+            if let Some(forward) = ui.composer.jump.take() {
+                if !ui.composer.jump_to(*c, forward) {
+                    ui.composer.insert(&c.to_string());
+                }
+            } else {
+                ui.composer.insert(&c.to_string());
+            }
+            ui.file_dismissed = false;
+            ui.file_sel = 0;
+        }
         _ => {}
     }
     Ok(false)
@@ -4965,15 +7020,7 @@ fn ui_loop(
     test_accounts: Vec<String>,
     tenants: Vec<String>,
 ) -> anyhow::Result<()> {
-    let mut terminal: DefaultTerminal = ratatui::init();
-    if let Err(e) = execute!(
-        std::io::stdout(),
-        event::EnableMouseCapture,
-        EnableBracketedPaste
-    ) {
-        ratatui::restore();
-        return Err(e.into());
-    }
+    let mut terminal: DefaultTerminal = enable_terminal()?;
     let guard = Guard;
 
     let db = Arc::new(Db::open(&config.paths.db())?);
@@ -5005,6 +7052,7 @@ fn ui_loop(
         }
     };
     let mut ui = Ui::new(&config, config_from_row(&row), model, startup, db, row);
+    ui.composer.history = load_history(&config.paths.root);
     ui.canary = canary;
     ui.test_accounts = test_accounts;
     ui.tenants = tenants;
@@ -5018,8 +7066,9 @@ fn ui_loop(
     let handle = tokio::runtime::Handle::try_current()?;
     let mut quit = false;
 
+    let mut need_draw = true;
     while !quit {
-        ui.tick = ui.tick.wrapping_add(1);
+        let mut progressed = false;
         // Drain progress and collect a finished flow.
         if ui.run.is_some() {
             let mut events = Vec::new();
@@ -5027,6 +7076,9 @@ fn ui_loop(
                 while let Ok(ev) = running.progress_rx.try_recv() {
                     events.push(ev);
                 }
+            }
+            if !events.is_empty() {
+                progressed = true;
             }
             for ev in events {
                 ui.on_progress(ev);
@@ -5038,12 +7090,27 @@ fn ui_loop(
                 .unwrap_or(false);
             if finished {
                 let running = ui.run.take().unwrap();
+                // Steering typed after Esc but before the thread ended sits
+                // in the dying flow's queue; rescue it as follow-ups instead
+                // of dropping the queue with the thread (X7).
+                let leftover: Vec<String> = running
+                    .steering
+                    .lock()
+                    .map(|mut q| q.drain(..).collect())
+                    .unwrap_or_default();
+                if !leftover.is_empty() {
+                    let mut rescued = leftover;
+                    rescued.append(&mut ui.follow_up);
+                    ui.follow_up = rescued;
+                }
                 let joined = running.handle.join();
                 let Ok(FlowDone { agent, result }) = joined else {
                     ui.push(Kind::Error, "flow worker stopped unexpectedly");
                     ui.trail.clear();
+                    need_draw = true;
                     continue;
                 };
+                progressed = true;
                 ui.flows += 1;
                 match result {
                     Ok(out) => {
@@ -5077,15 +7144,45 @@ fn ui_loop(
             }
         }
 
-        // Draw after progress is applied so a tool call appears in the same
-        // frame the agent reports it, not one tick later.
-        terminal.draw(|f| draw(&mut ui, f))?;
+        if poll_bash(&mut ui) {
+            progressed = true;
+        }
+        if poll_conv(&mut ui) {
+            progressed = true;
+        }
+        // reference follow-up semantics: queued instructions start when the
+        // current work finishes, without another keypress. Polled after
+        // bash so a just-finished `!command` folds into this instruction.
+        if ui.run.is_none() && ui.conv.is_none() && !ui.follow_up.is_empty() {
+            let next = ui.follow_up.remove(0);
+            submit_instruction(&mut ui, &config, next, handle.clone());
+            progressed = true;
+        }
+
+        // Animation (spinner, streaming caret) runs only while work is
+        // live; an idle terminal draws nothing. Rendering is on-change, and
+        // the idle redraw churn this replaces measured ~560 B/s of nothing.
+        let busy = ui.run.is_some() || ui.conv.is_some();
+        if busy {
+            ui.tick = ui.tick.wrapping_add(1);
+        }
+        if need_draw || progressed || busy {
+            // Draw after progress is applied so a tool call appears in the
+            // same frame the agent reports it, not one tick later.
+            terminal.draw(|f| draw(&mut ui, f))?;
+            need_draw = false;
+        }
 
         if !event::poll(Duration::from_millis(50))? {
             continue;
         }
-        let key = match event::read()? {
-            Event::Key(key) => key,
+        match event::read()? {
+            Event::Key(key) => {
+                if handle_key(&mut ui, key, &config, &handle)? {
+                    quit = true;
+                }
+                need_draw = true;
+            }
             Event::Mouse(m) => {
                 match m.kind {
                     MouseEventKind::Down(MouseButton::Left) => handle_click_mod(
@@ -5100,16 +7197,38 @@ fn ui_loop(
                     MouseEventKind::Up(MouseButton::Left) => ui.dragging = false,
                     _ => handle_mouse(&mut ui, m.kind, m.column, m.row),
                 }
-                continue;
+                need_draw = true;
             }
             Event::Paste(text) => {
                 paste_into(&mut ui, &text);
-                continue;
+                need_draw = true;
             }
-            _ => continue,
-        };
-        if handle_key(&mut ui, key, &config, &handle)? {
-            quit = true;
+            Event::Resize(_, _) => {
+                ui.wrap_cache = None;
+                need_draw = true;
+            }
+            _ => {}
+        }
+
+        if ui.pending_suspend {
+            ui.pending_suspend = false;
+            disable_terminal();
+            // SAFETY: SIGTSTP to our own process group is the standard
+            // job-control stop; on SIGCONT execution resumes here.
+            unsafe {
+                libc::raise(libc::SIGTSTP);
+            }
+            terminal = enable_terminal()?;
+            ui.wrap_cache = None;
+            need_draw = true;
+        }
+        if ui.pending_external {
+            ui.pending_external = false;
+            disable_terminal();
+            run_external_editor(&mut ui);
+            terminal = enable_terminal()?;
+            ui.wrap_cache = None;
+            need_draw = true;
         }
     }
 
@@ -5230,7 +7349,13 @@ fn handle_palette_click(ui: &mut Ui, column: u16, row: u16) {
         return;
     }
     let sel = ui.palette_sel.min(n - 1);
-    let (rect, offset, _end, inner_h) = palette_geometry(ui.last_area, ui.last_composer, n, sel);
+    let (rect, offset, _end, inner_h) = palette_geometry(
+        ui.last_area,
+        ui.last_composer,
+        n,
+        sel,
+        sidebar_width(ui, ui.last_area),
+    );
     if column >= rect.x
         && column < rect.x.saturating_add(rect.width)
         && row > rect.y
@@ -5264,13 +7389,23 @@ fn handle_drag(ui: &mut Ui, column: u16, row: u16) {
     ui.composer.extend_to(byte);
 }
 
-fn submit_instruction(ui: &mut Ui, config: &Config, line: String, handle: tokio::runtime::Handle) {
+fn submit_instruction(
+    ui: &mut Ui,
+    config: &Config,
+    mut line: String,
+    handle: tokio::runtime::Handle,
+) {
     if line.len() > MAX_PROMPT_BYTES {
         ui.notice(format!(
-            "instruction is {} bytes (cap {MAX_PROMPT_BYTES}): shorten it or use `lantern ask --file`",
+            "instruction is {} bytes (cap {MAX_PROMPT_BYTES}): shorten it",
             line.len()
         ));
         return;
+    }
+    if !ui.bash_context.is_empty() {
+        line.push_str("\n\n[operator shell output]\n");
+        line.push_str(&ui.bash_context.join("\n"));
+        ui.bash_context.clear();
     }
     if ui.session_row.title == "Untitled" || ui.session_row.title.trim().is_empty() {
         ui.session_row.title = clip(&line, 60);
@@ -5283,34 +7418,16 @@ fn submit_instruction(ui: &mut Ui, config: &Config, line: String, handle: tokio:
     let parsed = intent::parse_intent(&line);
     let (effective, gate_warning) = intent::resolve_offensive(ui.session.offensive, &parsed);
 
-    // Quiet by default: the header already says RECON or ACTIVE. Only say it
-    // when the instruction itself changed the reading, or detected a profile.
-    if parsed.defensive_only {
-        ui.notice("intent: reconnaissance only (the prompt restrains it)");
-    } else if parsed.wants_offensive {
-        ui.notice("intent: active testing requested");
-    }
-    if parsed.engagement_profile != intent::EngagementProfile::General {
-        ui.notice(format!("profile: {:?}", parsed.engagement_profile));
-    }
-    if let Some(w) = crate::ask::target_warning(
-        ui.session.target.as_deref().unwrap_or(""),
-        &parsed.contract.target_list(),
-    ) {
-        ui.notice(format!("note: {w}"));
-    }
+    // Deliberately silent: the header already shows RECON/ACTIVE and the
+    // inferred target line is the only per-prompt annotation. Configuration
+    // the operator never asked for must not narrate every instruction.
 
     let asks_active = parsed.wants_offensive && !parsed.defensive_only;
     if gate_warning.is_some() && asks_active && !ui.session.offensive {
         ui.approval = Some((1, PendingFlow { instruction: line }));
         return;
     }
-    if let Some(w) = gate_warning {
-        ui.notice(format!("note: {w}"));
-    }
-    if effective {
-        ui.notice("offensive: allowed for this flow");
-    }
+    let _ = gate_warning;
     save_session(ui);
     start_flow(ui, config, &line, effective, handle);
     save_session(ui);
@@ -5794,6 +7911,9 @@ mod tests {
     #[test]
     fn the_new_layout_renders_header_sidebar_composer_and_transcript() {
         let mut ui = test_ui();
+        // Sidebar is opt-in now (reference single-column default); wide terminals
+        // get it automatically at >=160 cols, covered by sidebar_width.
+        ui.sidebar = true;
         ui.push(Kind::User, "check TLS and headers");
         ui.push(Kind::Assistant, "I will fingerprint example.com.");
         let backend = TestBackend::new(120, 32);
@@ -6264,7 +8384,7 @@ mod tests {
         let mut terminal = Terminal::new(backend).unwrap();
         terminal.draw(|f| draw(&mut ui, f)).unwrap();
         let items = palette_matches(palette_query(&ui));
-        let (rect, _, _, _) = palette_geometry(ui.last_area, ui.last_composer, items.len(), 0);
+        let (rect, _, _, _) = palette_geometry(ui.last_area, ui.last_composer, items.len(), 0, 0);
         handle_click(&mut ui, rect.x + 2, rect.y + 1);
         assert_eq!(ui.composer.text, "/status");
         assert!(!ui.palette_open(), "a click completes and closes the popup");
@@ -6428,7 +8548,7 @@ mod tests {
         let mut render_samples = Vec::new();
         for _ in 0..100 {
             let t = std::time::Instant::now();
-            let _ = wrap_entry_text(ui.entries.last().unwrap(), 105, false);
+            let _ = wrap_entry_text(ui.entries.last().unwrap(), 105, false, false);
             render_samples.push(t.elapsed().as_secs_f64() * 1_000.0);
         }
         hash_samples.sort_by(|a, b| a.partial_cmp(b).unwrap());
@@ -6506,6 +8626,44 @@ mod tests {
             samples[samples.len() / 2],
             samples[0],
             samples[samples.len() - 1]
+        );
+    }
+
+    #[test]
+    #[ignore = "empirical performance probe"]
+    fn probe_file_matches() {
+        let mut ui = test_ui();
+        ui.files = Some(
+            (0..800)
+                .map(|i| (format!("crates/module{i}/scanner_{i}.rs"), false))
+                .collect(),
+        );
+        // A query with no matches is the worst case: the scan cannot stop
+        // after the first 8 hits and must visit every file.
+        ui.composer.set_text("@zqscan");
+        // Memoized path: what `draw_file_suggest` pays per frame while open.
+        let _ = ui.file_matches();
+        let mut warm = Vec::new();
+        for _ in 0..200 {
+            let t = std::time::Instant::now();
+            let _ = ui.file_matches();
+            warm.push(t.elapsed().as_secs_f64() * 1_000.0);
+        }
+        // Unmemoized path (cache cleared per call), for comparison.
+        let mut cold = Vec::new();
+        for _ in 0..200 {
+            ui.file_match_cache = None;
+            let t = std::time::Instant::now();
+            let _ = ui.file_matches();
+            cold.push(t.elapsed().as_secs_f64() * 1_000.0);
+        }
+        warm.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        cold.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        println!(
+            "\n== file_matches probe: 800 files\nmemoized {:9.4} ms  unmemoized {:9.4} ms  speedup {:6.1}x",
+            warm[warm.len() / 2],
+            cold[cold.len() / 2],
+            cold[cold.len() / 2] / warm[warm.len() / 2].max(f64::MIN_POSITIVE)
         );
     }
 
@@ -6744,5 +8902,568 @@ mod tests {
                 prop_assert_eq!(&a.tag, &b.tag);
             }
         }
+    }
+
+    // --- property tests: composer / kill-ring / keybindings / base64 / paste ---
+    //
+    // These turn historically fixed bugs and reference-parity semantics into
+    // invariants that fail on mutation, complementing (not duplicating) the
+    // narrower proptests above.
+
+    fn composer_char() -> impl Strategy<Value = char> {
+        const POOL: &[char] = &[
+            'a', 'b', 'Z', '0', ' ', 'é', '🚀', '\n', '_', '\t', ',', '.', '\r',
+        ];
+        (0u8..POOL.len() as u8).prop_map(move |i| POOL[i as usize])
+    }
+
+    fn composer_string() -> impl Strategy<Value = String> {
+        prop::collection::vec(composer_char(), 0..7).prop_map(|chars| chars.into_iter().collect())
+    }
+
+    fn composer_width() -> impl Strategy<Value = usize> {
+        prop_oneof![0usize..24, 24usize..200, Just(10_000usize)]
+    }
+
+    fn mods_from_bits(bits: u8) -> crossterm::event::KeyModifiers {
+        use crossterm::event::KeyModifiers as M;
+        let mut m = M::NONE;
+        if bits & 1 != 0 {
+            m |= M::CONTROL;
+        }
+        if bits & 2 != 0 {
+            m |= M::ALT;
+        }
+        if bits & 4 != 0 {
+            m |= M::SHIFT;
+        }
+        m
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(128))]
+
+        /// §1: no op sequence (edits, kills, yanks, undo, jumps, line ops at
+        /// random widths, selection extension, history recall) may leave the
+        /// cursor — or a selection anchor — off a char boundary or past the
+        /// end of the text. Selection ops are included deliberately: they
+        /// exercise the paths where a selection delete can stale a yank span.
+        #[test]
+        fn composer_cursor_boundary_under_full_op_algebra(
+            ops in prop::collection::vec(
+                (0u8..22, composer_string(), 0usize..80, composer_width(), composer_char(), any::<bool>()),
+                0..220,
+            ),
+        ) {
+            let mut c = Composer::default();
+            c.history = vec!["seeded history é".to_string(), "older 🚀 entry".to_string()];
+            for (op, s, arg, width, jc, b) in ops {
+                match op {
+                    0 => c.insert(&s),
+                    1 => c.backspace(),
+                    2 => c.delete_forward(),
+                    3 => c.delete_word_back(),
+                    4 => c.delete_word_forward(),
+                    5 => c.word_left(),
+                    6 => c.word_right(),
+                    7 => c.move_left(),
+                    8 => c.move_right(),
+                    9 => c.yank(),
+                    10 => c.yank_pop(),
+                    11 => c.undo(),
+                    12 => { c.jump_to(jc, b); }
+                    13 => c.delete_to_line_start(width),
+                    14 => c.delete_to_line_end(width),
+                    15 => c.set_cursor(arg, b),
+                    16 => if b { c.line_start(width) } else { c.line_end(width) },
+                    17 => { c.move_vertical(width, if b { 1 } else { -1 }); }
+                    18 => c.kill_line(),
+                    19 => c.set_text(&s),
+                    20 => { c.begin_selection(); c.extend_to(arg); }
+                    _ => c.recall(b),
+                }
+                prop_assert!(c.cursor <= c.text.len(), "cursor past end after op {op}");
+                prop_assert!(c.text.is_char_boundary(c.cursor), "cursor off boundary after op {op}");
+                if let Some(anchor) = c.selection_anchor {
+                    prop_assert!(anchor <= c.text.len() && c.text.is_char_boundary(anchor), "stale anchor after op {op}");
+                }
+            }
+        }
+
+        /// §2: repeated undo drains to the initial text. Ops are capped at 48
+        /// edits (well under the 100-snapshot undo cap, which would otherwise
+        /// legitimately drop the initial snapshot) and exclude the
+        /// snapshot-less paths (selection deletes, recall, submit).
+        #[test]
+        fn undo_reaches_initial_text_under_edit_sequences(
+            seed_chars in prop::collection::vec(composer_char(), 0..20),
+            ops in prop::collection::vec(
+                (0u8..13, composer_string(), 0usize..40, composer_width(), composer_char(), any::<bool>()),
+                0..48,
+            ),
+        ) {
+            let seed: String = seed_chars.into_iter().collect();
+            let mut c = Composer::default();
+            // Direct field setup (not set_text) so no snapshot predates `seed`.
+            c.text = seed.clone();
+            c.cursor = seed.len();
+            for (op, s, _arg, width, jc, b) in ops {
+                match op {
+                    0 => c.insert(&s),
+                    1 => c.backspace(),
+                    2 => c.delete_forward(),
+                    3 => c.delete_word_back(),
+                    4 => c.delete_word_forward(),
+                    5 => c.delete_to_line_start(width),
+                    6 => c.delete_to_line_end(width),
+                    7 => c.kill_line(),
+                    8 => c.yank(),
+                    9 => c.yank_pop(),
+                    10 => c.set_text(&s),
+                    11 => c.undo(),
+                    _ => if b { c.word_left(); } else { c.jump_to(jc, true); },
+                }
+                prop_assert!(c.cursor <= c.text.len() && c.text.is_char_boundary(c.cursor));
+            }
+            let mut guard = 0;
+            while !c.undo_stack.is_empty() && guard < 1000 {
+                c.undo();
+                guard += 1;
+            }
+            prop_assert_eq!(&c.text, &seed, "undo must reach the initial text");
+            c.undo();
+            prop_assert_eq!(&c.text, &seed, "undo on an empty stack is a no-op");
+        }
+
+        /// §3a (the ctrl+u regression): delete_to_line_start removes only the
+        /// text before the cursor on its visual line; the suffix after the
+        /// cursor survives exactly, at any width.
+        #[test]
+        fn delete_to_line_start_preserves_suffix_after_cursor(
+            left in prop::collection::vec(composer_char(), 0..16),
+            right in prop::collection::vec(composer_char(), 1..16),
+            width in composer_width(),
+        ) {
+            let left: String = left.into_iter().collect();
+            let right: String = right.into_iter().collect();
+            let full = format!("{left}{right}");
+            let mut c = Composer::default();
+            c.text = full.clone();
+            c.cursor = left.len();
+            let probe = Composer { text: full.clone(), cursor: left.len(), ..Composer::default() };
+            let start = probe.line_start_byte(width);
+            let killed = full[start..left.len()].to_string();
+            c.delete_to_line_start(width);
+            prop_assert_eq!(&c.text, &format!("{}{right}", &full[..start]));
+            prop_assert!(c.text.ends_with(&right), "suffix after cursor must survive");
+            prop_assert_eq!(c.cursor, start);
+            if killed.is_empty() {
+                prop_assert!(c.kill_ring.is_empty(), "nothing killed, ring stays empty");
+            } else {
+                prop_assert_eq!(c.kill_ring.first().map(String::as_str), Some(killed.as_str()));
+            }
+        }
+
+        /// §3b: consecutive backward word kills accumulate newest-first, so a
+        /// single yank restores the exact killed prefix.
+        #[test]
+        fn consecutive_backward_word_kills_accumulate_in_order(
+            words in prop::collection::vec("[a-z]{1,4}", 1..7),
+            ki in 0usize..7,
+        ) {
+            let original = words.join(" ");
+            let k = ki.min(words.len());
+            let mut c = Composer::default();
+            c.text = original.clone();
+            c.cursor = original.len();
+            for _ in 0..k {
+                c.delete_word_back();
+            }
+            if k > 0 {
+                prop_assert_eq!(c.kill_ring.len(), 1, "consecutive kills form one entry");
+                prop_assert_eq!(c.kill_ring[0].as_str(), &original[c.text.len()..]);
+            }
+            c.yank();
+            prop_assert_eq!(&c.text, &original, "yank after {} backward kills restores the text", k);
+        }
+
+        /// §3b mirror: consecutive forward word kills append in order, so a
+        /// single yank restores the exact killed prefix.
+        #[test]
+        fn consecutive_forward_word_kills_accumulate_in_order(
+            words in prop::collection::vec("[a-z]{1,4}", 1..7),
+            ki in 0usize..7,
+        ) {
+            let original = words.join(" ");
+            let k = ki.min(words.len());
+            let mut c = Composer::default();
+            c.text = original.clone();
+            c.cursor = 0;
+            for _ in 0..k {
+                c.delete_word_forward();
+            }
+            if k > 0 {
+                prop_assert_eq!(c.kill_ring.len(), 1, "consecutive kills form one entry");
+                prop_assert_eq!(c.kill_ring[0].as_str(), &original[..original.len() - c.text.len()]);
+            }
+            c.yank();
+            prop_assert_eq!(&c.text, &original, "yank after {} forward kills restores the text", k);
+        }
+
+        /// §3c: yank_pop cycles through every ring entry by index and back to
+        /// the first, without mutating the ring.
+        #[test]
+        fn yank_pop_cycles_through_ring_without_loss(
+            entries in prop::collection::vec("[a-zé ]{1,6}", 2..6),
+        ) {
+            let mut c = Composer::default();
+            c.kill_ring = entries.clone();
+            c.yank();
+            prop_assert_eq!(&c.text, &entries[0]);
+            for i in 0..(2 * entries.len() + 1) {
+                c.yank_pop();
+                prop_assert_eq!(&c.text, &entries[(i + 1) % entries.len()]);
+                prop_assert_eq!(c.cursor, c.text.len());
+                prop_assert_eq!(&c.kill_ring, &entries, "ring entries must survive cycling");
+            }
+        }
+
+        /// §4: parse → label → parse roundtrip for printable, non-uppercase,
+        /// single-char keys under every ctrl/alt/shift combination.
+        /// Excluded, because `binding_label` cannot represent them:
+        /// `+` (the label/format separator `parse_key_binding` splits on),
+        /// `f` (parse treats a lone `f`/`f<n>` as an F-key attempt and
+        /// rejects bare `f`), and uppercase letters (parse lowercases,
+        /// `normalize_key` lowercases — covered separately below).
+        #[test]
+        fn key_binding_label_roundtrips_for_printable_lowercase_keys(
+            ci in 0u8..65,
+            bits in 0u8..8,
+        ) {
+            const CHARS: &[char] = &[
+                'a', 'b', 'c', 'd', 'e', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q',
+                'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z',
+                '0', '1', '2', '3', '4', '5', '6', '7', '8', '9',
+                '!', '@', '#', '$', '%', '^', '&', '*', '(', ')', '-', '_', '=', '{', '}', '[',
+                ']', '|', ';', ':', ',', '.', '<', '>', '?', '/', '`', '~', '\'', '"', '\\',
+            ];
+            let binding = (crossterm::event::KeyCode::Char(CHARS[ci as usize]), mods_from_bits(bits));
+            let label = binding_label(&[binding]);
+            prop_assert_eq!(parse_key_binding(&label), Some(binding), "label {:?}", label);
+        }
+
+        /// §4b: normalize_key (what real terminal events pass through) agrees
+        /// with the parsed form of its label — Char case folds, modifiers are
+        /// preserved. Uppercase input is mapped here precisely because
+        /// parse/label alone cannot represent it.
+        #[test]
+        fn normalize_key_matches_labelled_parsed_binding(
+            ci in 0u8..65,
+            bits in 0u8..8,
+            upper: bool,
+        ) {
+            const CHARS: &[char] = &[
+                'a', 'b', 'c', 'd', 'e', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q',
+                'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z',
+                '0', '1', '2', '3', '4', '5', '6', '7', '8', '9',
+                '!', '@', '#', '$', '%', '^', '&', '*', '(', ')', '-', '_', '=', '{', '}', '[',
+                ']', '|', ';', ':', ',', '.', '<', '>', '?', '/', '`', '~', '\'', '"', '\\',
+            ];
+            let lower = CHARS[ci as usize];
+            let shown = if upper && lower.is_ascii_alphabetic() {
+                lower.to_ascii_uppercase()
+            } else {
+                lower
+            };
+            let mods = mods_from_bits(bits);
+            let event = crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Char(shown),
+                mods,
+            );
+            let expected = (crossterm::event::KeyCode::Char(lower), mods);
+            prop_assert_eq!(normalize_key(event), expected);
+            prop_assert_eq!(parse_key_binding(&binding_label(&[expected])), Some(expected));
+        }
+
+        /// §5: length is exactly ceil(n/3)*4, output stays in the standard
+        /// alphabet with padding only as a suffix, and a test-local decoder
+        /// (there is no base64_decode in the crate) inverts it — this pins
+        /// the bit packing, not just the shape.
+        #[test]
+        fn base64_length_alphabet_padding_and_decode_roundtrip(
+            data in prop::collection::vec(any::<u8>(), 0..64),
+        ) {
+            fn decode_for_test(s: &str) -> Vec<u8> {
+                const TABLE: &[u8; 64] =
+                    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+                let val = |c: u8| TABLE.iter().position(|&x| x == c).expect("alphabet") as u32;
+                let bytes: Vec<u8> = s.bytes().collect();
+                let mut out = Vec::new();
+                for chunk in bytes.chunks(4) {
+                    let pad = chunk.iter().filter(|&&c| c == b'=').count();
+                    let v = |i: usize| if chunk[i] == b'=' { 0 } else { val(chunk[i]) };
+                    let n = (v(0) << 18) | (v(1) << 12) | (v(2) << 6) | v(3);
+                    out.push((n >> 16) as u8);
+                    out.push((n >> 8) as u8);
+                    out.push(n as u8);
+                    for _ in 0..pad {
+                        out.pop();
+                    }
+                }
+                out
+            }
+            let enc = base64_encode(&data);
+            prop_assert_eq!(enc.len(), data.len().div_ceil(3) * 4);
+            prop_assert!(enc.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'='));
+            let expected_pad = (3 - data.len() % 3) % 3;
+            prop_assert_eq!(enc.bytes().filter(|&b| b == b'=').count(), expected_pad);
+            if let Some(eq) = enc.find('=') {
+                prop_assert!(enc[eq..].bytes().all(|b| b == b'='));
+            }
+            prop_assert_eq!(decode_for_test(&enc), data);
+        }
+
+        /// §6 (stronger than paste_keeps_lines above): sanitizing is
+        /// idempotent, matches an independent oracle, and truncation is an
+        /// exact char-boundary prefix of the full sanitization.
+        #[test]
+        fn sanitize_paste_idempotent_prefix_and_oracle(
+            cps in prop::collection::vec(0u32..0x300, 0..180),
+            max in 0usize..400,
+        ) {
+            let text: String = cps.into_iter().filter_map(char::from_u32).collect();
+            let oracle = |s: &str| -> String {
+                let normalized = s.replace("\r\n", "\n").replace('\r', "\n");
+                let mut out = String::new();
+                for ch in normalized.chars() {
+                    match ch {
+                        '\n' => out.push('\n'),
+                        '\t' => out.push_str("    "),
+                        c if c.is_control() => {}
+                        c => out.push(c),
+                    }
+                }
+                out
+            };
+            let full = oracle(&text);
+            let (out, truncated) = sanitize_paste(&text, max);
+            let sanitized = sanitize_paste(&text, usize::MAX).0;
+            prop_assert_eq!(sanitized.as_str(), full.as_str());
+            prop_assert_eq!(truncated, full.len() > max);
+            prop_assert!(out.len() <= max);
+            prop_assert!(full.starts_with(&out), "truncation must be a prefix");
+            prop_assert!(!out.chars().any(|c| c.is_control() && c != '\n'));
+            prop_assert!(!out.contains('\t') && !out.contains('\r'));
+            // Idempotence: re-sanitizing the output changes nothing.
+            let (again, again_trunc) = sanitize_paste(&out, usize::MAX);
+            prop_assert_eq!(&again, &out);
+            prop_assert!(!again_trunc);
+            if truncated {
+                prop_assert!(out.len() + 3 >= max, "truncation walks back at most one char");
+            }
+        }
+    }
+
+    #[test]
+    fn named_keys_and_space_roundtrip_through_label_and_parse() {
+        use crossterm::event::KeyCode;
+        let codes = [
+            KeyCode::Esc,
+            KeyCode::Enter,
+            KeyCode::Tab,
+            KeyCode::Backspace,
+            KeyCode::Delete,
+            KeyCode::Home,
+            KeyCode::End,
+            KeyCode::PageUp,
+            KeyCode::PageDown,
+            KeyCode::Up,
+            KeyCode::Down,
+            KeyCode::Left,
+            KeyCode::Right,
+            KeyCode::F(1),
+            KeyCode::F(12),
+            KeyCode::Char(' '),
+        ];
+        for bits in 0u8..8 {
+            let mods = mods_from_bits(bits);
+            for code in codes {
+                let binding = (code, mods);
+                assert_eq!(
+                    parse_key_binding(&binding_label(&[binding])),
+                    Some(binding),
+                    "{binding:?}"
+                );
+                assert_eq!(
+                    normalize_key(crossterm::event::KeyEvent::new(code, mods)),
+                    binding,
+                    "{binding:?}"
+                );
+            }
+        }
+        // Uppercase Char folds under normalize_key; the split-on-'+' and
+        // bare-'f' exclusions from the property above are real:
+        assert_eq!(parse_key_binding("f"), None);
+        assert_eq!(parse_key_binding("ctrl++"), None);
+    }
+
+    #[test]
+    fn base64_known_vectors() {
+        // RFC 4648 vectors plus edge bytes; no decode fn exists in the crate.
+        let vectors: &[(&[u8], &str)] = &[
+            (b"", ""),
+            (b"f", "Zg=="),
+            (b"fo", "Zm8="),
+            (b"foo", "Zm9v"),
+            (b"foob", "Zm9vYg=="),
+            (b"fooba", "Zm9vYmE="),
+            (b"foobar", "Zm9vYmFy"),
+            (b"hello", "aGVsbG8="),
+            (b"\x00", "AA=="),
+            (b"\xff\xff\xff", "////"),
+        ];
+        for (raw, enc) in vectors {
+            assert_eq!(base64_encode(raw), *enc, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn kill_ring_insert_breaks_accumulation() {
+        let mut c = Composer::default();
+        c.text = "one two".to_string();
+        c.cursor = c.text.len();
+        c.delete_word_back();
+        assert_eq!(c.kill_ring, vec!["two".to_string()]);
+        c.insert("Z"); // an intervening edit breaks the kill sequence
+        c.delete_word_back();
+        assert_eq!(c.kill_ring, vec!["Z".to_string(), "two".to_string()]);
+    }
+
+    #[test]
+    fn yank_pop_without_yank_or_single_entry_is_a_noop() {
+        let mut c = Composer::default();
+        c.yank_pop();
+        assert!(c.text.is_empty());
+        c.kill_ring = vec!["only".to_string()];
+        c.yank_pop(); // no preceding yank: nothing to replace
+        assert!(c.text.is_empty());
+        c.yank();
+        assert_eq!(c.text, "only");
+        c.yank_pop(); // single entry: nowhere to cycle to
+        assert_eq!(c.text, "only");
+    }
+
+    // --- §8 chat queue semantics (deterministic) ---------------------------
+    //
+    // A ConvRun stands in for a Running flow: handle_key guards the
+    // follow-up branch with `run.is_some() || conv.is_some()`, and building
+    // a real Running requires a FlowDone/AgentCtx thread, which is far
+    // heavier than the branch under test.
+
+    fn spawn_test_conv(ui: &mut Ui) -> Arc<AtomicBool> {
+        let (_tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let abort = Arc::new(AtomicBool::new(false));
+        ui.conv = Some(ConvRun {
+            rx,
+            abort: abort.clone(),
+            _thread: std::thread::spawn(|| {}),
+        });
+        abort
+    }
+
+    fn handle_test_key(ui: &mut Ui, key: crossterm::event::KeyEvent) -> bool {
+        let config = Config::load().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        handle_key(ui, key, &config, rt.handle()).unwrap()
+    }
+
+    #[test]
+    fn alt_enter_while_running_queues_follow_up_not_steering() {
+        let mut ui = test_ui();
+        let _abort = spawn_test_conv(&mut ui);
+        ui.composer.insert("ship the follow-up");
+        let quit = handle_test_key(
+            &mut ui,
+            crossterm::event::KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT),
+        );
+        assert!(!quit);
+        assert_eq!(ui.follow_up, vec!["ship the follow-up".to_string()]);
+        assert_eq!(
+            ui.queue_counts(),
+            (0, 1),
+            "follow-up queued, steering untouched"
+        );
+        assert!(
+            ui.composer.text.is_empty(),
+            "composer was submitted into the queue"
+        );
+    }
+
+    #[test]
+    fn dequeue_restores_queued_messages_to_editor() {
+        // Empty editor: queued lines land verbatim, joined by a blank line.
+        let mut ui = test_ui();
+        let _abort = spawn_test_conv(&mut ui);
+        ui.follow_up = vec!["first queued".to_string(), "second\nmulti-line".to_string()];
+        let quit = handle_test_key(
+            &mut ui,
+            crossterm::event::KeyEvent::new(KeyCode::Up, KeyModifiers::ALT),
+        );
+        assert!(!quit);
+        assert_eq!(ui.composer.text, "first queued\n\nsecond\nmulti-line");
+        assert!(ui.follow_up.is_empty());
+        assert_eq!(ui.queue_counts(), (0, 0));
+
+        // Non-empty editor: existing draft is preserved ahead of the queues.
+        let mut ui = test_ui();
+        let _abort = spawn_test_conv(&mut ui);
+        ui.composer.insert("draft in editor");
+        ui.follow_up = vec!["queued one".to_string()];
+        ui.restore_queues_to_editor();
+        assert_eq!(ui.composer.text, "draft in editor\n\nqueued one");
+        assert!(ui.follow_up.is_empty());
+    }
+
+    #[test]
+    fn dequeue_with_empty_queues_leaves_editor_untouched() {
+        let mut ui = test_ui();
+        ui.composer.insert("untouched");
+        let quit = handle_test_key(
+            &mut ui,
+            crossterm::event::KeyEvent::new(KeyCode::Up, KeyModifiers::ALT),
+        );
+        assert!(!quit);
+        assert_eq!(ui.composer.text, "untouched");
+        assert_eq!(ui.restore_queues_to_editor(), 0);
+        assert_eq!(ui.composer.text, "untouched");
+    }
+
+    #[test]
+    fn abort_with_restore_preserves_queued_strings_exactly() {
+        let mut ui = test_ui();
+        let abort = spawn_test_conv(&mut ui);
+        ui.follow_up = vec![
+            "alpha  spaced".to_string(),
+            "bé 🚀\nsecond line".to_string(),
+        ];
+        ui.composer.insert("existing draft");
+        ui.abort_with_restore();
+        assert_eq!(
+            ui.composer.text,
+            "existing draft\n\nalpha  spaced\n\nbé 🚀\nsecond line"
+        );
+        assert!(ui.follow_up.is_empty());
+        assert!(abort.load(Ordering::Relaxed), "abort flag must be set");
+
+        // Empty editor: the queued strings alone, verbatim.
+        let mut ui = test_ui();
+        let _abort = spawn_test_conv(&mut ui);
+        ui.follow_up = vec!["only".to_string()];
+        ui.abort_with_restore();
+        assert_eq!(ui.composer.text, "only");
+        assert!(ui.follow_up.is_empty());
     }
 }

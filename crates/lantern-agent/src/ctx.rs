@@ -7,7 +7,9 @@ use lantern_core::config::{Config, EmbedMode};
 use lantern_core::scope::Scope;
 use lantern_core::storage::Db;
 use lantern_llm::embed::{Embedder, NoEmbedder, OllamaEmbedder};
-use lantern_llm::provider::{ChatProvider, ChatReply, ChatRequest, Effort, Message, Usage};
+use lantern_llm::provider::{
+    ChatProvider, ChatReply, ChatRequest, Effort, Message, StreamEvent, StreamSink, Usage,
+};
 use lantern_tools::ctx::ToolCtx;
 use lantern_tools::memory::Memory;
 use lantern_tools::registry::Registry;
@@ -261,6 +263,77 @@ impl AgentCtx {
         }
     }
 
+    /// Streaming twin of `chat`: deltas go to `sink` as they arrive and the
+    /// complete reply is counted exactly once, on success. A failed attempt
+    /// is retried only when it emitted no delta yet — replaying a retry
+    /// after partial text reached the operator would duplicate output, the
+    /// same reason reference omits a failed attempt from the projection instead of
+    /// re-sending it.
+    pub async fn chat_streaming(
+        &self,
+        mut request: ChatRequest,
+        sink: StreamSink,
+    ) -> anyhow::Result<ChatReply> {
+        if request.effort.is_none() {
+            request.effort = self.effort();
+        }
+        let emitted = Arc::new(AtomicU64::new(0));
+        let wrapped: StreamSink = {
+            let emitted = emitted.clone();
+            Arc::new(move |ev: StreamEvent| {
+                emitted.fetch_add(1, Ordering::Relaxed);
+                sink(ev);
+            })
+        };
+        let mut attempt = 0u32;
+        loop {
+            match self
+                .provider
+                .chat_stream(request.clone(), wrapped.clone())
+                .await
+            {
+                Ok(reply) => {
+                    if let Some(u) = reply.usage {
+                        self.counters.usage(u);
+                    }
+                    return Ok(reply);
+                }
+                Err(e) => {
+                    attempt = attempt.saturating_add(1);
+                    let already_streamed = emitted.load(Ordering::Relaxed) > 0;
+                    if already_streamed
+                        || attempt >= self.retry.attempts.max(1)
+                        || !crate::router::is_transient(&format!("{e:#}"))
+                    {
+                        return Err(e);
+                    }
+                    tracing::warn!(
+                        attempt,
+                        error = %e,
+                        delay_ms = self.retry.delay_ms(attempt),
+                        "model stream failed before first delta; retrying"
+                    );
+                    self.retry.wait(attempt).await;
+                }
+            }
+        }
+    }
+
+    /// `chat_streaming` with role-based model routing applied first.
+    pub async fn chat_class_streaming(
+        &self,
+        class: crate::router::CallClass,
+        mut request: ChatRequest,
+        sink: StreamSink,
+    ) -> anyhow::Result<ChatReply> {
+        if request.model.is_none() {
+            if let Some(model) = self.route(class) {
+                request.model = Some(model.to_string());
+            }
+        }
+        self.chat_streaming(request, sink).await
+    }
+
     /// One-shot completion for the planning and reflection phases.
     ///
     /// A reasoning model spends the completion budget thinking before it
@@ -275,9 +348,10 @@ impl AgentCtx {
                 .chat_class(
                     crate::router::CallClass::Plan,
                     lantern_llm::provider::ChatRequest::new(vec![
-                        lantern_llm::provider::Message::system(
-                            "You are Lantern, a security assessment planner. Answer concisely.",
-                        ),
+                        lantern_llm::provider::Message::system(format!(
+                            "{} Answer concisely.",
+                            crate::prompts::identity_preamble()
+                        )),
                         lantern_llm::provider::Message::user(prompt),
                     ])
                     .max_tokens(budget),
@@ -321,9 +395,10 @@ impl AgentCtx {
                 .chat_class(
                     crate::router::CallClass::Plan,
                     ChatRequest::new(vec![
-                        Message::system(
-                            "You are Lantern. Reply with exactly one JSON object and nothing else.",
-                        ),
+                        Message::system(format!(
+                            "{} Reply with exactly one JSON object and nothing else.",
+                            crate::prompts::identity_preamble()
+                        )),
                         Message::user(ask),
                     ])
                     .max_tokens(max_tokens)

@@ -352,10 +352,64 @@ impl ChatReply {
     }
 }
 
+/// One incremental piece of a streaming reply. Providers that support SSE
+/// emit these as the tokens arrive; the default trait implementation replays
+/// a complete reply as one text delta, so callers can always drive a live
+/// display without knowing which backend answered.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StreamEvent {
+    /// Assistant text fragment, in arrival order.
+    TextDelta(String),
+    /// Reasoning/thinking fragment kept apart from the answer text.
+    ThinkingDelta(String),
+    /// A tool call is being assembled: `args_fragment` is the newest piece of
+    /// its JSON argument string (empty on the first fragment, which carries
+    /// the id and name).
+    ToolCallDelta {
+        index: usize,
+        id: String,
+        name: String,
+        args_fragment: String,
+    },
+}
+
+/// Where streaming deltas go. Synchronous like `ProgressSink` in
+/// lantern-agent: the provider calls it inline as chunks land.
+pub type StreamSink = std::sync::Arc<dyn Fn(StreamEvent) + Send + Sync>;
+
 /// Implemented by every generation backend.
 pub trait ChatProvider: Send + Sync {
     fn name(&self) -> &str;
     fn chat<'a>(&'a self, request: ChatRequest) -> BoxFuture<'a, anyhow::Result<ChatReply>>;
+    /// Streaming form of `chat`: invokes `sink` per delta as the reply is
+    /// generated, then resolves with the same complete `ChatReply` `chat`
+    /// would have returned. The default replays `chat`'s result as deltas.
+    fn chat_stream<'a>(
+        &'a self,
+        request: ChatRequest,
+        sink: StreamSink,
+    ) -> BoxFuture<'a, anyhow::Result<ChatReply>> {
+        Box::pin(async move {
+            let reply = self.chat(request).await?;
+            if !reply.message.content.is_empty() {
+                sink(StreamEvent::TextDelta(reply.message.content.clone()));
+            }
+            if let Some(reasoning) = &reply.message.reasoning_content {
+                if !reasoning.is_empty() {
+                    sink(StreamEvent::ThinkingDelta(reasoning.clone()));
+                }
+            }
+            for (index, call) in reply.message.tool_calls.iter().enumerate() {
+                sink(StreamEvent::ToolCallDelta {
+                    index,
+                    id: call.id.clone(),
+                    name: call.name.clone(),
+                    args_fragment: call.arguments.clone(),
+                });
+            }
+            Ok(reply)
+        })
+    }
     /// Switch the model for subsequent calls. Providers that cannot do it at
     /// runtime keep the configured model; `/model` reports the truth.
     fn set_model(&self, _model: &str) {}
