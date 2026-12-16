@@ -1,0 +1,41 @@
+# Tanzania bank penetration scope — prepared 2026-12-16
+# Run only under written authorization / rules of engagement for each institution.
+# Import: lantern scope import engagements/tanzania-banks.txt  (or pass --scope)
+# Each line: Institution | apex scope | portal hosts
+absa.co.tz, *.absa.co.tz, online.absa.co.tz
+accessbank.co.tz, *.accessbank.co.tz
+acbbank.co.tz, *.acbbank.co.tz
+amanabank.co.tz, *.amanabank.co.tz
+azaniabank.co.tz, *.azaniabank.co.tz
+boatanzania.co.tz, *.boatanzania.co.tz
+bankofbaroda.co.tz, *.bankofbaroda.co.tz, intl.bobibanking.com
+boitanzania.co.tz, *.boitanzania.co.tz
+chinadashengbank.co.tz, *.chinadashengbank.co.tz
+citigroup.com, *.citigroup.com
+coopbank.co.tz, *.coopbank.co.tz
+crdbbank.co.tz, *.crdbbank.co.tz
+dcb.co.tz, *.dcb.co.tz
+diamondtrust.co.tz, *.diamondtrust.co.tz
+ecobank.com, *.ecobank.com
+tz.equitybankgroup.com, *.equitybankgroup.com
+eximbank.co.tz, *.eximbank.co.tz, myeximbusiness.eximbank-km.com
+gtbank.co.tz, *.gtbank.co.tz
+habibafricanbank.co.tz, *.habibafricanbank.co.tz
+imbank.co.tz, *.imbank.co.tz
+icbank.co.tz, *.icbank.co.tz
+kcbbank.co.tz, *.kcbbank.co.tz
+letshego.com, *.letshego.com
+maendeleobank.co.tz, *.maendeleobank.co.tz
+mkombozibank.co.tz, *.mkombozibank.co.tz
+mucoba.co.tz, *.mucoba.co.tz
+mcb.co.tz, *.mcb.co.tz
+mhbbank.co.tz, *.mhbbank.co.tz
+nbc.co.tz, *.nbc.co.tz
+nmbbank.co.tz, *.nmbbank.co.tz
+ncbagroup.co.tz, *.ncbagroup.co.tz
+pbzbank.co.tz, *.pbzbank.co.tz
+stanbicbank.co.tz, *.stanbicbank.co.tz
+sc.com, *.sc.com
+tcbbank.co.tz, *.tcbbank.co.tz
+uchumibank.co.tz, *.uchumibank.co.tz
+ubatanzania.co.tz, *.ubatanzania.co.tz, ibank.ubagroup.com

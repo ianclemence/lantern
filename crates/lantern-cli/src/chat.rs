@@ -1629,7 +1629,7 @@ struct Ui {
     search: Option<SearchState>,
     /// Tool-output expansion (ctrl+o) and thinking visibility (ctrl+t) toggles.
     tools_expanded: bool,
-    hide_thinking: bool,
+    thinking_expanded: bool,
     /// Sidebar visible on request (/sidebar) or very wide terminals; the
     /// reference default is a single full-width transcript column.
     sidebar: bool,
@@ -1641,6 +1641,10 @@ struct Ui {
     pending_suspend: bool,
     /// True while reasoning deltas append to the open thinking block.
     streaming_thinking: bool,
+    /// Open streaming blocks by (tag, thinking): entry index per actor, so
+    /// interleaved workers each keep one growing block instead of
+    /// fragmenting into a new row at every tag switch.
+    stream_blocks: std::collections::HashMap<String, usize>,
     /// Data root for keybindings/history persistence.
     history_root: std::path::PathBuf,
     /// Cached working-directory file list for `@` mentions.
@@ -1734,13 +1738,14 @@ impl Ui {
             conv: None,
             search: None,
             tools_expanded: false,
-            hide_thinking: false,
+            thinking_expanded: false,
             sidebar: false,
             last_ctrl_c: None,
             last_escape: None,
             pending_external: false,
             pending_suspend: false,
             streaming_thinking: false,
+            stream_blocks: std::collections::HashMap::new(),
             history_root: config.paths.root.clone(),
             files: None,
             file_match_cache: None,
@@ -1778,87 +1783,102 @@ impl Ui {
     fn seal_stream(&mut self) {
         self.streaming = false;
         self.streaming_thinking = false;
+        self.stream_blocks.clear();
     }
 
     /// Append a model step's text to the current assistant block, starting one
     /// when there is no open block. This is the transcript's streaming seam.
+    fn stream_block_index(&mut self, tag: &str, thinking: bool, kind: Kind) -> usize {
+        let key = format!("{tag}|{}", u8::from(thinking));
+        if let Some(&idx) = self.stream_blocks.get(&key) {
+            if let Some(e) = self.entries.get(idx) {
+                if e.kind == kind && e.tag.as_deref() == Some(tag) {
+                    return idx;
+                }
+            }
+        }
+        let idx = self.entries.len();
+        self.stream_blocks.insert(key, idx);
+        idx
+    }
+
     fn stream_text(&mut self, role: &str, text: &str) {
         let text = text.trim();
         if text.is_empty() {
             return;
         }
-        if self.streaming {
-            if let Some(last) = self.entries.last_mut() {
-                if last.kind == Kind::Assistant && last.tag.as_deref() == Some(role) {
-                    if !last.text.is_empty() {
-                        last.text.push('\n');
-                    }
-                    last.text.push_str(text);
-                    self.follow = true;
-                    return;
+        let idx = self.stream_block_index(role, false, Kind::Assistant);
+        if let Some(entry) = self.entries.get_mut(idx) {
+            if matches!(entry.kind, Kind::Assistant) && entry.tag.as_deref() == Some(role) {
+                if !entry.text.is_empty() {
+                    entry.text.push('\n');
                 }
+                entry.text.push_str(text);
+                self.follow = true;
+                self.streaming = true;
+                return;
             }
         }
         self.push(Kind::Assistant, text);
         if let Some(entry) = self.entries.last_mut() {
             entry.tag = Some(role.to_string());
         }
+        // Re-key after push: ring trims may have shifted indices.
+        self.stream_blocks
+            .insert(format!("{role}|0"), self.entries.len() - 1);
         self.streaming = true;
     }
 
-    /// Append one live provider delta. Text deltas extend the open
-    /// assistant block verbatim (no separator: token boundaries are not
-    /// word boundaries); thinking deltas extend the open thinking block.
+    /// Append one live provider delta to its actor's open block (per-tag
+    /// map above). Text deltas extend verbatim (no separator: token
+    /// boundaries are not word boundaries); thinking deltas extend the
+    /// actor's thinking block, rendered collapsed unless expanded.
     fn stream_delta(&mut self, tag: &str, thinking: bool, delta: &str) {
         if delta.is_empty() {
             return;
         }
-        if thinking {
-            if self.streaming_thinking {
-                if let Some(last) = self.entries.last_mut() {
-                    if last.kind == Kind::Thinking && last.tag.as_deref() == Some(tag) {
-                        last.text.push_str(delta);
-                        self.follow = true;
-                        return;
-                    }
+        let kind = if thinking {
+            Kind::Thinking
+        } else {
+            Kind::Assistant
+        };
+        let idx = self.stream_block_index(tag, thinking, kind);
+        if let Some(entry) = self.entries.get_mut(idx) {
+            if entry.kind == kind && entry.tag.as_deref() == Some(tag) {
+                entry.text.push_str(delta);
+                self.follow = true;
+                if thinking {
+                    self.streaming_thinking = true;
+                } else {
+                    self.streaming = true;
                 }
-            }
-            self.push(Kind::Thinking, delta.to_string());
-            if let Some(entry) = self.entries.last_mut() {
-                entry.tag = Some(tag.to_string());
-            }
-            self.streaming_thinking = true;
-            self.streaming = false;
-            return;
-        }
-        self.streaming_thinking = false;
-        if self.streaming {
-            if let Some(last) = self.entries.last_mut() {
-                if last.kind == Kind::Assistant && last.tag.as_deref() == Some(tag) {
-                    last.text.push_str(delta);
-                    self.follow = true;
-                    return;
-                }
+                return;
             }
         }
-        self.push(Kind::Assistant, delta.to_string());
+        self.push(kind, delta.to_string());
         if let Some(entry) = self.entries.last_mut() {
             entry.tag = Some(tag.to_string());
         }
-        self.streaming = true;
+        self.stream_blocks.insert(
+            format!("{tag}|{}", u8::from(thinking)),
+            self.entries.len() - 1,
+        );
+        if thinking {
+            self.streaming_thinking = true;
+            self.streaming = false;
+        } else {
+            self.streaming = true;
+        }
     }
 
     /// Close a streaming tool-call placeholder row in place (used when the
     /// call's execution path emits no `ToolStarted`, e.g. delegation).
     fn close_delta_placeholder(&mut self) {
-        if let Some(last) = self.entries.last_mut() {
-            if last.kind == Kind::Tool
-                && last.status == Status::Running
-                && last.tag.as_deref() == Some("delta")
-            {
-                last.status = Status::Done;
-                last.tag = None;
-            }
+        if let Some(entry) = self.entries.iter_mut().rev().find(|e| {
+            e.kind == Kind::Tool && e.status == Status::Running && e.tag.as_deref() == Some("delta")
+        }) {
+            entry.status = Status::Done;
+            entry.tag = None;
         }
     }
 
@@ -2107,16 +2127,23 @@ impl Ui {
         self.seal_stream();
         // A ToolCallDelta placeholder (tag = "delta") already shows this
         // call streaming in; execution replaces it instead of duplicating.
-        if let Some(last) = self.entries.last_mut() {
-            if last.kind == Kind::Tool
-                && last.status == Status::Running
-                && last.tag.as_deref() == Some("delta")
-            {
-                last.text = text.into();
-                last.tag = None;
-                self.follow = true;
-                return;
-            }
+        // Interleaved workers may have pushed other rows since, so scan
+        // back for the newest running placeholder instead of only the last.
+        let text = text.into();
+        let name = text.split_whitespace().next().unwrap_or("").to_string();
+        let placeholder = self.entries.iter_mut().rev().find(|e| {
+            e.kind == Kind::Tool
+                && e.status == Status::Running
+                && e.tag.as_deref() == Some("delta")
+                && (name.is_empty()
+                    || e.meta.tool.as_deref() == Some(name.as_str())
+                    || e.text.starts_with(name.as_str()))
+        });
+        if let Some(entry) = placeholder {
+            entry.text = text;
+            entry.tag = None;
+            self.follow = true;
+            return;
         }
         self.entries.push(Entry::running(Kind::Tool, text));
         while self.entries.len() > ENTRY_CAP {
@@ -2393,49 +2420,41 @@ impl Ui {
                     name,
                     args_fragment,
                 } => {
-                    self.seal_stream();
+                    // No seal_stream here: interleaved workers keep their own
+                    // open blocks (per-tag map); sealing per delta fragmented
+                    // every stream into one row per token chunk.
                     let is_placeholder = |e: &Entry| {
                         e.kind == Kind::Tool
                             && e.status == Status::Running
                             && e.tag.as_deref() == Some("delta")
                     };
-                    let switch = self
-                        .entries
-                        .last()
-                        .map(|e| {
-                            is_placeholder(e)
-                                && !name.is_empty()
-                                && e.meta.tool.as_deref().map(|t| t != name).unwrap_or(false)
-                        })
-                        .unwrap_or(false);
-                    if switch {
-                        // A second call is streaming in: close the first row in
-                        // place instead of merging two calls into one (X2).
-                        if let Some(last) = self.entries.last_mut() {
-                            last.status = Status::Done;
-                            last.tag = None;
+                    let found = self.entries.iter_mut().rev().take(16).find(|e| {
+                        is_placeholder(e)
+                            && (name.is_empty()
+                                || e.meta.tool.as_deref() == Some(name.as_str())
+                                || e.text.starts_with(name.as_str()))
+                    });
+                    if let Some(entry) = found {
+                        if entry.meta.tool.is_none() && !name.is_empty() {
+                            entry.meta.tool = Some(name.clone());
                         }
-                    }
-                    let placeholder = self.entries.last().map(is_placeholder).unwrap_or(false);
-                    if placeholder {
-                        if let Some(last) = self.entries.last_mut() {
-                            if last.meta.tool.is_none() && !name.is_empty() {
-                                last.meta.tool = Some(name.clone());
+                        entry.text.push_str(&args_fragment);
+                        entry.text = clip(&entry.text, 160);
+                    } else {
+                        // A different call's placeholder is still open: close it
+                        // in place instead of merging two calls into one row.
+                        self.close_delta_placeholder();
+                        if !name.is_empty() {
+                            let mut entry = Entry::running(
+                                Kind::Tool,
+                                format!("{name}  {}", clip(&args_fragment, 120)),
+                            );
+                            entry.tag = Some("delta".into());
+                            entry.meta.tool = Some(name.clone());
+                            self.entries.push(entry);
+                            while self.entries.len() > ENTRY_CAP {
+                                self.entries.remove(0);
                             }
-                            last.text.push_str(&args_fragment);
-                            let clipped = clip(&last.text, 160);
-                            last.text = clipped;
-                        }
-                    } else if !name.is_empty() {
-                        let mut entry = Entry::running(
-                            Kind::Tool,
-                            format!("{name}  {}", clip(&args_fragment, 120)),
-                        );
-                        entry.tag = Some("delta".into());
-                        entry.meta.tool = Some(name.clone());
-                        self.entries.push(entry);
-                        while self.entries.len() > ENTRY_CAP {
-                            self.entries.remove(0);
                         }
                     }
                     self.follow = true;
@@ -4119,10 +4138,14 @@ fn wrap_entries(ui: &Ui, width: usize, compact: bool, hashes: Vec<u64>) -> WrapC
     let mut pieces = Vec::with_capacity(ui.entries.len());
     let mut blank_after = Vec::with_capacity(ui.entries.len());
     for entry in &ui.entries {
-        let entry_pieces =
-            wrap_shown_entry(entry, ui.tools_expanded, body_w, compact, ui.hide_thinking);
-        let blank = !matches!(entry.kind, Kind::Tool)
-            && !(ui.hide_thinking && entry.kind == Kind::Thinking);
+        let entry_pieces = wrap_shown_entry(
+            entry,
+            ui.tools_expanded,
+            body_w,
+            compact,
+            ui.thinking_expanded,
+        );
+        let blank = !matches!(entry.kind, Kind::Tool);
         pieces.push(entry_pieces);
         blank_after.push(blank);
     }
@@ -4149,7 +4172,7 @@ fn refresh_cache(
     body_w: usize,
     compact: bool,
     hashes: &[u64],
-    hide_thinking: bool,
+    thinking_expanded: bool,
     tools_expanded: bool,
 ) -> Option<usize> {
     if cache.body_w != body_w || cache.compact != compact {
@@ -4162,9 +4185,9 @@ fn refresh_cache(
     // Append-only: the common streaming case.
     if hashes.len() >= old_len && hashes[..old_len] == cache.hashes[..] {
         for entry in entries.iter().skip(old_len) {
-            let pieces = wrap_shown_entry(entry, tools_expanded, body_w, compact, hide_thinking);
-            let blank = !matches!(entry.kind, Kind::Tool)
-                && !(hide_thinking && entry.kind == Kind::Thinking);
+            let pieces =
+                wrap_shown_entry(entry, tools_expanded, body_w, compact, thinking_expanded);
+            let blank = !matches!(entry.kind, Kind::Tool);
             cache.pieces.push(pieces);
             cache.blank_after.push(blank);
         }
@@ -4182,9 +4205,9 @@ fn refresh_cache(
         cache.blank_after.remove(0);
         cache.hashes.remove(0);
         if let Some(entry) = entries.last() {
-            let pieces = wrap_shown_entry(entry, tools_expanded, body_w, compact, hide_thinking);
-            let blank = !matches!(entry.kind, Kind::Tool)
-                && !(hide_thinking && entry.kind == Kind::Thinking);
+            let pieces =
+                wrap_shown_entry(entry, tools_expanded, body_w, compact, thinking_expanded);
+            let blank = !matches!(entry.kind, Kind::Tool);
             cache.pieces.push(pieces);
             cache.blank_after.push(blank);
         }
@@ -4206,9 +4229,8 @@ fn refresh_cache(
             for idx in changed {
                 let entry = &entries[idx];
                 cache.pieces[idx] =
-                    wrap_shown_entry(entry, tools_expanded, body_w, compact, hide_thinking);
-                cache.blank_after[idx] = !matches!(entry.kind, Kind::Tool)
-                    && !(hide_thinking && entry.kind == Kind::Thinking);
+                    wrap_shown_entry(entry, tools_expanded, body_w, compact, thinking_expanded);
+                cache.blank_after[idx] = !matches!(entry.kind, Kind::Tool);
             }
             cache.hashes = hashes.to_vec();
             cache.total = cache_total(cache);
@@ -4231,7 +4253,7 @@ fn transcript_total(ui: &mut Ui, width: usize, compact: bool) -> usize {
                 body_w,
                 compact,
                 &hashes,
-                ui.hide_thinking,
+                ui.thinking_expanded,
                 ui.tools_expanded,
             ) {
                 return total;
@@ -4418,26 +4440,34 @@ fn wrap_shown_entry(
     expanded: bool,
     body_w: usize,
     compact: bool,
-    hide_thinking: bool,
+    thinking_expanded: bool,
 ) -> Vec<StyledLine> {
     if expanded {
         if let Some(full) = &entry.full {
             let mut owned = entry.clone();
             owned.text = full.clone();
-            return wrap_entry_text(&owned, body_w, compact, hide_thinking);
+            return wrap_entry_text(&owned, body_w, compact, thinking_expanded);
         }
     }
-    wrap_entry_text(entry, body_w, compact, hide_thinking)
+    wrap_entry_text(entry, body_w, compact, thinking_expanded)
 }
 
 fn wrap_entry_text(
     entry: &Entry,
     body_w: usize,
     _compact: bool,
-    hide_thinking: bool,
+    thinking_expanded: bool,
 ) -> Vec<StyledLine> {
-    if hide_thinking && entry.kind == Kind::Thinking {
-        return Vec::new();
+    if entry.kind == Kind::Thinking && !thinking_expanded {
+        // Collapsed reasoning: one quiet line per block while streaming;
+        // ctrl+t expands. Flooding the transcript with raw chain-of-thought
+        // was the main streaming visual defect on narrow terminals.
+        return vec![StyledLine {
+            spans: vec![Span::styled(
+                format!("thinking · {} chars", entry.text.len()),
+                Style::default().fg(DIM).add_modifier(Modifier::ITALIC),
+            )],
+        }];
     }
     // Model prose is markdown and gets the real renderer. User and system
     // lines stay literal: a tool name or a header value must never be
@@ -4641,11 +4671,8 @@ fn transcript_lines(ui: &Ui, width: usize, compact: bool) -> Vec<Line<'static>> 
     let mut lines: Vec<Line<'static>> = Vec::new();
     let last_idx = ui.entries.len().saturating_sub(1);
     for (idx, entry) in ui.entries.iter().enumerate() {
-        if ui.hide_thinking && entry.kind == Kind::Thinking {
-            continue;
-        }
         let shown = display_entry(entry, ui.tools_expanded);
-        let pieces = wrap_entry_text(&shown, body_w, compact, ui.hide_thinking);
+        let pieces = wrap_entry_text(&shown, body_w, compact, ui.thinking_expanded);
         let n = pieces.len();
         for (i, piece) in pieces.iter().enumerate() {
             let mut line = build_entry_line(ui, &shown, piece, i == 0, body_w, compact);
@@ -6552,12 +6579,12 @@ fn handle_key(
             return Ok(false);
         }
         if kb.matches("app.thinking.toggle", key) {
-            ui.hide_thinking = !ui.hide_thinking;
+            ui.thinking_expanded = !ui.thinking_expanded;
             ui.wrap_cache = None;
-            ui.trail.push(if ui.hide_thinking {
-                "thinking hidden".into()
+            ui.trail.push(if ui.thinking_expanded {
+                "thinking expanded".into()
             } else {
-                "thinking shown".into()
+                "thinking collapsed".into()
             });
             return Ok(false);
         }

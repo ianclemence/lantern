@@ -286,6 +286,11 @@ pub fn system(
          - Respect rate limits. If a target returns 429/503 or resets connections,\n\
            back off and record it instead of escalating.\n\
          - Diagnose a failed call once, then switch tools or record the limitation.\n\
+          - Do not fetch `.js.map` sourcemaps by default: `js_analyze` reports the\
+            map URL without following it. Follow one only when exposed source is\
+            the objective.\
+          - One finding per (issue, asset): the same missing-header set on sibling\
+            assets is one observation recorded as facts, not a finding per host.\
          - Prefer evidence-capturing tools (http_request, http_probe, tls_inspect,\n\
            dns_lookup); point every finding at captured traffic when possible.\n\
          \n\
@@ -327,6 +332,10 @@ pub fn autonomous_contract() -> &'static str {
        another spelling, redirect, Host header, wildcard or related range.\n\
      - Work the intent, not the whole engagement: orient, choose the cheapest\n\
        evidence-producing call, observe, verify, record, conclude.\n\
+     - Do not fetch `.js.map` sourcemaps by default (`js_analyze` reports the URL\
+       without following it); follow one only when exposed source is the objective.\
+     - One finding per (issue, asset): the same missing-header set on sibling\
+       assets is a recorded fact, not a duplicate finding per host.\
      - Findings need positive evidence. A redirect, soft 404, default page, absent\n\
        banner, missing observation or limitation is not a vulnerability.\n\
      - No destructive writes, denial of service, high-volume brute force,\n\

@@ -385,32 +385,63 @@ pub fn build(db: &Db, flow_id: &str) -> anyhow::Result<String> {
 
     if !goals.is_empty() {
         s.push_str("## Goals\n\n");
-        s.push_str("| # | Status | Goal | Proof |\n|---|---|---|---|\n");
         for g in &goals {
             s.push_str(&format!(
-                "| {} | {} | {} | {} |\n",
+                "### Goal {} — {}\n\n**Status:** {}  \n**Goal:** {}\n",
                 g.id,
                 display_goal_status(&g.status),
-                g.text.replace('|', "/"),
-                g.proof.as_deref().unwrap_or("-").replace('|', "/")
+                display_goal_status(&g.status),
+                g.text.replace('|', "/")
             ));
+            match g.proof.as_deref().map(str::trim) {
+                Some(proof) if !proof.is_empty() => {
+                    s.push_str(&format!("\n{proof}\n"));
+                }
+                _ => s.push_str("\n_No proof recorded._\n"),
+            }
+            s.push('\n');
         }
-        s.push('\n');
     }
 
     if !assets.is_empty() {
         s.push_str("## Assets\n\n");
-        s.push_str("| ID | Kind | Value | Source |\n|---|---|---|---|\n");
+        // Grouped by kind with the noisy URL class capped: a full asset
+        // dump buries hosts/endpoints/technologies under probed URLs
+        // (including 404 probes) and makes the report unreadable.
+        const KIND_ORDER: &[&str] = &["host", "endpoint", "technology", "url"];
+        let mut kinds: Vec<&str> = KIND_ORDER
+            .iter()
+            .copied()
+            .filter(|k| assets.iter().any(|a| a.kind == *k))
+            .collect();
         for a in &assets {
-            s.push_str(&format!(
-                "| {} | {} | `{}` | {} |\n",
-                a.id,
-                a.kind,
-                a.value.replace('|', "/"),
-                a.source
-            ));
+            if !kinds.contains(&a.kind.as_str()) {
+                kinds.push(a.kind.as_str());
+            }
         }
-        s.push('\n');
+        for kind in kinds {
+            let mut mine: Vec<_> = assets.iter().filter(|a| a.kind == kind).collect();
+            mine.sort_by_key(|a| a.id);
+            mine.dedup_by(|a, b| a.value == b.value);
+            let cap = if kind == "url" { 25 } else { usize::MAX };
+            s.push_str(&format!("### {} ({})\n\n", kind, mine.len()));
+            s.push_str("| ID | Value | Source |\n|---|---|---|\n");
+            for a in mine.iter().take(cap) {
+                s.push_str(&format!(
+                    "| {} | `{}` | {} |\n",
+                    a.id,
+                    a.value.replace('|', "/"),
+                    a.source
+                ));
+            }
+            if mine.len() > cap {
+                s.push_str(&format!(
+                    "| … | *{} more not shown* | |\n",
+                    mine.len() - cap
+                ));
+            }
+            s.push('\n');
+        }
     }
 
     if !traffic.is_empty() {
