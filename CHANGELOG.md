@@ -4,6 +4,27 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.7.16] - 2026-12-16
+
+### Fixed
+
+- **Assessment prompts no longer fall through to conversational refusals.**
+  An instruction that reads as an assessment (offensive intent, a declared
+  contract, an engagement profile, or assessment vocabulary) but names no
+  inferable target now resolves its target from the session scope instead
+  of being handed to the plain-answer path, where the model could only ask
+  questions about scope it was never given. With neither a target nor any
+  scope host, the terminal itself says so in one line.
+- **Scope-from-file in chat.** A prompt token naming an existing file
+  (e.g. `engagements/tanzania-banks.txt`) loads its hosts into the session
+  scope automatically, and `@path` mentions expand inline with the file
+  contents, so a scope file dropped into a prompt works in one step.
+- **Stream overdraw while scrolled up.** Appending to an older worker
+  block repainted rows the operator was reading (garbled overlap).
+  Non-tail stream blocks are now sealed when the viewport is away from
+  the tail, fresh blocks open at the tail without forcing follow, and
+  appends no longer yank a scrolled-up viewport back to the bottom.
+
 ## [0.7.15] - 2026-12-16
 
 ### Fixed

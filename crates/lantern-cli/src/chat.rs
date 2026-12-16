@@ -1802,10 +1802,24 @@ impl Ui {
         idx
     }
 
+    /// Append a fresh stream block at the tail WITHOUT touching `follow`:
+    /// opening a block while the operator reads scrolled-up history must
+    /// not yank the viewport to the bottom.
+    fn push_stream_entry(&mut self, kind: Kind, text: String) {
+        self.entries.push(Entry::new(kind, text));
+        while self.entries.len() > ENTRY_CAP {
+            self.entries.remove(0);
+        }
+    }
+
     fn stream_text(&mut self, role: &str, text: &str) {
         let text = text.trim();
         if text.is_empty() {
             return;
+        }
+        if !self.follow {
+            let last = self.entries.len().saturating_sub(1);
+            self.stream_blocks.retain(|_, &mut idx| idx == last);
         }
         let idx = self.stream_block_index(role, false, Kind::Assistant);
         if let Some(entry) = self.entries.get_mut(idx) {
@@ -1814,12 +1828,11 @@ impl Ui {
                     entry.text.push('\n');
                 }
                 entry.text.push_str(text);
-                self.follow = true;
                 self.streaming = true;
                 return;
             }
         }
-        self.push(Kind::Assistant, text);
+        self.push_stream_entry(Kind::Assistant, text.to_string());
         if let Some(entry) = self.entries.last_mut() {
             entry.tag = Some(role.to_string());
         }
@@ -1837,6 +1850,14 @@ impl Ui {
         if delta.is_empty() {
             return;
         }
+        if !self.follow {
+            // Scrolled away from the tail: appending to an older block
+            // repaints rows the operator is reading (visible as garbled
+            // overdraw). Drop non-tail blocks so this delta opens a fresh
+            // block at the tail instead.
+            let last = self.entries.len().saturating_sub(1);
+            self.stream_blocks.retain(|_, &mut idx| idx == last);
+        }
         let kind = if thinking {
             Kind::Thinking
         } else {
@@ -1846,7 +1867,6 @@ impl Ui {
         if let Some(entry) = self.entries.get_mut(idx) {
             if entry.kind == kind && entry.tag.as_deref() == Some(tag) {
                 entry.text.push_str(delta);
-                self.follow = true;
                 if thinking {
                     self.streaming_thinking = true;
                 } else {
@@ -1855,7 +1875,7 @@ impl Ui {
                 return;
             }
         }
-        self.push(kind, delta.to_string());
+        self.push_stream_entry(kind, delta.to_string());
         if let Some(entry) = self.entries.last_mut() {
             entry.tag = Some(tag.to_string());
         }
@@ -5874,10 +5894,29 @@ fn start_flow(
     handle: tokio::runtime::Handle,
 ) {
     if !infer_route(ui, instruction) {
-        // No target named or inferred: answer conversationally (the reference's
-        // plain-prompt path) instead of bouncing the operator into setup.
-        start_conv(ui, config, instruction, handle);
-        return;
+        // No target named or inferred. An assessment-shaped instruction must
+        // never fall through to a conversational answer, where the model can
+        // only respond with questions about scope it was never given.
+        if looks_like_assessment(instruction) {
+            // Fall back to the first concrete host already in session scope
+            // (set via /scope or a scope file named in the prompt).
+            if let Some(host) = ui.session.scope.as_deref().and_then(first_scope_host) {
+                if ui.session.target.is_none() {
+                    ui.session.target = Some(host);
+                }
+            }
+        }
+        if !infer_route(ui, instruction) {
+            if looks_like_assessment(instruction) {
+                ui.notice(
+                    "no target in scope: name a host in the instruction, set one with /target, or mention a scope file by path",
+                );
+                return;
+            }
+            // Plain question: answer conversationally.
+            start_conv(ui, config, instruction, handle);
+            return;
+        }
     }
     let target = ui.session.target.clone().expect("infer_route filled it");
     let scope_spec = ui.session.scope.clone().expect("infer_route filled it");
@@ -7416,6 +7455,198 @@ fn handle_drag(ui: &mut Ui, column: u16, row: u16) {
     ui.composer.extend_to(byte);
 }
 
+/// Does this instruction read as an assessment (vs a plain question)?
+/// Used only for routing: assessment-shaped prompts must never fall
+/// through to the conversational path, where the model can only answer
+/// with questions about scope it was never given.
+fn looks_like_assessment(line: &str) -> bool {
+    let parsed = intent::parse_intent(line);
+    if parsed.wants_offensive
+        || !parsed.contract.target_list().is_empty()
+        || parsed.engagement_profile != intent::EngagementProfile::General
+    {
+        return true;
+    }
+    let lower = line.to_ascii_lowercase();
+    [
+        "penetration test",
+        "pentest",
+        "assess",
+        "audit",
+        "scan",
+        "vulnerab",
+        "attack surface",
+        "red team",
+        "sqli",
+        "sql injection",
+        "recon",
+    ]
+    .iter()
+    .any(|k| lower.contains(k))
+}
+
+/// First concrete host in a scope spec (`a.com, *.b.com` -> `a.com`).
+fn first_scope_host(scope: &str) -> Option<String> {
+    for part in scope.split(',') {
+        let raw = part.trim();
+        // CIDR ranges ("10.0.0.0/24") are scope entries but not a concrete
+        // host to target.
+        if raw.contains('/')
+            && raw
+                .rsplit('/')
+                .next()
+                .map(|m| !m.is_empty() && m.chars().all(|c| c.is_ascii_digit()))
+                .unwrap_or(false)
+            && !raw.contains("://")
+        {
+            continue;
+        }
+        let tok = raw.trim_start_matches("*.");
+        let tok = tok.split('/').next().unwrap_or(tok).trim();
+        if tok.contains('.') && !tok.contains('*') && !tok.contains(' ') {
+            return Some(tok.trim_end_matches('.').to_string());
+        }
+    }
+    None
+}
+
+/// Parse host-like tokens out of scope-file content: comments dropped,
+/// commas/whitespace are separators, URLs reduce to their host.
+fn hosts_from_scope_text(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or("");
+        for tok in line.split(|c: char| c == ',' || c.is_whitespace()) {
+            let tok = tok
+                .trim()
+                .trim_matches(|c| c == '`' || c == '"' || c == '\'');
+            if tok.is_empty() {
+                continue;
+            }
+            let host = if let Some(rest) = tok.split("://").nth(1) {
+                rest.split('/').next().unwrap_or(rest)
+            } else {
+                tok
+            };
+            let host = host.trim_end_matches('.');
+            let bare = host.trim_start_matches("*.");
+            if bare.contains('.')
+                && bare
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_')
+                && host.chars().all(|c| {
+                    c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '*' || c == '_'
+                })
+            {
+                let h = host.to_string();
+                if !out.contains(&h) {
+                    out.push(h);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Interpret a prompt token as a local file path when the file exists.
+fn existing_file_token(tok: &str) -> Option<std::path::PathBuf> {
+    let clean = tok
+        .trim()
+        .trim_start_matches('@')
+        .trim_matches(|c| c == '"' || c == '\'' || c == '`')
+        .trim_end_matches(|c| c == ',' || c == ';' || c == ':' || c == ')' || c == ']');
+    if clean.is_empty() || clean.len() > 512 {
+        return None;
+    }
+    let path = if let Some(rest) = clean.strip_prefix("~/") {
+        std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(rest))?
+    } else {
+        std::path::PathBuf::from(clean)
+    };
+    if path.is_file() {
+        Some(path)
+    } else {
+        None
+    }
+}
+
+/// Union hosts from a scope file into the session scope. Returns how many
+/// new entries were added.
+fn load_scope_file(ui: &mut Ui, path: &std::path::Path) -> usize {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return 0;
+    };
+    if text.len() > 512 * 1024 {
+        return 0;
+    }
+    let hosts = hosts_from_scope_text(&text);
+    if hosts.is_empty() {
+        return 0;
+    }
+    let mut have: Vec<String> = ui
+        .session
+        .scope
+        .as_deref()
+        .unwrap_or("")
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let mut added = 0;
+    for h in hosts {
+        if !have.contains(&h) {
+            have.push(h);
+            added += 1;
+        }
+    }
+    if added > 0 {
+        ui.session.scope = Some(have.join(", "));
+    }
+    added
+}
+
+/// Prepare a submitted line before routing:
+/// - bare tokens naming an existing file whose content parses as hosts are
+///   loaded into the session scope (a scope file named in the prompt);
+/// - `@path` mentions of existing files are expanded inline with their
+///   contents (clipped), so the model sees what the operator pointed at.
+fn prepare_prompt_files(ui: &mut Ui, line: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut scope_notice: Option<String> = None;
+    for tok in line.split_whitespace() {
+        let mention = tok.starts_with('@');
+        if let Some(path) = existing_file_token(tok) {
+            if mention {
+                if let Ok(text) = std::fs::read_to_string(&path) {
+                    let clipped: String = text.chars().take(8_000).collect();
+                    out.push(format!("[file {}]\n{clipped}", path.display()));
+                    continue;
+                }
+            } else {
+                let added = load_scope_file(ui, &path);
+                if added > 0 {
+                    scope_notice = Some(format!(
+                        "scope: +{added} host(s) from {} (total {})",
+                        path.display(),
+                        ui.session
+                            .scope
+                            .as_deref()
+                            .unwrap_or("")
+                            .split(',')
+                            .filter(|s| !s.trim().is_empty())
+                            .count()
+                    ));
+                }
+            }
+        }
+        out.push(tok.to_string());
+    }
+    if let Some(note) = scope_notice {
+        ui.notice(note);
+    }
+    out.join(" ")
+}
+
 fn submit_instruction(
     ui: &mut Ui,
     config: &Config,
@@ -7434,6 +7665,7 @@ fn submit_instruction(
         line.push_str(&ui.bash_context.join("\n"));
         ui.bash_context.clear();
     }
+    let line = prepare_prompt_files(ui, &line);
     if ui.session_row.title == "Untitled" || ui.session_row.title.trim().is_empty() {
         ui.session_row.title = clip(&line, 60);
     }
@@ -9492,5 +9724,103 @@ mod tests {
         ui.abort_with_restore();
         assert_eq!(ui.composer.text, "only");
         assert!(ui.follow_up.is_empty());
+    }
+
+    #[test]
+    fn scope_file_hosts_load_into_session_scope() {
+        let dir = std::env::temp_dir().join(format!("lantern-scope-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("scope.txt");
+        std::fs::write(
+            &path,
+            "# comment line\nabsa.co.tz, *.absa.co.tz\nhttps://online.absa.co.tz/login\ncrdbbank.co.tz, crdbbank.co.tz\n",
+        )
+        .unwrap();
+        let mut ui = test_ui();
+        ui.session.scope = Some("example.com".into());
+        let added = load_scope_file(&mut ui, &path);
+        assert_eq!(added, 4, "absa apex+wildcard, online host, crdb (deduped)");
+        let scope = ui.session.scope.clone().unwrap();
+        assert!(
+            scope.contains("example.com"),
+            "existing scope kept: {scope}"
+        );
+        assert!(scope.contains("*.absa.co.tz"), "wildcard kept: {scope}");
+        assert!(
+            scope.contains("online.absa.co.tz"),
+            "url reduced to host: {scope}"
+        );
+        assert_eq!(
+            load_scope_file(&mut ui, &path),
+            0,
+            "second load adds nothing"
+        );
+    }
+
+    #[test]
+    fn bare_path_in_prompt_loads_scope_and_at_mention_expands() {
+        let dir = std::env::temp_dir().join(format!("lantern-scope-test2-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let scope_path = dir.join("banks.txt");
+        std::fs::write(&scope_path, "crdbbank.co.tz, *.crdbbank.co.tz\n").unwrap();
+        let note_path = dir.join("note.md");
+        std::fs::write(&note_path, "follow the money").unwrap();
+        let mut ui = test_ui();
+        let line = format!(
+            "pentest {} and read @{}",
+            scope_path.display(),
+            note_path.display()
+        );
+        let prepared = prepare_prompt_files(&mut ui, &line);
+        assert!(
+            ui.session
+                .scope
+                .as_deref()
+                .unwrap_or("")
+                .contains("crdbbank.co.tz"),
+            "scope loaded from bare path mention"
+        );
+        assert!(
+            prepared.contains("follow the money"),
+            "@file expanded inline: {prepared}"
+        );
+        assert!(prepared.contains(&format!("[file {}]", note_path.display())));
+    }
+
+    #[test]
+    fn assessment_shaped_prompts_are_not_conversational() {
+        assert!(looks_like_assessment(
+            "full penetration test across the banks in scope"
+        ));
+        assert!(looks_like_assessment("audit example.com"));
+        assert!(looks_like_assessment("run SQLi validation on the login"));
+        assert!(!looks_like_assessment("explain what DNS is"));
+        assert!(!looks_like_assessment("hello there"));
+    }
+
+    #[test]
+    fn scope_fallback_target_comes_from_session_scope() {
+        assert_eq!(
+            first_scope_host("*.absa.co.tz, absa.co.tz").as_deref(),
+            Some("absa.co.tz")
+        );
+        assert_eq!(first_scope_host("10.0.0.0/24"), None);
+        assert_eq!(first_scope_host(""), None);
+    }
+
+    #[test]
+    fn scrolled_away_stream_opens_tail_block_instead_of_rewriting_history() {
+        let mut ui = test_ui();
+        ui.entries.clear();
+        ui.stream_delta("worker-1", false, "first ");
+        ui.stream_delta("worker-2", false, "second");
+        let first_text = ui.entries[0].text.clone();
+        ui.follow = false;
+        ui.scroll = 5;
+        ui.stream_delta("worker-1", false, "more");
+        assert_eq!(ui.entries[0].text, first_text, "history row untouched");
+        assert!(!ui.follow, "viewport stays where the operator put it");
+        assert_eq!(ui.entries.last().unwrap().tag.as_deref(), Some("worker-1"));
+        assert!(ui.entries.last().unwrap().text.contains("more"));
     }
 }
