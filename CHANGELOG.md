@@ -4,6 +4,26 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.7.18] - 2026-12-16
+
+### Fixed
+
+- **Streaming markdown rendering.** Tables now render as aligned columns
+  (header rule, per-column widths measured on inline-rendered cells,
+  wrapped cell text) instead of separator rows being dropped and pipe
+  soup wrapping as paragraphs; partial streaming tables render from the
+  rows present. Unclosed emphasis/code/link runs at a streaming tail
+  render styled to end-of-line instead of leaking literal markers, and
+  bare URLs render as underlined links in the link colour.
+- **Viewport no longer yanked to the tail while streaming.** Transcript
+  pushes from flow events (tool rows, notices, findings) no longer force
+  follow; following re-engages only on the operator's own actions (End,
+  submitting a line, session switch, clear), so scrolled-up reading
+  survives a running flow. The streaming caret also only draws while
+  following, removing the stray highlighted block in scrolled history.
+- **User messages are labelled "You"** instead of the previous all-caps
+  gutter label.
+
 ## [0.7.17] - 2026-12-16
 
 ### Fixed

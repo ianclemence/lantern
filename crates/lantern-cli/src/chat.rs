@@ -1201,7 +1201,7 @@ impl Entry {
 
     fn glyph(&self) -> (&'static str, Color, &'static str) {
         match self.kind {
-            Kind::User => ("❯", ACCENT, "YOU"),
+            Kind::User => ("❯", ACCENT, "You"),
             Kind::Assistant => ("◆", GREEN, "LANTERN"),
             Kind::Thinking => ("◇", DIM, "THINKING"),
             Kind::System => ("·", MUTED, "SYSTEM"),
@@ -1773,7 +1773,10 @@ impl Ui {
         while self.entries.len() > ENTRY_CAP {
             self.entries.remove(0);
         }
-        self.follow = true;
+        // Deliberately NOT follow=true: events arriving while the operator
+        // reads scrolled-up history must not yank the viewport to the
+        // tail. Following is re-engaged only by the operator (End key,
+        // submitting their own line, session switch, /clear).
     }
 
     fn notice(&mut self, text: impl Into<String>) {
@@ -2162,14 +2165,12 @@ impl Ui {
         if let Some(entry) = placeholder {
             entry.text = text;
             entry.tag = None;
-            self.follow = true;
             return;
         }
         self.entries.push(Entry::running(Kind::Tool, text));
         while self.entries.len() > ENTRY_CAP {
             self.entries.remove(0);
         }
-        self.follow = true;
     }
 
     /// Close the running tool line in place. Falling back to a new entry keeps
@@ -2180,7 +2181,6 @@ impl Ui {
             if last.kind == Kind::Tool && last.status == Status::Running {
                 last.text = text;
                 last.status = if ok { Status::Done } else { Status::Failed };
-                self.follow = true;
                 return;
             }
         }
@@ -2191,7 +2191,6 @@ impl Ui {
         while self.entries.len() > ENTRY_CAP {
             self.entries.remove(0);
         }
-        self.follow = true;
     }
 
     fn push_entry(&mut self, entry: Entry) {
@@ -2199,7 +2198,6 @@ impl Ui {
         while self.entries.len() > ENTRY_CAP {
             self.entries.remove(0);
         }
-        self.follow = true;
     }
 
     /// One structured autonomous event. The engine sends a stable label plus
@@ -2477,7 +2475,6 @@ impl Ui {
                             }
                         }
                     }
-                    self.follow = true;
                 }
                 ProgressEvent::Compaction { started } => {
                     run.last_action = if *started {
@@ -2600,7 +2597,6 @@ impl Ui {
                         self.entries.remove(0);
                     }
                 }
-                self.follow = true;
             }
             ProgressEvent::Compaction { started } => {
                 if started {
@@ -4667,6 +4663,7 @@ fn transcript_window(
                 if last
                     && idx == last_idx
                     && streaming
+                    && ui.follow
                     && entry.kind == Kind::Assistant
                     && tick % 10 < 6
                 {
@@ -4699,6 +4696,7 @@ fn transcript_lines(ui: &Ui, width: usize, compact: bool) -> Vec<Line<'static>> 
             if i + 1 == n
                 && idx == last_idx
                 && ui.streaming
+                && ui.follow
                 && entry.kind == Kind::Assistant
                 && ui.tick % 10 < 6
             {
@@ -6614,6 +6612,7 @@ fn handle_key(
                     } else {
                         ui.follow_up.push(line.clone());
                         ui.trail.push("↳ follow-up queued".into());
+                        ui.follow = true;
                         ui.push(Kind::Steer, format!("follow-up: {line}"));
                     }
                 }
@@ -6850,6 +6849,7 @@ fn handle_key(
                 {
                     ui.trail.push("↳ queued for the running flow".into());
                 }
+                ui.follow = true;
                 ui.push(Kind::User, line);
                 return Ok(false);
             }
@@ -7707,6 +7707,7 @@ fn submit_instruction(
     if ui.session_row.title == "Untitled" || ui.session_row.title.trim().is_empty() {
         ui.session_row.title = clip(&line, 60);
     }
+    ui.follow = true;
     ui.push(Kind::User, line.clone());
     // Prompt-first: if the operator has not named a target, take it from the
     // instruction before the intent card is built, so the warning and the
@@ -9971,5 +9972,39 @@ mod tests {
         assert_eq!(ui.session_picker.as_ref().unwrap().sel, 1);
         handle_mouse(&mut ui, MouseEventKind::ScrollUp, 0, 0);
         assert_eq!(ui.session_picker.as_ref().unwrap().sel, 0);
+    }
+
+    #[test]
+    fn streaming_events_do_not_force_follow() {
+        let mut ui = test_ui();
+        ui.entries.clear();
+        ui.push(Kind::Assistant, "history");
+        ui.follow = false;
+        ui.scroll = 3;
+        ui.push(Kind::System, "meanwhile a tool result lands");
+        assert!(
+            !ui.follow,
+            "push must not yank a scrolled-up operator to the tail"
+        );
+        ui.tool_started("dns_lookup");
+        assert!(!ui.follow);
+    }
+
+    #[test]
+    fn user_entries_are_labelled_you() {
+        let mut ui = test_ui();
+        ui.entries.clear();
+        ui.push(Kind::User, "hello");
+        let backend = ratatui::backend::TestBackend::new(80, 24);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal.draw(|f| draw(&mut ui, f)).unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(text.contains("You"), "user label should read You: {text:?}");
     }
 }

@@ -69,7 +69,11 @@ pub fn render(source: &str, width: usize, theme: Theme) -> Vec<StyledLine> {
     let width = width.max(8);
     let mut out = Vec::new();
     let mut fence: Option<&str> = None;
-    for raw in source.split('\n') {
+    let all_lines: Vec<&str> = source.split('\n').collect();
+    let mut idx = 0usize;
+    while idx < all_lines.len() {
+        let raw = all_lines[idx];
+        idx += 1;
         let line = raw.strip_suffix('\r').unwrap_or(raw);
         let trimmed = line.trim_start();
         let fence_marker = fence_marker(trimmed);
@@ -122,6 +126,26 @@ pub fn render(source: &str, width: usize, theme: Theme) -> Vec<StyledLine> {
 
         // Markdown table separator rows are structural noise in a transcript.
         if trimmed.starts_with('|') && is_table_separator(trimmed) {
+            continue;
+        }
+
+        // Tables: a header row plus separator and body rows, rendered as
+        // aligned columns. While streaming the block may be partial (header
+        // only, or rows still arriving): render what is present with widths
+        // from the rows seen so far instead of pipe-soup paragraphs.
+        if trimmed.starts_with('|') && trimmed.matches('|').count() >= 2 {
+            let mut block: Vec<&str> = vec![line];
+            while idx < all_lines.len() {
+                let next = all_lines[idx].strip_suffix('\r').unwrap_or(all_lines[idx]);
+                let t = next.trim_start();
+                if t.starts_with('|') && t.matches('|').count() >= 2 {
+                    block.push(next);
+                    idx += 1;
+                } else {
+                    break;
+                }
+            }
+            out.extend(render_table_block(&block, width, theme));
             continue;
         }
 
@@ -181,6 +205,154 @@ pub fn render(source: &str, width: usize, theme: Theme) -> Vec<StyledLine> {
     }
     if out.is_empty() {
         out.push(StyledLine::default());
+    }
+    out
+}
+
+fn split_table_row(line: &str) -> Vec<String> {
+    let cells: Vec<String> = line
+        .trim()
+        .split('|')
+        .map(|c| c.trim().replace("\\|", "|"))
+        .collect();
+    // Outer pipes produce empty first/last cells; drop them.
+    let mut cells = cells;
+    if cells.first().map(|c| c.is_empty()).unwrap_or(false) {
+        cells.remove(0);
+    }
+    if cells.last().map(|c| c.is_empty()).unwrap_or(false) {
+        cells.pop();
+    }
+    cells
+}
+
+/// Render one pipe-table block. Column widths come from the widest cell in
+/// each column (header included), shrunk to fit `width`; cell text wraps
+/// inside its column. A separator row after the header becomes a rule;
+/// a partial streaming table (header only) still aligns.
+fn render_table_block(block: &[&str], width: usize, theme: Theme) -> Vec<StyledLine> {
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut header_at: Option<usize> = None;
+    for (i, raw) in block.iter().enumerate() {
+        let t = raw.trim_start();
+        if is_table_separator(t) {
+            if i == 1 {
+                header_at = Some(0);
+            }
+            continue;
+        }
+        if header_at.is_none() && i == 0 && block.len() < 2 {
+            header_at = Some(0);
+        }
+        rows.push(split_table_row(raw));
+    }
+    if rows.is_empty() {
+        return Vec::new();
+    }
+    let cols = rows.iter().map(|r| r.len()).max().unwrap_or(0).max(1);
+    // Below ~6 columns per table column there is no honest layout: fall
+    // back to wrapped paragraphs (bounded, readable) instead of overflow.
+    if 6 * cols + 1 > width {
+        let mut out = Vec::new();
+        for raw in block {
+            let t = raw.trim_start();
+            if is_table_separator(t) {
+                continue;
+            }
+            out.extend(wrap(
+                inline(t, base(theme), theme),
+                width,
+                Vec::new(),
+                Vec::new(),
+            ));
+        }
+        return out;
+    }
+    for r in &mut rows {
+        r.resize(cols, String::new());
+    }
+    // Inline-render cells first (links gain their ` (url)` suffix there),
+    // so column widths are measured on what will actually be drawn.
+    let styled: Vec<Vec<Vec<Span<'static>>>> = rows
+        .iter()
+        .enumerate()
+        .map(|(ri, row)| {
+            let style = if header_at == Some(ri) {
+                Style::default()
+                    .fg(theme.accent)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                base(theme)
+            };
+            row.iter().map(|cell| inline(cell, style, theme)).collect()
+        })
+        .collect();
+    let span_width = |spans: &[Span<'static>]| -> usize {
+        spans.iter().map(|s| text_width(s.content.as_ref())).sum()
+    };
+    let overhead = 3 * cols + 1;
+    let budget = width.saturating_sub(overhead).max(cols * 3);
+    let mut widths: Vec<usize> = (0..cols)
+        .map(|c| {
+            styled
+                .iter()
+                .map(|r| span_width(&r[c]))
+                .max()
+                .unwrap_or(0)
+                .max(3)
+        })
+        .collect();
+    while widths.iter().sum::<usize>() > budget {
+        let Some((_, widest)) = widths
+            .iter_mut()
+            .enumerate()
+            .filter(|(_, w)| **w > 3)
+            .max_by_key(|(_, w)| **w)
+        else {
+            break;
+        };
+        *widest -= 1;
+    }
+    let sep_style = Style::default().fg(theme.muted);
+    let mut out = Vec::new();
+    for (ri, row) in styled.iter().enumerate() {
+        let is_header = header_at == Some(ri);
+        let wrapped: Vec<Vec<StyledLine>> = row
+            .iter()
+            .enumerate()
+            .map(|(c, spans)| wrap(spans.clone(), widths[c].max(1), Vec::new(), Vec::new()))
+            .collect();
+        let height = wrapped.iter().map(|w| w.len()).max().unwrap_or(1).max(1);
+        for line_no in 0..height {
+            let mut spans = vec![Span::styled("│ ", sep_style)];
+            for (c, cell_lines) in wrapped.iter().enumerate() {
+                let mut cell_spans: Vec<Span<'static>> = cell_lines
+                    .get(line_no)
+                    .map(|l| l.spans.clone())
+                    .unwrap_or_default();
+                let w: usize = cell_spans
+                    .iter()
+                    .map(|s| text_width(s.content.as_ref()))
+                    .sum();
+                if w < widths[c] {
+                    cell_spans.push(Span::raw(" ".repeat(widths[c] - w)));
+                }
+                spans.extend(cell_spans);
+                spans.push(Span::styled(" │ ", sep_style));
+            }
+            if let Some(last) = spans.last_mut() {
+                last.content = "│".into();
+            }
+            out.push(StyledLine { spans });
+        }
+        if is_header {
+            let mut rule = String::from("├");
+            for (c, w) in widths.iter().enumerate() {
+                rule.push_str(&"─".repeat(w + 2));
+                rule.push(if c + 1 == cols { '┤' } else { '┼' });
+            }
+            out.push(StyledLine::span(rule, sep_style));
+        }
     }
     out
 }
@@ -469,6 +641,22 @@ fn inline(text: &str, base: Style, theme: Theme) -> Vec<Span<'static>> {
                 continue;
             }
         }
+        if rest.starts_with("http://") || rest.starts_with("https://") {
+            let end = rest
+                .find(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '}' | '>' | ',' | ';'))
+                .unwrap_or(rest.len());
+            if end > 0 {
+                push_buf(&mut out, &mut buf, base);
+                out.push(Span::styled(
+                    rest[..end].to_string(),
+                    Style::default()
+                        .fg(theme.link)
+                        .add_modifier(Modifier::UNDERLINED),
+                ));
+                i += end;
+                continue;
+            }
+        }
         if rest.starts_with("**") || rest.starts_with("__") {
             let marker = &rest[..2];
             if let Some(end) = rest[2..].find(marker) {
@@ -482,6 +670,16 @@ fn inline(text: &str, base: Style, theme: Theme) -> Vec<Span<'static>> {
                     i += 2 + end + 2;
                     continue;
                 }
+            } else if !rest[2..].is_empty() {
+                // Streaming tail: an unclosed bold run renders bold to the
+                // end of the line instead of leaking literal markers.
+                push_buf(&mut out, &mut buf, base);
+                out.push(Span::styled(
+                    rest[2..].to_string(),
+                    base.patch(Style::default().add_modifier(Modifier::BOLD)),
+                ));
+                i = text.len();
+                continue;
             }
         }
         if let Some(struck) = rest.strip_prefix("~~") {
@@ -496,6 +694,14 @@ fn inline(text: &str, base: Style, theme: Theme) -> Vec<Span<'static>> {
                     i += 2 + end + 2;
                     continue;
                 }
+            } else if !struck.is_empty() {
+                push_buf(&mut out, &mut buf, base);
+                out.push(Span::styled(
+                    struck.to_string(),
+                    base.patch(Style::default().add_modifier(Modifier::CROSSED_OUT)),
+                ));
+                i = text.len();
+                continue;
             }
         }
         if let Some(code) = rest.strip_prefix('`') {
@@ -509,6 +715,14 @@ fn inline(text: &str, base: Style, theme: Theme) -> Vec<Span<'static>> {
                     i += 1 + end + 1;
                     continue;
                 }
+            } else if !code.is_empty() {
+                push_buf(&mut out, &mut buf, base);
+                out.push(Span::styled(
+                    code.to_string(),
+                    Style::default().fg(theme.code).bg(theme.code_bg),
+                ));
+                i = text.len();
+                continue;
             }
         }
         if rest.starts_with('[') {
@@ -527,6 +741,25 @@ fn inline(text: &str, base: Style, theme: Theme) -> Vec<Span<'static>> {
                     ));
                 }
                 i += consumed;
+                continue;
+            } else if let Some(close) = rest.find(']') {
+                // Streaming tail of a link: style the label now, keep the
+                // partial destination dim instead of leaking `[`,`](`.
+                push_buf(&mut out, &mut buf, base);
+                out.push(Span::styled(
+                    rest[1..close].to_string(),
+                    Style::default()
+                        .fg(theme.link)
+                        .add_modifier(Modifier::UNDERLINED),
+                ));
+                let tail = &rest[close + 1..];
+                if !tail.is_empty() {
+                    out.push(Span::styled(
+                        tail.to_string(),
+                        Style::default().fg(theme.muted),
+                    ));
+                }
+                i = text.len();
                 continue;
             }
         }
@@ -551,6 +784,19 @@ fn inline(text: &str, base: Style, theme: Theme) -> Vec<Span<'static>> {
                         i += marker_len + end + marker_len;
                         continue;
                     }
+                } else if rest[marker_len..]
+                    .chars()
+                    .next()
+                    .map(|c| !c.is_whitespace())
+                    .unwrap_or(false)
+                {
+                    push_buf(&mut out, &mut buf, base);
+                    out.push(Span::styled(
+                        rest[marker_len..].to_string(),
+                        base.patch(Style::default().add_modifier(Modifier::ITALIC)),
+                    ));
+                    i = text.len();
+                    continue;
                 }
             }
         }
@@ -689,10 +935,88 @@ mod tests {
             let src = format!("```rust\n{body}\n```");
             let text = plain(&render(&src, width, theme()));
             prop_assert!(!text.contains("```"));
-            if !body.is_empty() {
-                let first = body.chars().next().unwrap().to_string();
-                prop_assert!(text.contains(&first), "code body disappeared: {text}");
+            // A lone '\r' body is CRLF-normalized away by design; assert on
+            // the first character that survives normalization.
+            if let Some(first) = body.chars().find(|c| *c != '\r') {
+                prop_assert!(
+                    text.contains(first),
+                    "code body disappeared: {text:?} (body {body:?})"
+                );
             }
         }
+    }
+
+    #[test]
+    fn tables_render_aligned_columns_with_a_header_rule() {
+        let src = "| Name | Port |\n|---|---|\n| web | 443 |\n| dns server | 53 |";
+        let lines = render(src, 40, theme());
+        let text = plain(&lines);
+        assert!(text.contains("│ Name"), "{text}");
+        assert!(text.contains("├"), "header rule missing: {text}");
+        assert!(text.contains("dns server"), "{text}");
+        for line in &lines {
+            assert!(
+                line.width() <= 40,
+                "overflow: {:?}",
+                plain(std::slice::from_ref(line))
+            );
+        }
+        // Every row line has the same visible width (aligned columns).
+        let widths: Vec<usize> = lines
+            .iter()
+            .filter(|l| plain(std::slice::from_ref(l)).contains('│'))
+            .map(|l| l.width())
+            .collect();
+        assert!(
+            widths.len() >= 3 && widths.iter().all(|w| *w == widths[0]),
+            "unaligned: {widths:?}\n{text}"
+        );
+    }
+
+    #[test]
+    fn streaming_unclosed_markup_styles_to_end_of_line() {
+        let lines = render("this is **still bold", 40, theme());
+        let spans: Vec<_> = lines.iter().flat_map(|l| l.spans.iter()).collect();
+        assert!(
+            spans
+                .iter()
+                .any(|s| s.content.contains("still") && s.style.add_modifier == Modifier::BOLD),
+            "unclosed bold: {:?}",
+            plain(&lines)
+        );
+        assert!(
+            !plain(&lines).contains("**"),
+            "literal markers leaked: {}",
+            plain(&lines)
+        );
+        let lines = render("run `make it so", 40, theme());
+        assert!(
+            !plain(&lines).contains('`'),
+            "unclosed code leaked backtick"
+        );
+    }
+
+    #[test]
+    fn bare_urls_are_link_coloured() {
+        let lines = render("see https://example.com/docs for details", 60, theme());
+        let spans: Vec<_> = lines.iter().flat_map(|l| l.spans.iter()).collect();
+        assert!(
+            spans
+                .iter()
+                .any(|s| s.content.contains("https://example.com/docs")
+                    && s.style.fg == Some(Color::Blue)
+                    && s.style.add_modifier.contains(Modifier::UNDERLINED)),
+            "autolink missing"
+        );
+    }
+
+    #[test]
+    fn partial_table_header_renders_without_separator() {
+        let lines = render("| A | B |\n| 1 | 2 |", 30, theme());
+        let text = plain(&lines);
+        assert!(
+            text.contains('│'),
+            "partial table should still align: {text}"
+        );
     }
 }
