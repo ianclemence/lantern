@@ -2165,6 +2165,50 @@ impl Ui {
         }
     }
 
+    /// Apply one streamed tool-call args fragment to its placeholder row:
+    /// scan back for this call's running placeholder and append (tail-clipped
+    /// so long args keep moving instead of freezing at a clipped head).
+    /// Exactly one call site — a second handling path here previously
+    /// duplicated every fragment and sealed live streams per delta.
+    fn apply_tool_call_delta(&mut self, name: &str, args_fragment: &str) {
+        let is_placeholder = |e: &Entry| {
+            e.kind == Kind::Tool && e.status == Status::Running && e.tag.as_deref() == Some("delta")
+        };
+        let found = self.entries.iter_mut().rev().take(16).find(|e| {
+            is_placeholder(e)
+                && (name.is_empty()
+                    || e.meta.tool.as_deref() == Some(name)
+                    || e.text.starts_with(name))
+        });
+        if let Some(entry) = found {
+            if entry.meta.tool.is_none() && !name.is_empty() {
+                entry.meta.tool = Some(name.to_string());
+            }
+            entry.text.push_str(args_fragment);
+            // Keep the tool name anchored; tail-clip only the args part so
+            // long streamed args keep moving without losing the row label.
+            if let Some(split) = entry.text.find("  ") {
+                let (head, args) = entry.text.split_at(split + 2);
+                let kept = clip_tail(args, 160usize.saturating_sub(head.len()));
+                entry.text = format!("{head}{kept}");
+            } else {
+                entry.text = clip_tail(&entry.text, 160);
+            }
+        } else {
+            self.close_delta_placeholder();
+            if !name.is_empty() {
+                let mut entry =
+                    Entry::running(Kind::Tool, format!("{name}  {}", clip(args_fragment, 120)));
+                entry.tag = Some("delta".into());
+                entry.meta.tool = Some(name.to_string());
+                self.entries.push(entry);
+                while self.entries.len() > ENTRY_CAP {
+                    self.entries.remove(0);
+                }
+            }
+        }
+    }
+
     fn tool_started(&mut self, text: impl Into<String>) {
         self.seal_stream();
         // A ToolCallDelta placeholder (tag = "delta") already shows this
@@ -2457,43 +2501,7 @@ impl Ui {
                     name,
                     args_fragment,
                 } => {
-                    // No seal_stream here: interleaved workers keep their own
-                    // open blocks (per-tag map); sealing per delta fragmented
-                    // every stream into one row per token chunk.
-                    let is_placeholder = |e: &Entry| {
-                        e.kind == Kind::Tool
-                            && e.status == Status::Running
-                            && e.tag.as_deref() == Some("delta")
-                    };
-                    let found = self.entries.iter_mut().rev().take(16).find(|e| {
-                        is_placeholder(e)
-                            && (name.is_empty()
-                                || e.meta.tool.as_deref() == Some(name.as_str())
-                                || e.text.starts_with(name.as_str()))
-                    });
-                    if let Some(entry) = found {
-                        if entry.meta.tool.is_none() && !name.is_empty() {
-                            entry.meta.tool = Some(name.clone());
-                        }
-                        entry.text.push_str(&args_fragment);
-                        entry.text = clip(&entry.text, 160);
-                    } else {
-                        // A different call's placeholder is still open: close it
-                        // in place instead of merging two calls into one row.
-                        self.close_delta_placeholder();
-                        if !name.is_empty() {
-                            let mut entry = Entry::running(
-                                Kind::Tool,
-                                format!("{name}  {}", clip(&args_fragment, 120)),
-                            );
-                            entry.tag = Some("delta".into());
-                            entry.meta.tool = Some(name.clone());
-                            self.entries.push(entry);
-                            while self.entries.len() > ENTRY_CAP {
-                                self.entries.remove(0);
-                            }
-                        }
-                    }
+                    self.apply_tool_call_delta(&name, &args_fragment);
                 }
                 ProgressEvent::Compaction { started } => {
                     run.last_action = if *started {
@@ -3710,6 +3718,17 @@ fn spinner(tick: usize) -> &'static str {
     FRAMES[tick % FRAMES.len()]
 }
 
+/// Tail-keeping clip for live-streamed rows: once the cap is hit the head
+/// would freeze forever while args keep arriving; the tail shows progress.
+fn clip_tail(text: &str, max: usize) -> String {
+    let count = text.chars().count();
+    if count <= max {
+        return text.to_string();
+    }
+    let skip = count - max.saturating_sub(1);
+    format!("…{}", text.chars().skip(skip).collect::<String>())
+}
+
 fn clip(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         text.to_string()
@@ -4128,10 +4147,13 @@ fn entry_fingerprint(entry: &Entry) -> u64 {
         // the head+tail form below double-hashed the overlap here.
         fnv1a(&mut h, bytes);
     } else {
-        let head = &bytes[..64];
-        let tail = &bytes[bytes.len() - 64..];
-        fnv1a(&mut h, head);
-        fnv1a(&mut h, tail);
+        fnv1a(&mut h, &bytes[..64]);
+        fnv1a(&mut h, &bytes[bytes.len() - 64..]);
+        let mid = bytes.len() / 2;
+        fnv1a(
+            &mut h,
+            &bytes[mid.saturating_sub(32)..(mid + 32).min(bytes.len())],
+        );
     }
     fnv1a(
         &mut h,
@@ -4631,9 +4653,15 @@ fn build_entry_line(
     Line::from(spans)
 }
 
-fn append_caret(line: &mut Line<'static>) {
+fn append_caret(line: &mut Line<'static>, body_w: usize) {
+    // One leading space so the caret never glues onto a mid-word token
+    // boundary (the screenshot artifact), and no caret at all when the
+    // line is already full (it would overflow the column by one cell).
+    if line.width() + 2 > body_w {
+        return;
+    }
     line.spans.push(Span::styled(
-        "▊",
+        " ▊",
         Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
     ));
 }
@@ -4686,7 +4714,7 @@ fn transcript_window(
                     && entry.kind == Kind::Assistant
                     && tick % 10 < 6
                 {
-                    append_caret(&mut line);
+                    append_caret(&mut line, body_w);
                 }
                 lines.push(line);
             } else {
@@ -4719,7 +4747,7 @@ fn transcript_lines(ui: &Ui, width: usize, compact: bool) -> Vec<Line<'static>> 
                 && entry.kind == Kind::Assistant
                 && ui.tick % 10 < 6
             {
-                append_caret(&mut line);
+                append_caret(&mut line, body_w);
             }
             lines.push(line);
         }
@@ -10025,5 +10053,32 @@ mod tests {
             .map(|c| c.symbol())
             .collect();
         assert!(text.contains("You"), "user label should read You: {text:?}");
+    }
+
+    #[test]
+    fn tool_call_delta_applies_fragment_once_and_tail_clips() {
+        let mut ui = test_ui();
+        ui.entries.clear();
+        ui.apply_tool_call_delta("http_probe", "{\"url\":\"https://x");
+        ui.apply_tool_call_delta("http_probe", ".co/a\"}");
+        let tools: Vec<_> = ui.entries.iter().filter(|e| e.kind == Kind::Tool).collect();
+        assert_eq!(tools.len(), 1, "one placeholder row: {tools:?}");
+        assert_eq!(tools[0].text, "http_probe  {\"url\":\"https://x.co/a\"}");
+        // Long args: tail-clipped, still moving (not frozen at the head).
+        for _ in 0..40 {
+            ui.apply_tool_call_delta("http_probe", "aaaaaaaaaaaaaaaaaaaa");
+        }
+        let tools: Vec<_> = ui.entries.iter().filter(|e| e.kind == Kind::Tool).collect();
+        assert_eq!(tools.len(), 1);
+        assert!(
+            tools[0].text.starts_with("http_probe"),
+            "name kept: {}",
+            tools[0].text
+        );
+        assert!(
+            tools[0].text.ends_with('a'),
+            "tail kept moving: {}",
+            tools[0].text
+        );
     }
 }

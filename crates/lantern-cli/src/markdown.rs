@@ -233,9 +233,11 @@ fn split_table_row(line: &str) -> Vec<String> {
 fn render_table_block(block: &[&str], width: usize, theme: Theme) -> Vec<StyledLine> {
     let mut rows: Vec<Vec<String>> = Vec::new();
     let mut header_at: Option<usize> = None;
+    let mut had_separator = false;
     for (i, raw) in block.iter().enumerate() {
         let t = raw.trim_start();
         if is_table_separator(t) {
+            had_separator = true;
             if i == 1 {
                 header_at = Some(0);
             }
@@ -249,10 +251,24 @@ fn render_table_block(block: &[&str], width: usize, theme: Theme) -> Vec<StyledL
     if rows.is_empty() {
         return Vec::new();
     }
-    let cols = rows.iter().map(|r| r.len()).max().unwrap_or(0).max(1);
-    // Below ~6 columns per table column there is no honest layout: fall
+    let cols = match header_at {
+        // A ragged streaming row with an extra `|` (unescaped pipe, code
+        // span) must not change the column count mid-stream: fold extras
+        // into the last cell instead of flipping the whole layout.
+        Some(h) => rows[h].len().max(1),
+        None => rows.iter().map(|r| r.len()).max().unwrap_or(0).max(1),
+    };
+    if header_at.is_some() {
+        for r in &mut rows {
+            if r.len() > cols {
+                let extra: Vec<String> = r.drain(cols..).collect();
+                r[cols - 1] = format!("{} | {}", r[cols - 1], extra.join(" | "));
+            }
+        }
+    }
+    // Below ~5 columns per table column there is no honest layout: fall
     // back to wrapped paragraphs (bounded, readable) instead of overflow.
-    if 6 * cols + 1 > width {
+    if 5 * cols + 1 > width {
         let mut out = Vec::new();
         for raw in block {
             let t = raw.trim_start();
@@ -299,14 +315,14 @@ fn render_table_block(block: &[&str], width: usize, theme: Theme) -> Vec<StyledL
                 .map(|r| span_width(&r[c]))
                 .max()
                 .unwrap_or(0)
-                .max(3)
+                .max(2)
         })
         .collect();
     while widths.iter().sum::<usize>() > budget {
         let Some((_, widest)) = widths
             .iter_mut()
             .enumerate()
-            .filter(|(_, w)| **w > 3)
+            .filter(|(_, w)| **w > 2)
             .max_by_key(|(_, w)| **w)
         else {
             break;
@@ -345,10 +361,13 @@ fn render_table_block(block: &[&str], width: usize, theme: Theme) -> Vec<StyledL
             }
             out.push(StyledLine { spans });
         }
-        if is_header {
+        if is_header && had_separator {
             let mut rule = String::from("├");
             for (c, w) in widths.iter().enumerate() {
-                rule.push_str(&"─".repeat(w + 2));
+                // Last segment one dash narrower: rows end `cell │` while
+                // the rule ends `─┤`, so matching widths needs the tuck.
+                let seg = if c + 1 == cols { w + 1 } else { w + 2 };
+                rule.push_str(&"─".repeat(seg));
                 rule.push(if c + 1 == cols { '┤' } else { '┼' });
             }
             out.push(StyledLine::span(rule, sep_style));
@@ -642,9 +661,14 @@ fn inline(text: &str, base: Style, theme: Theme) -> Vec<Span<'static>> {
             }
         }
         if rest.starts_with("http://") || rest.starts_with("https://") {
-            let end = rest
+            let mut end = rest
                 .find(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '}' | '>' | ',' | ';'))
                 .unwrap_or(rest.len());
+            // Sentence punctuation hugs the URL in prose ("see https://x.co/a.")
+            // but is not part of it.
+            while end > 8 && matches!(rest.as_bytes()[end - 1], b'.' | b'!' | b'?' | b':' | b';') {
+                end -= 1;
+            }
             if end > 0 {
                 push_buf(&mut out, &mut buf, base);
                 out.push(Span::styled(
@@ -659,13 +683,19 @@ fn inline(text: &str, base: Style, theme: Theme) -> Vec<Span<'static>> {
         }
         if rest.starts_with("**") || rest.starts_with("__") {
             let marker = &rest[..2];
-            if let Some(end) = rest[2..].find(marker) {
+            if let Some(mut end) = rest[2..].find(marker) {
+                // `***` run: the first star closes a nested italic inside,
+                // the last two close the bold. Borrow one star for the inner.
+                if marker == "**" && rest[2 + end + 2..].starts_with('*') {
+                    end += 1;
+                }
                 if end > 0 {
                     push_buf(&mut out, &mut buf, base);
                     let inner = &rest[2..2 + end];
-                    out.push(Span::styled(
-                        inner.to_string(),
+                    out.extend(inline(
+                        inner,
                         base.patch(Style::default().add_modifier(Modifier::BOLD)),
+                        theme,
                     ));
                     i += 2 + end + 2;
                     continue;
@@ -702,6 +732,19 @@ fn inline(text: &str, base: Style, theme: Theme) -> Vec<Span<'static>> {
                 ));
                 i = text.len();
                 continue;
+            }
+        }
+        if let Some(code2) = rest.strip_prefix("``") {
+            if let Some(end) = code2.find("``") {
+                if end > 0 {
+                    push_buf(&mut out, &mut buf, base);
+                    out.push(Span::styled(
+                        code2[..end].to_string(),
+                        Style::default().fg(theme.code).bg(theme.code_bg),
+                    ));
+                    i += 2 + end + 2;
+                    continue;
+                }
             }
         }
         if let Some(code) = rest.strip_prefix('`') {
@@ -743,28 +786,51 @@ fn inline(text: &str, base: Style, theme: Theme) -> Vec<Span<'static>> {
                 i += consumed;
                 continue;
             } else if let Some(close) = rest.find(']') {
-                // Streaming tail of a link: style the label now, keep the
-                // partial destination dim instead of leaking `[`,`](`.
-                push_buf(&mut out, &mut buf, base);
-                out.push(Span::styled(
-                    rest[1..close].to_string(),
-                    Style::default()
-                        .fg(theme.link)
-                        .add_modifier(Modifier::UNDERLINED),
-                ));
                 let tail = &rest[close + 1..];
-                if !tail.is_empty() {
+                if let Some(dest) = tail.strip_prefix('(') {
+                    // Streaming tail of a link: label in link colour, the
+                    // partial destination dim, instead of leaking `[`](`.
+                    push_buf(&mut out, &mut buf, base);
                     out.push(Span::styled(
-                        tail.to_string(),
-                        Style::default().fg(theme.muted),
+                        rest[1..close].to_string(),
+                        Style::default()
+                            .fg(theme.link)
+                            .add_modifier(Modifier::UNDERLINED),
                     ));
+                    if !dest.is_empty() {
+                        out.push(Span::styled(
+                            dest.to_string(),
+                            Style::default().fg(theme.muted),
+                        ));
+                    }
+                    i = text.len();
+                    continue;
                 }
-                i = text.len();
+                // Plain bracketed text (`[1]`, `[sic]`): ordinary text.
+                // Style nothing, consume only the bracket pair, and keep
+                // parsing the rest of the line normally.
+                buf.push_str(&rest[..=close]);
+                i += close + 1;
                 continue;
             }
         }
         if rest.starts_with('*') || rest.starts_with('_') {
             let ch = rest.chars().next().unwrap_or('*');
+            // Intraword underscores (dns_lookup, foo_bar_baz) are not
+            // emphasis: require a non-alphanumeric boundary before `_`.
+            if ch == '_'
+                && i > 0
+                && text[..i]
+                    .chars()
+                    .next_back()
+                    .map(|c| c.is_alphanumeric())
+                    .unwrap_or(false)
+            {
+                let c0 = rest.chars().next().unwrap();
+                buf.push(c0);
+                i += c0.len_utf8();
+                continue;
+            }
             let marker_len = ch.len_utf8();
             if rest[marker_len..]
                 .chars()
@@ -777,9 +843,10 @@ fn inline(text: &str, base: Style, theme: Theme) -> Vec<Span<'static>> {
                     if end > 0 {
                         push_buf(&mut out, &mut buf, base);
                         let inner = &rest[marker_len..marker_len + end];
-                        out.push(Span::styled(
-                            inner.to_string(),
+                        out.extend(inline(
+                            inner,
                             base.patch(Style::default().add_modifier(Modifier::ITALIC)),
+                            theme,
                         ));
                         i += marker_len + end + marker_len;
                         continue;
@@ -1017,6 +1084,64 @@ mod tests {
         assert!(
             text.contains('│'),
             "partial table should still align: {text}"
+        );
+    }
+
+    #[test]
+    fn nested_emphasis_and_brackets_do_not_leak_markers() {
+        let text = plain(&render(
+            "**bold *italic*** and [1] plain **again**",
+            60,
+            theme(),
+        ));
+        assert!(!text.contains('*'), "literal asterisk leaked: {text}");
+        assert!(text.contains("bold"), "{text}");
+        assert!(
+            text.contains("[1] plain"),
+            "bracketed citation kept as text: {text}"
+        );
+        assert!(text.contains("again"), "{text}");
+    }
+
+    #[test]
+    fn autolink_excludes_sentence_punctuation_and_intraword_underscore_stays_plain() {
+        let lines = render(
+            "see https://example.com/a. then dns_lookup ran",
+            60,
+            theme(),
+        );
+        let spans: Vec<_> = lines.iter().flat_map(|l| l.spans.iter()).collect();
+        let link = spans
+            .iter()
+            .find(|s| s.content.contains("https://"))
+            .expect("autolink span");
+        assert!(
+            !link.content.ends_with('.'),
+            "trailing period in url: {:?}",
+            link.content
+        );
+        assert!(
+            !spans
+                .iter()
+                .any(|s| s.content.contains("lookup")
+                    && s.style.add_modifier.contains(Modifier::ITALIC)),
+            "intraword underscore italicized"
+        );
+    }
+
+    #[test]
+    fn table_rule_matches_row_width_and_header_only_has_no_rule() {
+        let lines = render("| A | B |\n|---|---|\n| 1 | 2 |", 30, theme());
+        let widths: Vec<usize> = lines.iter().map(|l| l.width()).collect();
+        assert!(
+            widths.iter().all(|w| *w == widths[0]),
+            "rule/row width mismatch: {widths:?}"
+        );
+        let header_only = render("| A | B |", 30, theme());
+        assert!(
+            !plain(&header_only).contains('├'),
+            "header-only stream must not draw a completion rule: {}",
+            plain(&header_only)
         );
     }
 }

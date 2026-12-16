@@ -38,7 +38,7 @@ use std::time::{Duration, Instant};
 
 const MAX_GOALS: usize = 8;
 const GRAPH_BRIEF_CHARS: usize = 6_000;
-const TOOL_OUTPUT_CHARS: usize = 12_000;
+const TOOL_OUTPUT_CHARS: usize = 6_000;
 
 #[derive(Debug, Clone, Default)]
 pub struct AutoOutcome {
@@ -296,6 +296,10 @@ fn compact_tool_output(name: &str, out: &lantern_tools::registry::ToolOutput) ->
     }
     if text.len() > TOOL_OUTPUT_CHARS {
         text = lantern_core::text_clip(&text, TOOL_OUTPUT_CHARS / 4);
+    }
+    // Traffic ids are evidence pointers: never let the clip eat the last one.
+    if let Some(tid) = out.data.get("traffic_id").and_then(Value::as_i64) {
+        text.push_str(&format!("\ntraffic_id: {tid}"));
     }
     text
 }
@@ -869,7 +873,7 @@ async fn planner_round(shared: &Shared<'_>, round: usize) -> anyhow::Result<()> 
     }
 
     let system = format!(
-        "You are the planner for a scoped security assessment.\n\
+        "{preamble}You are the planner for a scoped security assessment.\n\
          Target: {target}\nScope: {scope}\n\n\
          You cannot execute tools. Read the graph and add the smallest intents that \
          advance open goals. Each intent is one testable action a worker can complete \
@@ -883,6 +887,7 @@ async fn planner_round(shared: &Shared<'_>, round: usize) -> anyhow::Result<()> 
         target = shared.target,
         scope = shared.scope,
         contract = prompts::autonomous_contract(),
+        preamble = crate::prompts::identity_preamble(),
     );
     let user = format!(
         "{}\n\nAdd intents for this round. If every open goal already has an open or \
@@ -984,6 +989,7 @@ async fn run_worker(
         findings: 0,
         ok: false,
     };
+    let mut memory_searches = 0usize;
     if shared.agent.dry_run {
         shared.agent.db.add_node(
             shared.flow_id,
@@ -1016,7 +1022,7 @@ async fn run_worker(
         .collect::<Vec<_>>()
         .join("\n");
     let system = format!(
-        "You execute exactly one intent in a scoped security assessment.\n\
+        "{preamble}You execute exactly one intent in a scoped security assessment.\n\
          Target: {target}\nScope: {scope}\nGoal: {goal}\nIntent: {intent}\n\
          Constraints:\n{constraints}\n\n\
          Rules:\n\
@@ -1061,6 +1067,7 @@ async fn run_worker(
             constraints
         },
         contract = prompts::autonomous_contract(),
+        preamble = crate::prompts::identity_preamble(),
     );
     let mut messages = vec![
         Message::system(system),
@@ -1096,6 +1103,20 @@ async fn run_worker(
         }
         trim_messages(&mut messages, budget);
         let mut defs = shared.agent.registry.defs();
+        // Token discipline: `delegate_task`'s schema is dead weight here
+        // (only the role loop intercepts it; the registry body fails
+        // closed), and gated tools can only error when the grant is off —
+        // ~10% of the per-step schema prefix for zero capability.
+        defs.retain(|d| d.name != "delegate_task");
+        if !shared.opts.offensive {
+            let registry = &shared.agent.registry;
+            defs.retain(|d| {
+                !registry
+                    .get(&d.name)
+                    .map(|t| t.requires_offensive())
+                    .unwrap_or(false)
+            });
+        }
         if !shared.opts.interactive {
             // `ask_operator` cannot answer in chat; leaving it in the schema
             // just burns a turn and records a scope limitation.
@@ -1136,6 +1157,23 @@ async fn run_worker(
             break;
         }
         for call in &reply.message.tool_calls {
+            if call.name == "memory_search" {
+                memory_searches += 1;
+                if memory_searches > 1 {
+                    // Code-enforced cap (prompt rule alone was ignored in
+                    // live runs: 31 calls in one flow). The briefing above
+                    // already carries the relevant memory rows.
+                    messages.push(Message::tool(
+                        &call.id,
+                        frame(
+                            &shared.nonce,
+                            &call.name,
+                            "memory_search already used for this intent; use the briefing above",
+                        ),
+                    ));
+                    continue;
+                }
+            }
             let args = call.args();
             if graph_names().contains(&call.name.as_str()) {
                 let out =

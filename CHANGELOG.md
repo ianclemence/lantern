@@ -8,6 +8,15 @@ entry for the version being released, so the heading format matters:
 
 ### Fixed
 
+- **Streaming render defects from the QA hunt.** Tool-call deltas were
+  handled twice per event (duplicated fragments, streams sealed every
+  delta) — now exactly once, with tail-clipped args that keep the tool
+  name anchored. The streaming caret gets a separating space and never
+  overflows a full line. Table header rules match row widths and only
+  draw when a separator was seen; narrow tables stay aligned instead of
+  flipping to pipe soup. Nested emphasis, intraword underscores,
+  double-backtick code, bracketed citations, and autolink trailing
+  punctuation render correctly; fingerprints sample the entry middle.
 - **Provider exhaustion no longer fails the flow.** When the model
   provider returns 402 / insufficient-balance errors, planning stops and
   the flow finishes through the deterministic evidence-proof path with
