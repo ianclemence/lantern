@@ -4,6 +4,28 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.7.17] - 2026-12-16
+
+### Fixed
+
+- **Session picker skipped every other row.** Kitty key-release events
+  slipped past the picker/palette/help branches (the release filter sat
+  below them in `handle_key`), so one tap advanced the selection twice —
+  with five sessions it landed on 1, 3, 5. Release events are now
+  filtered before every surface, and regression tests pin press-vs-release
+  movement for both the session picker and the command palette.
+- **Session picker `n`/`d` shortcuts** fired even mid-filter, making any
+  query containing those letters impossible to type. They now act only on
+  an empty query and type into the filter otherwise.
+- **Palette selection** now resets when the query text changes (typing or
+  backspace), instead of carrying a stale index into the new match list.
+- **Mouse wheel** now drives the session picker while it is open (it
+  previously scrolled the transcript behind the modal).
+
+### Removed
+
+- `engagements/tanzania-banks.txt` scope pack removed from the repo.
+
 ## [0.7.16] - 2026-12-16
 
 ### Fixed

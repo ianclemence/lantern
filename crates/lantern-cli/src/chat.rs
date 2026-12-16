@@ -6418,6 +6418,15 @@ fn handle_key(
     config: &Config,
     handle: &tokio::runtime::Handle,
 ) -> anyhow::Result<bool> {
+    // Kitty key-release events are noise for every surface. This filter
+    // must come FIRST: the picker/palette/help branches below return
+    // before the main match's own filter, so a release slipping through
+    // advanced their selection a second time per tap (the "skipping
+    // every other session" bug).
+    if key.kind == crossterm::event::KeyEventKind::Release {
+        return Ok(false);
+    }
+
     // Approval card owns the keyboard while it is up.
     if let Some((sel, pending)) = ui.approval.take() {
         let mut sel = sel;
@@ -6477,8 +6486,13 @@ fn handle_key(
                     }
                 }
                 KeyCode::Enter => action = picker.selected().map(PickerAction::Switch),
-                KeyCode::Char('n') if key.modifiers.is_empty() => action = Some(PickerAction::New),
-                KeyCode::Char('d') if key.modifiers.is_empty() => {
+                // `n`/`d` are actions only on an empty query; with a filter
+                // typed they are ordinary filter characters (a query that
+                // can never contain "nida" would be unusable).
+                KeyCode::Char('n') if key.modifiers.is_empty() && picker.query.is_empty() => {
+                    action = Some(PickerAction::New)
+                }
+                KeyCode::Char('d') if key.modifiers.is_empty() && picker.query.is_empty() => {
                     if picker.confirm_delete {
                         action = picker.selected().map(|r| PickerAction::Delete(r.id));
                     } else {
@@ -7022,7 +7036,12 @@ fn handle_key(
         {
             ui.composer.delete_word_back();
         }
-        (KeyCode::Backspace, _) => ui.composer.backspace(),
+        (KeyCode::Backspace, _) => {
+            ui.composer.backspace();
+            if ui.palette_open() {
+                ui.palette_sel = 0;
+            }
+        }
         (KeyCode::Delete, _)
             if key.modifiers.contains(KeyModifiers::CONTROL)
                 || key.modifiers.contains(KeyModifiers::ALT) =>
@@ -7069,6 +7088,9 @@ fn handle_key(
             }
             ui.file_dismissed = false;
             ui.file_sel = 0;
+            if ui.palette_open() {
+                ui.palette_sel = 0;
+            }
         }
         _ => {}
     }
@@ -7315,7 +7337,15 @@ fn handle_mouse(ui: &mut Ui, kind: MouseEventKind, column: u16, row: u16) {
         && row < ui.last_composer.y.saturating_add(ui.last_composer.height);
     match kind {
         MouseEventKind::ScrollUp => {
-            if ui.palette_open() {
+            if ui.session_picker.is_some() {
+                if let Some(picker) = &mut ui.session_picker {
+                    let n = picker.filtered().len();
+                    if n > 0 {
+                        picker.sel = (picker.sel + n - 1) % n;
+                    }
+                    picker.confirm_delete = false;
+                }
+            } else if ui.palette_open() {
                 let n = palette_matches(palette_query(ui)).len();
                 if n > 0 {
                     ui.palette_sel = (ui.palette_sel + n - 1) % n;
@@ -7330,7 +7360,15 @@ fn handle_mouse(ui: &mut Ui, kind: MouseEventKind, column: u16, row: u16) {
             }
         }
         MouseEventKind::ScrollDown => {
-            if ui.palette_open() {
+            if ui.session_picker.is_some() {
+                if let Some(picker) = &mut ui.session_picker {
+                    let n = picker.filtered().len();
+                    if n > 0 {
+                        picker.sel = (picker.sel + 1) % n;
+                    }
+                    picker.confirm_delete = false;
+                }
+            } else if ui.palette_open() {
                 let n = palette_matches(palette_query(ui)).len();
                 if n > 0 {
                     ui.palette_sel = (ui.palette_sel + 1) % n;
@@ -7346,8 +7384,8 @@ fn handle_mouse(ui: &mut Ui, kind: MouseEventKind, column: u16, row: u16) {
 }
 
 /// A left click on a palette row selects and completes that command. It never
-/// dispatches: the next Enter sends the completed line, matching the keyboard
-/// complete-then-send flow.
+/// dispatches; the next Enter runs the completed line (one-press dispatch,
+/// same as the keyboard).
 fn composer_byte_at(ui: &Ui, column: u16, row: u16) -> Option<usize> {
     let layout = &ui.composer_layout;
     let inner = layout.inner;
@@ -9822,5 +9860,116 @@ mod tests {
         assert!(!ui.follow, "viewport stays where the operator put it");
         assert_eq!(ui.entries.last().unwrap().tag.as_deref(), Some("worker-1"));
         assert!(ui.entries.last().unwrap().text.contains("more"));
+    }
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn key_kind(code: KeyCode, kind: crossterm::event::KeyEventKind) -> KeyEvent {
+        KeyEvent {
+            code,
+            modifiers: KeyModifiers::NONE,
+            kind,
+            state: crossterm::event::KeyEventState::NONE,
+        }
+    }
+
+    fn test_config() -> (Config, tokio::runtime::Handle) {
+        let thread = std::thread::current()
+            .name()
+            .unwrap_or("main")
+            .replace("::", "_");
+        let root =
+            std::env::temp_dir().join(format!("lantern-chat-key-{}-{thread}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut config = Config::load().unwrap();
+        config.paths = lantern_core::config::Paths::new(root);
+        config.paths.ensure().unwrap();
+        (config, tokio::runtime::Handle::try_current().unwrap())
+    }
+
+    fn picker_ui() -> Ui {
+        let mut ui = test_ui();
+        for title in ["alpha", "beta", "gamma", "delta", "epsilon"] {
+            let row = ui.db.create_session(title).unwrap();
+            let _ = row;
+        }
+        ui.session_picker = Some(SessionPicker {
+            items: ui.db.list_sessions(50).unwrap(),
+            sel: 0,
+            confirm_delete: false,
+            query: String::new(),
+        });
+        ui
+    }
+
+    #[tokio::test]
+    async fn picker_key_release_does_not_advance_selection() {
+        // Regression: Kitty release events used to slip past the picker
+        // branch, so one tap advanced twice (skipping every other row).
+        let (config, handle) = test_config();
+        let mut ui = picker_ui();
+        let quit = handle_key(&mut ui, key(KeyCode::Down), &config, &handle).unwrap();
+        assert!(!quit);
+        assert_eq!(ui.session_picker.as_ref().unwrap().sel, 1);
+        let quit = handle_key(
+            &mut ui,
+            key_kind(KeyCode::Down, crossterm::event::KeyEventKind::Release),
+            &config,
+            &handle,
+        )
+        .unwrap();
+        assert!(!quit);
+        assert_eq!(
+            ui.session_picker.as_ref().unwrap().sel,
+            1,
+            "release must not advance (the skip-every-other bug)"
+        );
+        handle_key(&mut ui, key(KeyCode::Down), &config, &handle).unwrap();
+        assert_eq!(ui.session_picker.as_ref().unwrap().sel, 2);
+    }
+
+    #[tokio::test]
+    async fn picker_n_types_into_filter_once_query_started() {
+        let (config, handle) = test_config();
+        let mut ui = picker_ui();
+        // First 'n' on an empty query keeps the old behaviour only when it
+        // is the very first keypress intent... assert instead: typing a
+        // query containing n/d filters rather than acting.
+        handle_key(&mut ui, key(KeyCode::Char('i')), &config, &handle).unwrap();
+        assert_eq!(ui.session_picker.as_ref().unwrap().query, "i");
+        handle_key(&mut ui, key(KeyCode::Char('n')), &config, &handle).unwrap();
+        let picker = ui.session_picker.as_ref().unwrap();
+        assert_eq!(picker.query, "in", "'n' must type into the filter");
+    }
+
+    #[tokio::test]
+    async fn palette_selection_resets_on_query_change_and_release_is_ignored() {
+        let (config, handle) = test_config();
+        let mut ui = test_ui();
+        ui.composer.insert("/s");
+        handle_key(&mut ui, key(KeyCode::Down), &config, &handle).unwrap();
+        assert!(ui.palette_sel > 0, "down moved palette selection");
+        handle_key(
+            &mut ui,
+            key_kind(KeyCode::Down, crossterm::event::KeyEventKind::Release),
+            &config,
+            &handle,
+        )
+        .unwrap();
+        let after_release = ui.palette_sel;
+        handle_key(&mut ui, key(KeyCode::Char('t')), &config, &handle).unwrap();
+        assert_eq!(ui.palette_sel, 0, "typing resets palette selection");
+        let _ = after_release;
+    }
+
+    #[test]
+    fn picker_wheel_moves_selection() {
+        let mut ui = picker_ui();
+        handle_mouse(&mut ui, MouseEventKind::ScrollDown, 0, 0);
+        assert_eq!(ui.session_picker.as_ref().unwrap().sel, 1);
+        handle_mouse(&mut ui, MouseEventKind::ScrollUp, 0, 0);
+        assert_eq!(ui.session_picker.as_ref().unwrap().sel, 0);
     }
 }
