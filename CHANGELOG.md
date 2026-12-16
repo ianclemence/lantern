@@ -4,6 +4,34 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.7.19] - 2026-12-16
+
+### Fixed
+
+- **Provider exhaustion no longer fails the flow.** When the model
+  provider returns 402 / insufficient-balance errors, planning stops and
+  the flow finishes through the deterministic evidence-proof path with
+  its recorded findings, facts, and report — instead of dying as
+  `failed` with every goal left open (observed live: a 19-minute bank
+  assessment discarded at the billing wall).
+- **Classified findings dedupe by apex domain.** The same classified issue
+  (e.g. missing security headers) reported per sibling hostname now merges
+  into one finding bound to all siblings' traffic (observed live: 17
+  copies of one info finding); unclassified titles keep exact-asset keys.
+- **SQLi boolean verdict anchored to baseline.** `sqli_probe` compared
+  only TRUE vs FALSE payloads, which false-positives on literal-search
+  parameters (e.g. WordPress `?s=`). TRUE must now reproduce the baseline
+  response while FALSE differs, with a stable baseline required.
+- **Token efficiency.** System prompts now lead with the byte-stable
+  charter (identity, team, catalog) ahead of per-flow variables so
+  provider prefix caching covers the longest possible span; Anthropic
+  requests mark the last system block and last tool definition with
+  ephemeral `cache_control`; workers call `memory_search` at most once
+  per intent (it is already briefed) and must resolve `injectable=true`
+  validator results into a finding or a ruled-out fact in the same intent.
+- **Thinking flood coalesced.** Consecutive collapsed thinking from one
+  actor merges into a single tail row instead of one row per model turn.
+
 ## [0.7.18] - 2026-12-16
 
 ### Fixed

@@ -197,8 +197,16 @@ impl Tool for SqliProbe {
             let false_url = inject(&url, &param, &format!("{value} AND 1=2"));
             let true_r = fetch(ctx, &true_url, "sqli_probe", None, None, timeout_ms).await?;
             let false_r = fetch(ctx, &false_url, "sqli_probe", None, None, timeout_ms).await?;
-            let boolean_diff = true_r.status == false_r.status
-                && normalize_tokens(&true_r.body) != normalize_tokens(&false_r.body);
+            // Boolean verdict anchored to the baseline: TRUE must reproduce
+            // the baseline response and FALSE must differ from it. Comparing
+            // TRUE vs FALSE alone false-positives on literal-search params
+            // (e.g. WordPress ?s=), where both payloads are just new search
+            // strings returning different result sets.
+            let baseline_stable = baseline_norm == normalize_tokens(&control_b.body);
+            let boolean_diff = baseline_stable
+                && true_r.status == false_r.status
+                && normalize_tokens(&true_r.body) == baseline_norm
+                && normalize_tokens(&false_r.body) != baseline_norm;
 
             let time_url = inject(&url, &param, &format!("{value}' AND SLEEP({sleep_s})-- -"));
             let timed = fetch(ctx, &time_url, "sqli_probe", None, None, timeout_ms).await?;
@@ -216,7 +224,8 @@ impl Tool for SqliProbe {
                 canary_url = Some(u);
             }
 
-            let injected = boolean_diff || time_delay || canary_present;
+            let quote_error = quote.status >= 500;
+            let injected = boolean_diff || time_delay || canary_present || quote_error;
             let statuses_differ = control_a.status != quote.status;
             let summary = format!(
                 "SQLi {baseline_url}: injectable={injected} (boolean_diff={boolean_diff}, time_delay={time_delay}, canary={canary_present}), quote_status={}",
@@ -233,7 +242,7 @@ impl Tool for SqliProbe {
                     "canary_present": canary_present,
                     "canary_verdict": canary_verdict,
                     "canary_url": canary_url,
-                    "quote_error_symptom": quote.status >= 500,
+                    "quote_error_symptom": quote_error,
                     "quote_status": quote.status,
                     "quote_status_differs_from_control": statuses_differ,
                     "controls": {

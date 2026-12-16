@@ -83,6 +83,18 @@ impl RetryPolicy {
 
 /// True when an error string looks like a transient endpoint or transport
 /// failure. Deliberately conservative: a 400, 401, 403, or 404 is not retried.
+/// Provider-side exhaustion (HTTP 402 / insufficient balance or credit):
+/// retrying cannot help, and callers should degrade to finishing with the
+/// evidence already recorded instead of failing the whole flow.
+pub fn is_provider_exhausted(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("402")
+        || lower.contains("insufficient balance")
+        || lower.contains("insufficient credit")
+        || lower.contains("payment required")
+        || lower.contains("insufficient funds")
+}
+
 pub fn is_transient(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
     const TRANSIENT: &[&str] = &[
@@ -151,5 +163,15 @@ mod tests {
         assert!(CallClass::Plan.is_cheap());
         assert!(!CallClass::Work.is_cheap());
         assert!(!CallClass::Validate.is_cheap());
+    }
+
+    #[test]
+    fn provider_exhaustion_classified() {
+        assert!(is_provider_exhausted(
+            "llm http 402 Payment Required: Insufficient Balance"
+        ));
+        assert!(is_provider_exhausted("insufficient credit"));
+        assert!(!is_provider_exhausted("429 rate limit"));
+        assert!(!is_provider_exhausted("500 internal error"));
     }
 }

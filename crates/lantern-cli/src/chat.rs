@@ -1861,6 +1861,25 @@ impl Ui {
             let last = self.entries.len().saturating_sub(1);
             self.stream_blocks.retain(|_, &mut idx| idx == last);
         }
+        if thinking && !self.thinking_expanded {
+            // Coalesce consecutive collapsed thinking from the same actor
+            // into the tail block: one "thinking" row per actor run, not
+            // one per model turn (dozens of near-identical rows).
+            let tail_is_same = self
+                .entries
+                .last()
+                .map(|e| e.kind == Kind::Thinking && e.tag.as_deref() == Some(tag))
+                .unwrap_or(false);
+            if tail_is_same {
+                if let Some(entry) = self.entries.last_mut() {
+                    entry.text.push_str(delta);
+                }
+                self.stream_blocks
+                    .insert(format!("{tag}|1"), self.entries.len() - 1);
+                self.streaming_thinking = true;
+                return;
+            }
+        }
         let kind = if thinking {
             Kind::Thinking
         } else {

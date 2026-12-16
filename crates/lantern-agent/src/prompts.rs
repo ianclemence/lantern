@@ -202,7 +202,14 @@ pub fn system(
     profile: EngagementProfile,
 ) -> String {
     let mut s = String::new();
+    // Stable-prefix ordering for provider prompt caching: the identity
+    // charter, team roster, and capabilities catalog are byte-identical on
+    // every call of every flow, so they lead. Per-flow variables (role,
+    // target, scope) follow, keeping the longest possible cached prefix
+    // ahead of the first variable token.
     s.push_str(identity_core());
+    s.push_str(&team_section());
+    s.push_str(tools_catalog());
     s.push_str(
         "\nEvery model step, tool argument, result and evidence capture is recorded \
          in SQLite and in a trace file. Work as if the operator will read that \
@@ -219,9 +226,6 @@ pub fn system(
         }
     ));
     s.push_str(engagement_addendum(profile));
-    s.push_str(&team_section());
-
-    s.push_str(tools_catalog());
     s.push_str(
         "\n## AUTHORIZATION AND SCOPE\n\
          The runtime, not you, decides scope. Every call is checked before it runs;\n\

@@ -29,7 +29,7 @@ struct WireRequest<'a> {
     max_tokens: u32,
     temperature: f32,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    system: Vec<String>,
+    system: Vec<serde_json::Value>,
     messages: Vec<WireTurn>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tools: Vec<serde_json::Value>,
@@ -212,13 +212,28 @@ fn build_body<'a>(
         }
     }
 
+    // Prompt caching: the system blocks and the tool definitions are the
+    // stable prefix resent on every step of a flow. Marking the last block
+    // of each with ephemeral cache_control lets Anthropic bill the prefix
+    // at cache rates instead of full input rates on every call.
+    let mut system_blocks: Vec<serde_json::Value> = system
+        .into_iter()
+        .map(|text| serde_json::json!({"type": "text", "text": text}))
+        .collect();
+    if let Some(last) = system_blocks.last_mut() {
+        last["cache_control"] = serde_json::json!({"type": "ephemeral"});
+    }
+    let mut tool_values: Vec<serde_json::Value> = tools.iter().map(|t| t.wire()).collect();
+    if let Some(last) = tool_values.last_mut() {
+        last["cache_control"] = serde_json::json!({"type": "ephemeral"});
+    }
     WireRequest {
         model,
         max_tokens,
         temperature,
-        system,
+        system: system_blocks,
         messages: turns,
-        tools: tools.iter().map(|t| t.wire()).collect(),
+        tools: tool_values,
         thinking,
         output_config,
         stream: false,
@@ -760,7 +775,8 @@ mod tests {
             Message::user("hello"),
             Message::assistant("hi"),
         ]);
-        assert_eq!(body.system, vec!["be brief".to_string()]);
+        assert_eq!(body.system[0]["text"], "be brief");
+        assert_eq!(body.system[0]["cache_control"]["type"], "ephemeral");
         let roles: Vec<&str> = body.messages.iter().map(|t| t.role.as_str()).collect();
         assert_eq!(roles, ["user", "assistant"], "system is not a message turn");
     }
@@ -856,7 +872,10 @@ mod tests {
         let tools = vec![ToolDef::new("t", "d", serde_json::json!({}))];
         let body = build_body("claude-test", &msgs, &tools, 500, 0.1, true, None);
         assert_eq!(body.system.len(), 2);
-        assert!(body.system[1].contains("JSON object"));
+        assert!(body.system[1]["text"]
+            .as_str()
+            .unwrap()
+            .contains("JSON object"));
         assert_eq!(body.tools.len(), 1);
         assert_eq!(body.tools[0]["type"], "function");
     }

@@ -1044,6 +1044,12 @@ async fn run_worker(
          - Do not whois third-party NS/MX infrastructure unless that address is explicitly in scope.\n\
          - `port_scan` accepts the full 1-65535 range. Use the smallest range that answers the\n\
            question, and record a limitation if a scan cannot finish.\n\
+         - Call `memory_search` at most once per intent, and only when the briefing \
+           above lacks a fact you need — it is already summarized there.\
+         - A validator reporting injectable=true must be resolved within this intent: \
+           either `report_finding` with its traffic_ids, or a `record_fact` explaining \
+           the false-positive mechanism (with the control evidence) — never leave a \
+           bare injectable=true event unresolved.\
          - Work only on this intent. The planner decides the next direction.{contract}",
         target = shared.target,
         scope = shared.scope,
@@ -1708,15 +1714,30 @@ async fn handle_graph_call(
                 .unwrap_or_default()
                 .into_iter()
                 .map(|(id, title, asset, description)| {
-                    let key = finding_class(&title, &description)
+                    let class = finding_class(&title, &description);
+                    let key = class
                         .map(str::to_string)
                         .unwrap_or_else(|| normalized(&title));
-                    ((asset.to_ascii_lowercase(), key), id)
+                    // Classified issues dedupe by apex domain (one
+                    // missing-headers finding per registrable domain, not
+                    // per sibling hostname); unclassified titles keep the
+                    // exact-asset key.
+                    let scope_key = if class.is_some() {
+                        apex_key(&asset)
+                    } else {
+                        asset.to_ascii_lowercase()
+                    };
+                    ((scope_key, key), id)
                 })
                 .collect();
+            let class = finding_class(&finding.title, &finding.description);
             let key = (
-                asset.to_ascii_lowercase(),
-                finding_class(&finding.title, &finding.description)
+                if class.is_some() {
+                    apex_key(&asset)
+                } else {
+                    asset.to_ascii_lowercase()
+                },
+                class
                     .map(str::to_string)
                     .unwrap_or_else(|| normalized(&finding.title)),
             );
@@ -2162,6 +2183,30 @@ pub fn intent_key(summary: &str) -> String {
 /// Collapse title variants that describe the same deterministic issue. The
 /// model often words a missing-header finding differently on each host; the
 /// stored key must be the issue class, not the sentence.
+/// Registrable-domain key for class-based dedupe: `www.example.com`,
+/// `mail.example.co.tz` and the apex share one key, so the same classified
+/// issue (e.g. missing security headers) reported per sibling host merges
+/// into a single finding instead of one copy per hostname.
+fn apex_key(asset: &str) -> String {
+    let host = lantern_core::storage::graph::host_of(asset);
+    let labels: Vec<&str> = host.split('.').filter(|l| !l.is_empty()).collect();
+    if labels.len() <= 2 {
+        return host;
+    }
+    let second_last = labels[labels.len() - 2];
+    let last = labels[labels.len() - 1];
+    if last.len() == 2
+        && matches!(
+            second_last,
+            "co" | "com" | "org" | "net" | "ac" | "gov" | "edu" | "or"
+        )
+    {
+        labels[labels.len() - 3..].join(".")
+    } else {
+        labels[labels.len() - 2..].join(".")
+    }
+}
+
 fn finding_class(title: &str, description: &str) -> Option<&'static str> {
     let text = format!("{title} {description}").to_ascii_lowercase();
     let has = |needle: &str| text.contains(needle);
@@ -2590,6 +2635,24 @@ pub async fn run(
             if aborted(opts) {
                 break;
             }
+            if crate::router::is_provider_exhausted(&format!("{e:#}")) {
+                // Provider billing/quota is exhausted: retrying cannot help,
+                // and failing here would discard every recorded finding.
+                // Stop planning and finish with the evidence on record.
+                warn(
+                    &shared,
+                    format!(
+                        "provider exhausted during planning ({e:#}); finishing with recorded evidence"
+                    ),
+                );
+                emit(
+                    opts,
+                    "goals",
+                    "provider exhausted; proceeding to proof",
+                    false,
+                );
+                break;
+            }
             return Err(e);
         }
         if aborted(opts) {
@@ -2724,9 +2787,13 @@ pub async fn run(
     if aborted(opts) {
         emit(opts, "abort", "aborted by operator", false);
     } else if let Err(e) = final_proof_round(&shared).await {
-        if !aborted(opts) {
+        if !aborted(opts) && !crate::router::is_provider_exhausted(&format!("{e:#}")) {
             return Err(e);
         }
+        warn(
+            &shared,
+            format!("model proof round unavailable ({e:#}); deterministic evidence proof follows"),
+        );
     }
     auto_prove_evidenced_goals(&shared);
 
@@ -3379,6 +3446,89 @@ mod tests {
         let linked = agent.db.traffic_for_finding(findings[0].id).unwrap();
         let ids: Vec<i64> = linked.iter().map(|t| t.id).collect();
         assert!(ids.contains(&t1) && ids.contains(&t2), "{ids:?}");
+    }
+
+    #[tokio::test]
+    async fn sibling_hosts_merge_classified_findings_by_apex() {
+        // Observed live: 17 copies of "Missing HTTP security headers", one
+        // per sibling hostname. Classified issues must merge by registrable
+        // domain (co.tz-aware), binding the new traffic to the one finding.
+        let root = std::env::temp_dir().join(format!(
+            "lantern-dupapex-{}-{}",
+            std::process::id(),
+            std::thread::current()
+                .name()
+                .unwrap_or("t")
+                .replace("::", "_")
+        ));
+        let agent = agent(&root, vec![]);
+        let flow = flow(&agent, "flw_dupapex");
+        let tc = agent.tool_ctx(Some(&flow), false).unwrap();
+        let opts = FlowOptions::new("acbbank.co.tz", "acbbank.co.tz, *.acbbank.co.tz");
+        let shared = Shared {
+            agent: &agent,
+            flow_id: &flow,
+            target: "acbbank.co.tz",
+            scope: "acbbank.co.tz, *.acbbank.co.tz",
+            opts: &opts,
+            tool_ctx: &tc,
+            memory: agent.memory("acbbank.co.tz"),
+            nonce: "n".into(),
+            turns: AtomicUsize::new(0),
+            governor: NoiseGovernor::new(0),
+            warnings: Mutex::new(Vec::new()),
+        };
+        let t1 = agent
+            .db
+            .add_traffic(&flow, &evidence("https://www.acbbank.co.tz/"))
+            .unwrap()
+            .id;
+        let t2 = agent
+            .db
+            .add_traffic(&flow, &evidence("https://mail.acbbank.co.tz/"))
+            .unwrap()
+            .id;
+        let t3 = agent
+            .db
+            .add_traffic(&flow, &evidence("https://admin.acbbank.co.tz/"))
+            .unwrap()
+            .id;
+        for (host, tid) in [
+            ("www.acbbank.co.tz", t1),
+            ("mail.acbbank.co.tz", t2),
+            ("admin.acbbank.co.tz", t3),
+        ] {
+            let _ = handle_graph_call(
+                &shared,
+                None,
+                "report_finding",
+                &json!({
+                    "title": "Missing HTTP security headers",
+                    "severity": "info",
+                    "asset": host,
+                    "description": "Referrer-Policy and Permissions-Policy missing; X-Content-Type-Options missing",
+                    "traffic_ids": [tid]
+                }),
+                &mut Vec::new(),
+            )
+            .await
+            .unwrap();
+        }
+        let findings = agent.db.findings_for_flow(&flow).unwrap();
+        assert_eq!(
+            findings.len(),
+            1,
+            "sibling hosts must merge into one finding: {findings:?}"
+        );
+        let linked = agent.db.traffic_for_finding(findings[0].id).unwrap();
+        assert_eq!(
+            linked.len(),
+            3,
+            "all three hosts' traffic bound: {linked:?}"
+        );
+        assert_eq!(apex_key("https://www.acbbank.co.tz/x"), "acbbank.co.tz");
+        assert_eq!(apex_key("mail.example.co.uk"), "example.co.uk");
+        assert_eq!(apex_key("example.com"), "example.com");
     }
 
     #[tokio::test]
