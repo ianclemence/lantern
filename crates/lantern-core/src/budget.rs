@@ -129,12 +129,29 @@ impl Budget {
     }
 
     pub fn reserve(&self, bytes: u64) -> Result<Reservation<'_>> {
-        self.can_write(bytes)?;
-        self.reserved.fetch_add(bytes, Ordering::Relaxed);
-        Ok(Reservation {
-            budget: self,
-            bytes,
-        })
+        let mut held = self.reserved.load(Ordering::Relaxed);
+        loop {
+            let committed = self.used_bytes();
+            if committed + held + bytes > self.cap_bytes {
+                return Err(CoreError::BudgetExceeded(format!(
+                    "need {} B but only {} B of {} B data budget remains ({} B committed, {} B reserved)",
+                    bytes,
+                    self.cap_bytes.saturating_sub(committed + held),
+                    self.cap_bytes,
+                    committed,
+                    held
+                )));
+            }
+            match self.reserved.compare_exchange(
+                held,
+                held + bytes,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Ok(Reservation { budget: self, bytes }),
+                Err(actual) => held = actual,
+            }
+        }
     }
 
     pub fn commit(&self, bytes: u64) {
@@ -202,6 +219,32 @@ mod tests {
             assert!(b.reserve(700).is_err());
         }
         assert!(b.reserve(700).is_ok());
+    }
+
+    #[test]
+    fn concurrent_reserves_never_overshoot_the_cap() {
+        use std::sync::Arc as StdArc;
+        let b = StdArc::new(Budget::new(10_000, 0));
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let b = b.clone();
+                std::thread::spawn(move || {
+                    let mut granted = 0u64;
+                    for _ in 0..500 {
+                        if b.reserve(100).is_ok() {
+                            granted += 100;
+                        }
+                    }
+                    granted
+                })
+            })
+            .collect();
+        let total: u64 = handles.into_iter().map(|h| h.join().unwrap()).sum();
+        assert!(
+            total <= 10_000,
+            "concurrent reserves granted {total} B against a 10_000 B cap"
+        );
+        assert_eq!(total % 100, 0);
     }
 
     #[test]
