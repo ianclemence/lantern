@@ -4,6 +4,41 @@ use lantern_tools::ctx::ToolCtx;
 use lantern_tools::registry::Registry;
 use std::sync::Arc;
 
+async fn spawn_page_server() -> (String, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let handle = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else { break };
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let (path, _) = req
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .map(|p| p.split_once('?').unwrap_or((p, "")))
+                    .unwrap_or(("/", ""));
+                let body = if path.starts_with("/search") {
+                    "<html><head><title>Search — Lantern Test</title></head><body><a href=\'/\'>home</a></body></html>".to_string()
+                } else {
+                    "<html><head><title>Lantern Test</title></head><body><a href=\'/search?q=x\'>search</a></body></html>".to_string()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            });
+        }
+    });
+    (format!("http://127.0.0.1:{port}/"), handle)
+}
+
 #[tokio::test]
 async fn browser_drives_the_eval_target_end_to_end() {
     let mut config = lantern_core::config::Config::load().unwrap();
@@ -27,9 +62,10 @@ async fn browser_drives_the_eval_target_end_to_end() {
     .unwrap();
     let reg = Registry::new(&config).unwrap();
 
+    let (base_url, server) = spawn_page_server().await;
     let open = reg.get("browser_open").unwrap();
     let out = open
-        .execute(serde_json::json!({"url": "http://127.0.0.1:8000/"}), &ctx)
+        .execute(serde_json::json!({"url": base_url}), &ctx)
         .await
         .unwrap();
     let snap = out.data.get("snapshot").and_then(|s| s.as_str()).unwrap_or("");
@@ -59,4 +95,5 @@ async fn browser_drives_the_eval_target_end_to_end() {
 
     let close = reg.get("browser_close").unwrap();
     close.execute(serde_json::json!({}), &ctx).await.unwrap();
+    server.abort();
 }
