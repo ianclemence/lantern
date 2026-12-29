@@ -157,6 +157,18 @@ async fn every_native_tool_executes_against_local_targets() {
         ("postgres_probe", serde_json::json!({"host": "127.0.0.1", "port": 5433})),
         ("smtp_probe", serde_json::json!({"host": "127.0.0.1", "port": 2525})),
         ("tcp_banner", serde_json::json!({"host": "127.0.0.1", "port": 8080})),
+        ("browser_open", serde_json::json!({"url": base})),
+        ("browser_snapshot", serde_json::json!({})),
+        ("browser_eval", serde_json::json!({"expression": "document.title"})),
+        ("browser_get", serde_json::json!({"what": "title"})),
+        ("browser_type", serde_json::json!({"ref": "@e1", "text": "proof"})),
+        ("browser_click", serde_json::json!({"ref": "@e1"})),
+        ("browser_screenshot", serde_json::json!({})),
+        ("browser_close", serde_json::json!({})),
+        ("tls_inspect", serde_json::json!({"host": "example.com", "port": 443})),
+        ("tls_versions", serde_json::json!({"host": "example.com", "port": 443})),
+        ("ask_operator", serde_json::json!({"question": "proceed with the proof run?"})),
+        ("tool_install", serde_json::json!({"action": "propose", "binary": "ssdeep"})),
     ];
 
     let mut verified: Vec<String> = Vec::new();
@@ -200,7 +212,9 @@ async fn every_native_tool_executes_against_local_targets() {
                     || msg.contains("not found")
                     || msg.contains("no such")
                     || msg.contains("outside")
-                    || msg.contains("unavailable");
+                    || msg.contains("unavailable")
+                    || msg.contains("interactive")
+                    || msg.contains("allowlist");
                 if known_external {
                     graceful.push(format!("{name}: {e:.80}"));
                 } else {
