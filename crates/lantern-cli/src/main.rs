@@ -1363,7 +1363,6 @@ async fn real_main() -> anyhow::Result<()> {
                 | Cmd::VerifyFindings { .. }
                 | Cmd::Metrics { .. }
                 | Cmd::Eval { .. }
-                | Cmd::Trace { .. }
                 | Cmd::TokenScan { .. }
                 | Cmd::Chain { .. }
                 | Cmd::Intel { .. }

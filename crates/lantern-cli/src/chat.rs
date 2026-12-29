@@ -8680,7 +8680,7 @@ mod tests {
         terminal.draw(|f| draw(&mut ui, f)).unwrap();
         let items = palette_matches(palette_query(&ui));
         let (rect, _, _, _) = palette_geometry(ui.last_area, ui.last_composer, items.len(), 0, 0);
-        handle_click(&mut ui, rect.x + 2, rect.y + 1);
+        handle_click_mod(&mut ui, rect.x + 2, rect.y + 1, false);
         assert_eq!(ui.composer.text, "/status");
         assert!(!ui.palette_open(), "a click completes and closes the popup");
     }
