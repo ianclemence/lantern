@@ -1,3 +1,12 @@
+use lantern_agent::RoleId;
+use lantern_core::config::Config;
+use lantern_core::storage::Db;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEventKind};
+use ratatui::layout::Rect;
+use unicode_width::UnicodeWidthStr;
+
     use super::*;
     use proptest::prelude::*;
     use ratatui::backend::TestBackend;

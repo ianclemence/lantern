@@ -1,6 +1,5 @@
 use super::*;
 
-use lantern_agent::intent;
 use lantern_core::config::Config;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};

@@ -1,7 +1,6 @@
 use super::*;
 
 use crate::markdown::{self, StyledLine};
-use lantern_agent::intent;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
