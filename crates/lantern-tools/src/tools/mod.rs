@@ -18,6 +18,8 @@ pub mod install;
 pub mod js_analyze;
 pub mod jwt;
 pub mod knowledge;
+pub mod llm_probe;
+pub mod mcp_scan;
 pub mod plan;
 pub mod port_scan;
 pub mod protocol_probe;

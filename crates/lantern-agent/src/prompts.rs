@@ -134,7 +134,7 @@ fn tools_catalog() -> &'static str {
      Recon: dns_lookup, subdomain_enum, whois, web_search. Web: http_probe, \
      http_request, web_crawl, js_analyze, dir_bruteforce, waf_fingerprint, \
      secret_scan, api_schema_scan, graphql_introspect. TLS/identity: \
-     tls_inspect, tls_versions, jwt_analyze, sso_probe. Ports/services: \
+     tls_inspect, tls_versions, jwt_analyze, sso_probe. AI/LLM: llm_probe, mcp_scan. Ports/services: \
      port_scan, tcp_banner, postgres_probe, mysql_probe, redis_probe, \
      ssh_probe, smtp_probe, ldap_probe, rdp_probe, docker_probe, kubelet_probe. \
      Active validators (grant): sqli_probe, xss_probe, ssti_probe, idor_probe, \

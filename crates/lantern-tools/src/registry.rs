@@ -96,6 +96,8 @@ impl Registry {
             Arc::new(crate::tools::web_probe::IdorProbe),
             Arc::new(crate::tools::js_analyze::JsAnalyze),
             Arc::new(crate::tools::jwt::JwtAnalyze),
+            Arc::new(crate::tools::llm_probe::LlmProbe),
+            Arc::new(crate::tools::mcp_scan::McpScan),
             Arc::new(crate::tools::tls_inspect::TlsInspect),
             Arc::new(crate::tools::tls_probe::TlsVersions),
             Arc::new(crate::tools::protocol_probe::PostgresProbe),

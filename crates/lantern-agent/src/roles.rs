@@ -140,6 +140,8 @@ static ROLES: [Role; 6] = [
         focus: &[
             "port_scan",
             "umber_finch",
+            "llm_probe",
+            "mcp_scan",
             "dir_bruteforce",
             "http_request",
             "postgres_probe",
