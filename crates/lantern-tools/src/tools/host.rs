@@ -918,7 +918,7 @@ impl HostTool {
                     )?,
                 };
                 let threads = super::opt_u64(input, "threads", 20).clamp(1, 50);
-                let mut args = vec![
+                let args = vec![
                     "-c".into(),
                     "-z".into(),
                     format!("file,{}", wordlist_path.display()),

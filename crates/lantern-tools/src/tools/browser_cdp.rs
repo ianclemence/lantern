@@ -12,10 +12,6 @@ use serde_json::json;
 
 const AX_TREE_MAX_NODES: usize = 4000;
 
-fn json(v: serde_json::Value) -> serde_json::Value {
-    v
-}
-
 pub struct CdpSession {
     child: tokio::process::Child,
     ws: tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>,

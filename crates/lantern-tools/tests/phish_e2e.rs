@@ -38,10 +38,22 @@ async fn phish_campaign_captures_credentials_end_to_end() {
     assert!(html.contains("name=\"password\""));
 
     let marker = out.data.get("marker").and_then(|v| v.as_str()).unwrap().to_string();
+
+    let open_url = format!("http://127.0.0.1:8091/track.png?c={}&m={}", campaign, marker);
+    let pixel = client.get(&open_url).send().await.unwrap();
+    assert!(pixel.status().is_success());
+    assert_eq!(
+        pixel.headers().get("content-type").and_then(|v| v.to_str().ok()),
+        Some("image/png")
+    );
+    let png = pixel.bytes().await.unwrap();
+    assert_eq!(&png[..4], b"\x89PNG", "the tracking pixel is a real PNG");
+
+    let marker_body = "username=victim%40test.tz&password=Hunter2&c=".to_string() + &campaign + "&m=" + &marker;
     let submit = client
         .post(&url.replace("/?m=", "/submit?m="))
         .header("Content-Type", "application/x-www-form-urlencoded")
-        .body("username=victim%40test.tz&password=Hunter2&c=".to_string() + &campaign + "&m=" + &marker)
+        .body(marker_body)
         .send()
         .await
         .unwrap();
@@ -58,6 +70,13 @@ async fn phish_campaign_captures_credentials_end_to_end() {
     let ser = serde_json::to_string(&res.data).unwrap();
     assert!(!ser.contains("Hunter2"), "password values never stored");
     assert!(ser.contains("victim@test.tz"));
+    let funnel = res.data.get("funnel").unwrap();
+    assert_eq!(
+        funnel.get("opened").and_then(|v| v.as_u64()),
+        Some(1),
+        "the pixel open is recorded: {funnel}"
+    );
+    assert_eq!(funnel.get("submitted").and_then(|v| v.as_u64()), Some(1));
 
     let close = reg.get("browser_close").unwrap();
     let _ = close.execute(serde_json::json!({}), &ctx).await;

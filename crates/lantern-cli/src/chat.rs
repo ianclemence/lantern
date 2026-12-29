@@ -1374,7 +1374,7 @@ fn parse_key_binding(text: &str) -> Option<KeyBinding> {
 }
 
 fn normalize_key(key: crossterm::event::KeyEvent) -> KeyBinding {
-    use crossterm::event::{KeyCode, KeyModifiers};
+    use crossterm::event::KeyCode;
     let mut code = key.code;
     let modifiers = key.modifiers;
     if let KeyCode::Char(c) = code {
@@ -3323,7 +3323,7 @@ fn session_with_overrides(mut row: SessionRow, session: &Session) -> SessionRow 
 fn apply_row(ui: &mut Ui, row: SessionRow) {
     ui.session = config_from_row(&row);
     let parsed: Result<TranscriptFile, _> = serde_json::from_str(&row.transcript);
-    let (archived, mut entries) = match parsed {
+    let (archived, entries) = match parsed {
         Ok(tf) => (tf.archived, tf.entries),
         Err(_) => (
             Vec::new(),
@@ -4343,6 +4343,7 @@ fn event_spans(entry: &Entry) -> Vec<Span<'static>> {
     out
 }
 
+#[cfg(test)]
 fn display_entry(entry: &Entry, expanded: bool) -> Entry {
     if expanded {
         if let Some(full) = &entry.full {
@@ -7426,10 +7427,6 @@ fn handle_click_mod(ui: &mut Ui, column: u16, row: u16, shift: bool) {
         ui.dragging = true;
         ui.last_click = Some((now, column, row));
     }
-}
-
-fn handle_click(ui: &mut Ui, column: u16, row: u16) {
-    handle_click_mod(ui, column, row, false);
 }
 
 fn handle_palette_click(ui: &mut Ui, column: u16, row: u16) {

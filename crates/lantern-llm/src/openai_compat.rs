@@ -1,7 +1,7 @@
 
 
 use crate::provider::{
-    BoxFuture, ChatProvider, ChatReply, ChatRequest, Effort, Message, Role, StreamEvent, StreamSink,
+    BoxFuture, ChatProvider, ChatReply, Effort, Message, Role, StreamEvent, StreamSink,
     ToolCall, Usage,
 };
 use anyhow::{anyhow, bail, Context};
@@ -678,6 +678,7 @@ impl ChatProvider for OpenAiCompat {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::provider::ChatRequest;
     use proptest::prelude::*;
 
     #[test]

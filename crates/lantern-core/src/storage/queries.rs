@@ -1120,7 +1120,7 @@ impl Db {
 
     pub fn memory_get(&self, id: i64) -> Result<Option<MemoryRow>> {
         self.with(|c| {
-            let mut st = c.prepare(&format!(
+            let st = c.prepare(&format!(
                 "SELECT {} FROM memory m WHERE m.id=?1",
                 Self::MEMORY_COLUMNS
             ));

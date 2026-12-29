@@ -134,10 +134,6 @@ where
     }
 }
 
-async fn auto_chat(shared: &Shared<'_>, request: ChatRequest) -> anyhow::Result<ChatReply> {
-    auto_chat_class(shared, crate::router::CallClass::Work, request).await
-}
-
 async fn auto_chat_class(
     shared: &Shared<'_>,
     class: crate::router::CallClass,
@@ -4020,7 +4016,7 @@ mod tests {
             warnings: Mutex::new(Vec::new()),
         };
 
-        let err = auto_chat(&shared, ChatRequest::new(vec![Message::user("hello")]))
+        let err = auto_chat_class(&shared, crate::router::CallClass::Work, ChatRequest::new(vec![Message::user("hello")]))
             .await
             .unwrap_err();
         assert!(err.to_string().contains("aborted"), "{err}");
@@ -4093,8 +4089,9 @@ mod tests {
             warnings: Mutex::new(Vec::new()),
         };
 
-        let reply = auto_chat(
+        let reply = auto_chat_class(
             &shared,
+            crate::router::CallClass::Work,
             ChatRequest::new(vec![Message::system("sys"), Message::user("go")]),
         )
         .await

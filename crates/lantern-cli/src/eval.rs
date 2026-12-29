@@ -129,7 +129,6 @@ pub async fn run_scenario(config: &Config, scenario: EvalScenario) -> anyhow::Re
     Ok(report)
 }
 
-use lantern_core::storage::models::ExplorationNode;
 
 fn grade_detection(
     findings: &[lantern_core::storage::models::Finding],

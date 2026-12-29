@@ -26,44 +26,6 @@ fn b64(data: &[u8]) -> String {
     out
 }
 
-fn unb64(s: &str) -> anyhow::Result<Vec<u8>> {
-    let mut map = [255u8; 256];
-    const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    for (i, &c) in T.iter().enumerate() {
-        map[c as usize] = i as u8;
-    }
-    let mut bytes: Vec<u8> = Vec::with_capacity(s.len() * 3 / 4);
-    for b in s.bytes().filter(|b| !b.is_ascii_whitespace() && *b != b'=') {
-        let v = map[b as usize];
-        if v == 255 {
-            anyhow::bail!("invalid base64 character");
-        }
-        bytes.push(v);
-    }
-    let mut out = Vec::with_capacity(bytes.len() * 3 / 4);
-    for c in bytes.chunks(4) {
-        if c.len() < 2 {
-            anyhow::bail!("truncated base64");
-        }
-        let mut n = u32::from(c[0]) << 18;
-        n |= u32::from(*c.get(1).unwrap_or(&0)) << 12;
-        if c.len() > 2 {
-            n |= u32::from(c[2]) << 6;
-        }
-        if c.len() > 3 {
-            n |= u32::from(c[3]);
-        }
-        out.push((n >> 16) as u8);
-        if c.len() > 2 {
-            out.push((n >> 8) as u8);
-        }
-        if c.len() > 3 {
-            out.push(n as u8);
-        }
-    }
-    Ok(out)
-}
-
 fn seal_chunk(key: &[u8; 32], plaintext: &[u8], rng: &mut impl FnMut() -> u8) -> Vec<u8> {
     let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key));
     let nonce_bytes: Vec<u8> = (0..12).map(|_| rng()).collect();
@@ -77,29 +39,6 @@ fn seal_chunk(key: &[u8; 32], plaintext: &[u8], rng: &mut impl FnMut() -> u8) ->
     out.extend_from_slice(&nonce_bytes);
     out.extend_from_slice(&ct);
     out
-}
-
-fn open_container(key: &[u8; 32], bin: &[u8]) -> anyhow::Result<Vec<u8>> {
-    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key));
-    let mut off = 0usize;
-    let mut last_err = String::from("no chunks");
-    while off + 4 <= bin.len() {
-        let l = u32::from_be_bytes([bin[off], bin[off + 1], bin[off + 2], bin[off + 3]]) as usize;
-        let body = &bin[off + 4..(off + 4 + l).min(bin.len())];
-        if body.len() < 12 + 16 {
-            last_err = "truncated chunk".into();
-            break;
-        }
-        let (nonce, ct) = body.split_at(12);
-        match cipher.decrypt(Nonce::from_slice(nonce), Payload { msg: ct, aad: &[] }) {
-            Ok(pt) => return Ok(pt),
-            Err(_) => {
-                last_err = format!("chunk at {off} failed GCM authentication");
-                off += 4 + l;
-            }
-        }
-    }
-    anyhow::bail!("container unlock failed: {last_err}")
 }
 
 fn build_plaintext() -> Vec<u8> {
@@ -286,7 +225,7 @@ struct ParsedReport {
 fn parse_report(report: &str) -> anyhow::Result<ParsedReport> {
     let engine = wasmi::Engine::default();
     let module = wasmi::Module::new(&engine, CORE_WASM)?;
-    let mut linker = <wasmi::Linker<()>>::new(&engine);
+    let linker = <wasmi::Linker<()>>::new(&engine);
     let mut store = wasmi::Store::new(&engine, ());
     let instance = linker
         .instantiate(&mut store, &module)?

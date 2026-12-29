@@ -4,11 +4,12 @@
 
 #![allow(static_mut_refs)]
 
-use core::panic::PanicInfo;
+#[cfg(all(not(target_arch = "wasm32"), not(test)))]
+extern crate std;
 
 #[cfg(all(target_arch = "wasm32", not(test)))]
 #[panic_handler]
-fn panic(_: &PanicInfo) -> ! {
+fn panic(_: &core::panic::PanicInfo) -> ! {
     loop {}
 }
 
@@ -184,10 +185,6 @@ const FIELDS: &[&[&str]] = &[
         "recent_interactive_logins",
     ],
 ];
-
-const FIELD_COUNT_CHECK: () = {
-
-};
 
 fn field_total() -> usize {
     let mut n = 0;

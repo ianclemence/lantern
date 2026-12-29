@@ -215,7 +215,6 @@ impl Tool for SpoofAudit {
                 .iter()
                 .find(|t| t.starts_with("v=DMARC1"))
                 .map(|t| parse_dmarc(t));
-            let mut dmarc_missing = dmarc.is_none();
 
             let mx = {
                 use hickory_resolver::proto::rr::RecordType;
@@ -293,11 +292,7 @@ impl Tool for SpoofAudit {
             };
 
             let mta_sts = txt_of(&resolver, &format!("_mta-sts.{domain}")).await;
-            if mta_sts.is_empty() {
-                dmarc_missing = dmarc_missing && false;
-            }
 
-            let mut verdict = String::new();
             let mut score_issues = 0usize;
             if !spf.valid || spf.all_mechanism.starts_with("?") || spf.all_mechanism == "+all" {
                 score_issues += 1;
@@ -318,7 +313,7 @@ impl Tool for SpoofAudit {
             if ms_tokens.len() > 2 {
                 score_issues += 1;
             }
-            verdict = match score_issues {
+            let verdict: String = match score_issues {
                 0 => "hardened: spoofing is constrained and monitored".into(),
                 1 | 2 => "weak: partial protections, gaps exploitable".into(),
                 _ => "spoofable: identity effectively undefended".into(),
@@ -335,6 +330,8 @@ impl Tool for SpoofAudit {
                         "valid": spf.valid,
                         "raw": spf.raw.chars().take(300).collect::<String>(),
                         "all_mechanism": spf.all_mechanism,
+                        "includes": spf.includes,
+                        "ip4s": spf.ip4s,
                         "problems": spf.problems,
                         "malformed_merged_record_present": malformed,
                     },

@@ -34,6 +34,57 @@ const DEFAULT_TEMPLATE: &str = r#"<!DOCTYPE html>
 
 const BEACON_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 
+fn beacon_png_bytes() -> Vec<u8> {
+    fn unb64(s: &str) -> Vec<u8> {
+        let table = |c: u8| -> Option<u32> {
+            match c {
+                b'A'..=b'Z' => Some((c - b'A') as u32),
+                b'a'..=b'z' => Some((c - b'a') as u32 + 26),
+                b'0'..=b'9' => Some((c - b'0') as u32 + 52),
+                b'+' => Some(62),
+                b'/' => Some(63),
+                _ => None,
+            }
+        };
+        let chars: Vec<u8> = s.bytes().filter(|b| table(*b).is_some()).collect();
+        let mut out = Vec::with_capacity(chars.len() / 4 * 3);
+        for chunk in chars.chunks(4) {
+            let mut v = 0u32;
+            for (i, c) in chunk.iter().enumerate() {
+                v |= table(*c).unwrap_or(0) << (18 - 6 * i);
+            }
+            out.push((v >> 16) as u8);
+            if chunk.len() > 2 {
+                out.push((v >> 8) as u8);
+            }
+            if chunk.len() > 3 {
+                out.push(v as u8);
+            }
+        }
+        out
+    }
+    unb64(BEACON_PNG)
+}
+
+fn record_open(campaign: &str, marker: &str, req: &str) {
+    let ua = req
+        .lines()
+        .find(|l| l.to_lowercase().starts_with("user-agent:"))
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let entry = json!({
+        "campaign": campaign,
+        "kind": "open",
+        "marker": marker,
+        "user_agent": ua,
+        "ts": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs(),
+    });
+    if let Ok(mut g) = submissions_log().lock() {
+        g.get_or_insert_with(Vec::new).push(entry);
+    }
+}
+
 fn campaign_id() -> String {
     format!("phc_{}", CAMPAIGN_COUNTER.fetch_add(1, Ordering::Relaxed))
 }
@@ -87,28 +138,37 @@ fn start_capture_server(
                         let first = req.lines().next().unwrap_or("").to_string();
                         let is_submit = first.starts_with("POST /submit");
                         let is_beacon = first.contains("/track.png");
-                        let mut body = page.clone();
-                        let status_line = "HTTP/1.1 200 OK";
-                        if is_beacon {
-                            use base64_lite as _;
-                            let _ = base64_unused();
-                            body = decode_beacon();
-                            let _ = camp;
-                            let _ = record_beacon(&first, &req);
-                        } else if is_submit {
-                            let payload = req.split("\r\n\r\n").nth(1).unwrap_or("");
-                            record_submission(&camp, &payload, &req);
-                            body = "<!DOCTYPE html><html><head><meta http-equiv=\"refresh\" content=\"0;url=/done\"></head><body>Redirecting…</body></html>".to_string();
-                        } else if first.contains("/done") {
-                            body = "<!DOCTYPE html><html><head><title>Updated</title></head><body style=\"font-family:Arial;padding:40px\"><h2>Thank you — your session is verified.</h2></body></html>".to_string();
-                        }
-                        let ctype = if is_beacon { "image/png" } else { "text/html; charset=utf-8" };
+                        let (ctype, body_bytes): (&str, Vec<u8>) = if is_beacon {
+                            let q = first.split_whitespace().nth(1).unwrap_or("");
+                            let _c = q
+                                .split("c=")
+                                .nth(1)
+                                .and_then(|s| s.split('&').next())
+                                .unwrap_or("");
+                            let m = q
+                                .split("m=")
+                                .nth(1)
+                                .and_then(|s| s.split('&').next())
+                                .unwrap_or("");
+                            record_open(&camp, &urldecode(m), &req);
+                            ("image/png", beacon_png_bytes())
+                        } else {
+                            let mut body = page.clone();
+                            if is_submit {
+                                let payload = req.split("\r\n\r\n").nth(1).unwrap_or("");
+                                record_submission(&camp, &payload, &req);
+                                body = "<!DOCTYPE html><html><head><meta http-equiv=\"refresh\" content=\"0;url=/done\"></head><body>Redirecting…</body></html>".to_string();
+                            } else if first.contains("/done") {
+                                body = "<!DOCTYPE html><html><head><title>Updated</title></head><body style=\"font-family:Arial;padding:40px\"><h2>Thank you — your session is verified.</h2></body></html>".to_string();
+                            }
+                            ("text/html; charset=utf-8", body.into_bytes())
+                        };
                         let resp = format!(
-                            "{status_line}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{}",
-                            body.len(),
-                            body
+                            "HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+                            body_bytes.len()
                         );
                         let _ = sock.write_all(resp.as_bytes()).await;
+                        let _ = sock.write_all(&body_bytes).await;
                         let _ = sock.shutdown().await;
                     });
                 }
@@ -116,17 +176,6 @@ fn start_capture_server(
         }
     });
     Ok(port)
-}
-
-fn base64_unused() {}
-use base64_lite as _;
-
-trait base64_lite {}
-fn decode_beacon() -> String {
-    String::new()
-}
-fn record_beacon(_first: &str, _req: &str) -> bool {
-    false
 }
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -351,10 +400,17 @@ impl Tool for PhishResults {
                         || e.get("campaign").and_then(|c| c.as_str()) == Some(want.as_str())
                 })
                 .collect();
-            let n = filtered.len();
+            let (submissions, opens): (Vec<_>, Vec<_>) = filtered
+                .into_iter()
+                .partition(|e| e.get("kind").and_then(|k| k.as_str()) != Some("open"));
+            let n = submissions.len();
+            let funnel = json!({
+                "opened": opens.len(),
+                "submitted": n,
+            });
             Ok(ToolOutput::ok(
-                format!("{n} submission(s)"),
-                json!({"submissions": filtered, "count": n}),
+                format!("{n} submission(s), {} open(s)", funnel["opened"]),
+                json!({"submissions": submissions, "opens": opens, "count": n, "funnel": funnel}),
             ))
         })
     }

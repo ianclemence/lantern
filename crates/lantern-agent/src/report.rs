@@ -129,10 +129,6 @@ fn attack_kind(title: &str, description: &str) -> &'static str {
     }
 }
 
-fn attack_impact(title: &str, description: &str) -> &'static str {
-    attack_impact_kind(attack_kind(title, description))
-}
-
 fn attack_impact_kind(kind: &str) -> &'static str {
     match kind {
         "disclosure" => {
@@ -149,15 +145,6 @@ fn attack_impact_kind(kind: &str) -> &'static str {
     }
 }
 
-fn causal_edge(
-    a: &lantern_core::storage::models::Finding,
-    b: &lantern_core::storage::models::Finding,
-) -> Option<&'static str> {
-    causal_edge_kind(
-        attack_kind(&a.title, &a.description),
-        attack_kind(&b.title, &b.description),
-    )
-}
 
 fn causal_edge_kind(ak: &str, bk: &str) -> Option<&'static str> {
     match (ak, bk) {
@@ -792,6 +779,15 @@ pub fn write(config: &Config, db: &Db, flow_id: &str) -> anyhow::Result<PathBuf>
 }
 
 #[cfg(test)]
+    fn causal_edge(
+        a: &lantern_core::storage::models::Finding,
+        b: &lantern_core::storage::models::Finding,
+    ) -> Option<&'static str> {
+        causal_edge_kind(
+            attack_kind(&a.title, &a.description),
+            attack_kind(&b.title, &b.description),
+        )
+    }
 mod tests {
     use super::*;
     use lantern_core::config::Paths;

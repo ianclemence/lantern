@@ -6,29 +6,6 @@ use serde_json::json;
 use std::time::Duration;
 
 const MAX_COMBINATIONS: usize = 400;
-const MAX_CONCURRENT: usize = 4;
-
-struct ServiceDesc {
-    id: &'static str,
-    default_port: u16,
-    
-    mode: &'static str,
-}
-
-const SERVICES: &[ServiceDesc] = &[
-    ServiceDesc { id: "http_basic", default_port: 443, mode: "user-pass" },
-    ServiceDesc { id: "http_form", default_port: 80, mode: "user-pass" },
-    ServiceDesc { id: "ssh", default_port: 22, mode: "user-pass" },
-    ServiceDesc { id: "ftp", default_port: 21, mode: "user-pass" },
-    ServiceDesc { id: "smtp", default_port: 587, mode: "user-pass" },
-    ServiceDesc { id: "mysql", default_port: 3306, mode: "user-pass" },
-    ServiceDesc { id: "postgres", default_port: 5432, mode: "user-pass" },
-];
-
-pub fn service_for(name: &str) -> Option<&'static ServiceDesc> {
-    SERVICES.iter().find(|s| s.id == name)
-}
-
 const SEED_USERS: &[&str] = &[
     "admin", "administrator", "root", "test", "info", "support", "dev", "backup",
 ];
@@ -110,7 +87,7 @@ impl Tool for BruteForce {
         json!({
             "type": "object",
             "properties": {
-                "service": {"type": "string", "description": "one of: http_basic (implemented), ssh, ftp, smtp, mysql, postgres (host-tool routed in v1 plan)"},
+                "service": {"type": "string", "enum": ["http_basic"], "description": "http_basic auth against a URL; ssh/ftp/smtp/mysql/postgres run through host_hydra"},
                 "url": {"type": "string", "description": "for http_basic: full in-scope URL to authenticate against"},
                 "users": {"type": "array", "items": {"type": "string"}, "description": "usernames; default small seed set"},
                 "passwords": {"type": "array", "items": {"type": "string"}, "description": "passwords; default small seed set"},
@@ -132,8 +109,11 @@ impl Tool for BruteForce {
     ) -> crate::exec::BoxFutureTool<'a, anyhow::Result<ToolOutput>> {
         Box::pin(async move {
             let service = super::str_field(&input, "service")?;
-            let desc = service_for(&service)
-                .ok_or_else(|| anyhow::anyhow!("unknown service `{service}`"))?;
+            if service != "http_basic" {
+                return Err(anyhow::anyhow!(
+                    "service `{service}` runs through host_hydra or catalogue_run; brute_force executes http_basic only"
+                ));
+            }
             let users: Vec<String> = input
                 .get("users")
                 .and_then(|v| v.as_array())
@@ -166,8 +146,8 @@ impl Tool for BruteForce {
                 ));
             }
 
-            match desc.id {
-                "http_basic" => {
+            {
+                {
                     let url = super::str_field(&input, "url")?;
                     ctx.check_scope(&url)?;
                     let mut results: Vec<serde_json::Value> = Vec::new();
@@ -205,10 +185,6 @@ impl Tool for BruteForce {
                         }),
                     ))
                 }
-                other => Err(anyhow::anyhow!(
-                    "service `{other}` is on the roadmap: use host_hydra or \
-                     catalogue_run for it in the meantime"
-                )),
             }
         })
     }
@@ -218,12 +194,14 @@ impl Tool for BruteForce {
 mod tests {
     use super::*;
 
-    #[test]
-    fn service_table_covers_the_common_protocol_set() {
-        for id in ["http_basic", "ssh", "ftp", "smtp", "mysql", "postgres"] {
-            assert!(service_for(id).is_some(), "{id} missing");
-        }
-        assert_eq!(service_for("http_basic").unwrap().default_port, 443);
+    #[tokio::test]
+    async fn non_http_services_are_refused_with_the_hydra_route() {
+        let ctx = crate::tools::test_ctx();
+        let err = BruteForce
+            .execute(json!({"service": "ssh", "url": "http://127.0.0.1:22"}), &ctx)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("host_hydra"), "{err}");
     }
 
     #[test]

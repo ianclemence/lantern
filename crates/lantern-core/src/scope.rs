@@ -146,7 +146,7 @@ impl Scope {
                         *one,
                         "_dmarc" | "_domainkey" | "_mta-sts" | "_smtp-tlsrpt" | "_acme-challenge"
                     ),
-                    [selector, dk] => *dk == "_domainkey",
+                    [_selector, dk] => *dk == "_domainkey",
                     _ => false,
                 };
                 if !metadata_shape {

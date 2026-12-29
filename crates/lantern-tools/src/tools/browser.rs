@@ -4,11 +4,10 @@ use crate::ctx::ToolCtx;
 use crate::registry::{Tool, ToolOutput};
 use anyhow::{anyhow, Result};
 use crate::tools::browser_cdp::{
-    click_node, full_ax_tree, guard_url, type_text, AxNode, CdpSession,
+    click_node, full_ax_tree, type_text, AxNode, CdpSession,
 };
 use serde_json::json;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
 
 static SESSION: Mutex<Option<CdpSession>> = Mutex::new(None);
 
@@ -469,7 +468,7 @@ impl Tool for BrowserClose {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tools::browser_cdp::base64_decode;
+    use crate::tools::browser_cdp::{base64_decode, guard_url};
 
     fn ax(role: &str, name: &str, bounds: Option<(f64, f64, f64, f64)>) -> AxNode {
         AxNode {
