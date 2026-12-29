@@ -229,22 +229,23 @@ mod tests {
             .map(|_| {
                 let b = b.clone();
                 std::thread::spawn(move || {
-                    let mut granted = 0u64;
+                    let mut held = Vec::new();
                     for _ in 0..500 {
-                        if b.reserve(100).is_ok() {
-                            granted += 100;
+                        if let Ok(r) = b.reserve(100) {
+                            held.push(r);
                         }
                     }
-                    granted
+                    held.len()
                 })
             })
             .collect();
-        let total: u64 = handles.into_iter().map(|h| h.join().unwrap()).sum();
+        let total: usize = handles.into_iter().map(|h| h.join().unwrap()).sum();
         assert!(
-            total <= 10_000,
-            "concurrent reserves granted {total} B against a 10_000 B cap"
+            total * 100 <= 10_000,
+            "concurrent reserves granted {} B against a 10_000 B cap",
+            total * 100
         );
-        assert_eq!(total % 100, 0);
+        assert!(total > 0);
     }
 
     #[test]
