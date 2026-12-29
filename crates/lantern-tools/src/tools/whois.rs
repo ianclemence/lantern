@@ -1,4 +1,4 @@
-//! Minimal native WHOIS client over TCP/43 with IANA referral following.
+
 
 use crate::ctx::ToolCtx;
 use crate::registry::{Tool, ToolOutput};
@@ -9,7 +9,6 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 const QUERY_LIMIT_BYTES: usize = 16 * 1024;
 const HOPS: usize = 2;
 
-/// Fields worth extracting from free-form WHOIS text.
 const KEYS: &[(&str, &[&str])] = &[
     ("registrar", &["Registrar:", "registrar:"]),
     (
@@ -77,7 +76,6 @@ async fn whois_query(server: &str, query: &str) -> anyhow::Result<String> {
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
-/// Pull the `refer:`/`whois:` server out of an IANA response.
 pub fn referral(text: &str) -> Option<String> {
     for line in text.lines() {
         let lower = line.to_ascii_lowercase();
@@ -120,7 +118,7 @@ pub fn extract_fields(text: &str) -> serde_json::Value {
             }
         }
     }
-    // A short excerpt of the raw text for the model.
+    
     for line in text.lines().take(6) {
         let l = line.trim();
         if !l.is_empty() {
@@ -163,7 +161,7 @@ impl Tool for Whois {
             ctx.check_scope(&target)?;
 
             let is_ip = target.parse::<std::net::IpAddr>().is_ok();
-            // IPs need a registry choice; start with ARIN and follow referrals.
+            
             let seed = if is_ip {
                 "whois.arin.net"
             } else {
@@ -280,10 +278,9 @@ mod tests {
 
     #[tokio::test]
     async fn live_query_or_graceful_failure() {
-        // Outbound 43/tcp is often filtered; either a real answer or a clean
-        // failure is acceptable, a hang or panic is not.
+
         let ctx_scope_free = super::super::test_ctx();
-        // test_ctx() allows *.example.com, which is reserved and safe to query.
+        
         let out = Whois
             .execute(json!({"target": "example.com"}), &ctx_scope_free)
             .await;

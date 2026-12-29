@@ -1,11 +1,9 @@
-//! Disk budgeting: statvfs-backed free space, data-root usage accounting and
-//! the hard cap that refuses work which would push the filesystem under its floor.
+
 
 use crate::error::{CoreError, Result};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Filesystem statistics for the volume holding `path`.
 #[derive(Debug, Clone, Copy)]
 pub struct FsStat {
     pub total_bytes: u64,
@@ -13,10 +11,7 @@ pub struct FsStat {
 }
 
 impl FsStat {
-    /// Filesystem stats for the volume holding `path`.
-    ///
-    /// If `path` does not exist yet (fresh data root), the nearest existing
-    /// ancestor is measured instead — it is on the same volume.
+
     pub fn for_path(path: &Path) -> Result<Self> {
         let mut probe = Some(path);
         while let Some(p) = probe {
@@ -61,20 +56,15 @@ impl FsStat {
         }
     }
 
-    /// Fraction of the filesystem that must never be touched (default 0%, i.e.
-    /// disabled unless `LANTERN_DISK_FLOOR_PERCENT` says otherwise).
     pub fn floor_bytes(&self, percent: u8) -> u64 {
         self.total_bytes * u64::from(percent) / 100
     }
 
-    /// Bytes we are allowed to consume before hitting the floor.
     pub fn usable_bytes(&self, percent: u8) -> u64 {
         self.free_bytes.saturating_sub(self.floor_bytes(percent))
     }
 }
 
-/// Recursive size of a directory (follows no symlinks; ignores failures so a
-/// concurrently-removed file never aborts accounting).
 pub fn dir_size(path: &Path) -> u64 {
     let mut total = 0u64;
     let mut stack = vec![path.to_path_buf()];
@@ -94,8 +84,6 @@ pub fn dir_size(path: &Path) -> u64 {
     total
 }
 
-/// Tracks bytes written to the data root during this process and refuses work
-/// that would breach the configured cap.
 pub struct Budget {
     cap_bytes: u64,
     used_baseline: AtomicU64,
@@ -103,7 +91,7 @@ pub struct Budget {
 }
 
 impl Budget {
-    /// `existing` is the on-disk size of the data root at startup.
+    
     pub fn new(cap_bytes: u64, existing_bytes: u64) -> Self {
         Self {
             cap_bytes,
@@ -124,9 +112,6 @@ impl Budget {
         self.cap_bytes.saturating_sub(self.used_bytes())
     }
 
-    /// Check whether `additional` bytes may be written. Fails loudly instead of
-    /// letting a scan fill the disk. Reservations count against the cap too, so
-    /// two concurrent tasks cannot both claim the last free bytes.
     pub fn can_write(&self, additional: u64) -> Result<()> {
         let committed = self.used_bytes();
         let held = self.reserved.load(Ordering::Relaxed);
@@ -143,8 +128,6 @@ impl Budget {
         Ok(())
     }
 
-    /// Reserve `bytes` up-front (call before starting a task), returns a guard
-    /// that releases on drop after committing actual usage.
     pub fn reserve(&self, bytes: u64) -> Result<Reservation<'_>> {
         self.can_write(bytes)?;
         self.reserved.fetch_add(bytes, Ordering::Relaxed);
@@ -158,7 +141,6 @@ impl Budget {
         self.used_baseline.fetch_add(bytes, Ordering::Relaxed);
     }
 
-    /// Re-scan the data root (after gc / external changes).
     pub fn resync(&self, path: &Path) {
         self.used_baseline.store(dir_size(path), Ordering::Relaxed);
     }
@@ -170,7 +152,7 @@ pub struct Reservation<'a> {
 }
 
 impl Reservation<'_> {
-    /// Commit `actual` bytes and release the remainder of the reservation.
+    
     pub fn commit(self, actual: u64) {
         let actual = actual.min(self.bytes);
         self.budget.commit(actual);
@@ -200,8 +182,7 @@ mod tests {
         assert!(st.total_bytes > 1_000_000_000, "29 GB volume expected");
         let floor = st.floor_bytes(20);
         assert!(floor > 0);
-        // usable() is free minus the floor, so a configured 20% floor keeps
-        // that much back from what callers may consume.
+
         assert_eq!(st.usable_bytes(20), st.free_bytes.saturating_sub(floor));
     }
 

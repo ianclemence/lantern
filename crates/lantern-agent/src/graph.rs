@@ -1,24 +1,8 @@
-//! The supervisor graph.
-//!
-//! One durable state machine now orders every flow. The role pipeline and the
-//! autonomous goal engine are *node implementations* behind this ordering: the
-//! supervisor decides which phase runs next and records the last completed
-//! phase per flow, so an interrupted run resumes from that phase instead of
-//! restarting the assessment.
-//!
-//! ```text
-//! init -> decompose -> assess -> verify -> report -> done
-//! ```
-//!
-//! `decompose` is the plan/goal step, `assess` is the tool-driven work,
-//! `verify` is the proof pass, and `report` renders the outcome. The backend
-//! (roles or autonomy) decides how much of `assess`/`verify` it can do; this
-//! module only owns ordering and persistence.
+
 
 use anyhow::Result;
 use lantern_core::storage::Db;
 
-/// The nodes of the supervisor graph, in execution order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Phase {
     Init,
@@ -66,7 +50,6 @@ impl Phase {
         }
     }
 
-    /// The node after this one, or `None` at `done`.
     pub fn next(self) -> Option<Phase> {
         match self {
             Phase::Init => Some(Phase::Decompose),
@@ -79,7 +62,6 @@ impl Phase {
     }
 }
 
-/// The persisted form of the supervisor's position in the graph.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Checkpoint {
     pub phase: Phase,
@@ -99,19 +81,17 @@ impl Default for Checkpoint {
     }
 }
 
-/// A flow's supervisor: reads the checkpoint once, then advances it forward.
 pub struct Supervisor {
     pub flow_id: String,
     pub checkpoint: Checkpoint,
 }
 
 impl Supervisor {
-    /// Load the stored checkpoint, or start at `init` for a new flow.
+    
     pub fn load_or_start(db: &Db, flow_id: &str) -> Result<Self> {
         let checkpoint = match db.flow_checkpoint(flow_id)? {
             Some(row) => Checkpoint {
-                // An unknown phase string (an older/newer build) restarts the
-                // ordering at `init` rather than guessing a skip.
+
                 phase: Phase::parse(&row.phase).unwrap_or(Phase::Init),
                 rounds: row.rounds,
                 steps: row.steps,
@@ -125,30 +105,22 @@ impl Supervisor {
         })
     }
 
-    /// The last completed phase.
     pub fn at(&self) -> Phase {
         self.checkpoint.phase
     }
 
-    /// True when `phase` has not been completed yet.
     pub fn needs(&self, phase: Phase) -> bool {
         phase.order() > self.at().order()
     }
 
-    /// The phase a resumed run should enter next, or `None` when the flow has
-    /// already reached `done`.
     pub fn resume_at(&self) -> Option<Phase> {
         self.at().next()
     }
 
-    /// True when the assessment (decompose + assess) has not been recorded, so
-    /// a resumed run still has to execute tools.
     pub fn needs_assessment(&self) -> bool {
         self.needs(Phase::Decompose)
     }
 
-    /// Record a completed phase. Only forward moves are written, so a resume
-    /// cannot rewind a checkpoint or duplicate a later phase.
     pub fn complete(
         &mut self,
         db: &Db,
@@ -219,12 +191,10 @@ mod tests {
         assert!(!sup.needs_assessment());
         assert_eq!(sup.resume_at(), Some(Phase::Verify));
 
-        // Re-load from storage: the checkpoint is durable.
         let loaded = Supervisor::load_or_start(&db, "flw_g").unwrap();
         assert_eq!(loaded.at(), Phase::Assess);
         assert_eq!(loaded.checkpoint.steps, 11);
 
-        // A late `Decompose` cannot rewind `Assess`.
         let mut loaded = loaded;
         loaded
             .complete(&db, Phase::Decompose, 0, 0, "stale")

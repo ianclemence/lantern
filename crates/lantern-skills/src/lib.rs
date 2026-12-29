@@ -1,17 +1,8 @@
-//! Built-in skills: Lantern's own methodologies plus the embedded offensive
-//! security playbook library.
-//!
-//! A skill is a `SKILL.md` plus optional companion documents. The agent sees
-//! only an index (name + one-line description) in its system prompt and pulls
-//! the body on demand with the `skill_load` tool, so a large methodology costs
-//! nothing until it is needed. `lantern skills` exposes the same content to a
-//! human operator.
+
 
 pub mod triage;
 pub mod validate;
 
-/// A built-in command playbook: a `SKILL.md` variant with a command-shaped
-/// entry point, embedded from the library assets.
 #[derive(Debug, Clone, Copy)]
 pub struct CommandPlaybook {
     pub name: &'static str,
@@ -19,28 +10,24 @@ pub struct CommandPlaybook {
     pub text: &'static str,
 }
 
-/// One document of a skill. `name` is the file name inside the skill
-/// directory, e.g. `SKILL.md` or `ATTACK-CLASSES.md`.
 #[derive(Debug, Clone, Copy)]
 pub struct SkillFile {
     pub name: &'static str,
     pub text: &'static str,
 }
 
-/// A built-in skill.
 #[derive(Debug, Clone, Copy)]
 pub struct Skill {
-    /// Stable identifier used by `skill_load` and `lantern skills show`.
+    
     pub name: &'static str,
-    /// One line the model reads in the index.
+    
     pub description: &'static str,
-    /// Every document, `SKILL.md` first.
+    
     pub files: &'static [SkillFile],
 }
 
 include!(concat!(env!("OUT_DIR"), "/library.rs"));
 
-/// Every skill this build ships. Order is the index order.
 pub static SKILLS: &[Skill] = &[
     Skill {
         name: "security-audit",
@@ -183,12 +170,11 @@ pub static SKILLS: &[Skill] = &[
 ];
 
 impl Skill {
-    /// The `SKILL.md` body.
+    
     pub fn body(&self) -> &'static str {
         self.files.first().map(|f| f.text).unwrap_or_default()
     }
 
-    /// Look up one document by file name (case-insensitive on the name).
     pub fn file(&self, name: &str) -> Option<&'static str> {
         self.files
             .iter()
@@ -197,28 +183,22 @@ impl Skill {
     }
 }
 
-/// Core skills shipped directly by Lantern.
 pub fn core() -> &'static [Skill] {
     SKILLS
 }
 
-/// Additional built-in skills embedded from the library assets.
 pub fn library() -> &'static [Skill] {
     LIBRARY_SKILLS
 }
 
-/// Every built-in skill, core first. All of them are first-class skills; the
-/// split only describes where the text lives in the assets tree.
 pub fn all() -> Vec<&'static Skill> {
     SKILLS.iter().chain(LIBRARY_SKILLS.iter()).collect()
 }
 
-/// Built-in command playbooks.
 pub fn commands() -> &'static [CommandPlaybook] {
     COMMAND_PLAYBOOKS
 }
 
-/// One skill by its stable name, from the core or library registry.
 pub fn get(name: &str) -> Option<&'static Skill> {
     SKILLS
         .iter()
@@ -226,9 +206,6 @@ pub fn get(name: &str) -> Option<&'static Skill> {
         .find(|s| s.name.eq_ignore_ascii_case(name))
 }
 
-/// The index injected into the system prompt. Kept deliberately small: the
-/// model should know the core methodologies by name and that the full library
-/// is one `skill_list` call away, not pay for every body or description.
 pub fn index() -> String {
     let mut out = String::new();
     for s in SKILLS {
@@ -241,8 +218,6 @@ pub fn index() -> String {
     out
 }
 
-/// Frontmatter `name:`/`description:` of an embedded `SKILL.md`, for tests and
-/// for `lantern skills show` when the table and the asset must agree.
 pub fn frontmatter(text: &str) -> (Option<String>, Option<String>) {
     let mut name = None;
     let mut description = None;
@@ -279,10 +254,7 @@ mod tests {
 
     #[test]
     fn skill_names_are_unique_except_command_aliases() {
-        // A command playbook may deliberately share a skill's name (for
-        // example `web3-audit` is both a skill and a slash command). The
-        // invariant is that the built-in skill set has no duplicate and the
-        // command set has no duplicate.
+
         let mut skills = std::collections::HashSet::new();
         for s in all() {
             assert!(skills.insert(s.name), "duplicate skill {}", s.name);
@@ -312,8 +284,7 @@ mod tests {
 
     #[test]
     fn library_skills_keep_the_contract_and_stay_sanitized() {
-        // The four engagement-specific aliases and the private address were
-        // removed from the upstream clone before embedding. Keep them out.
+
         let forbidden = [
             "fitness-chain",
             "gov-finance-portal",
@@ -339,8 +310,7 @@ mod tests {
                 .map(|f| f.text)
                 .unwrap_or_default();
             assert!(body.len() > 500, "{} has no real body", s.name);
-            // New and deepened playbooks carry the Lantern adaptation block;
-            // the earlier embedded entries predate that contract.
+
             if body.contains("## Lantern Tool Mapping") {
                 for section in [
                     "When to Use",
@@ -371,7 +341,7 @@ mod tests {
     fn lookup_is_case_insensitive_and_bounded() {
         assert!(get("SECURITY-AUDIT").is_some());
         assert!(get("nope").is_none());
-        assert_eq!(library().len(), 99, "the skill library must be complete");
+        assert_eq!(library().len(), 117, "the skill library must be complete");
         assert_eq!(
             commands().len(),
             16,

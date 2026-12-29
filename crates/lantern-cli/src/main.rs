@@ -1,4 +1,4 @@
-//! `lantern`: security assessment from the command line.
+
 
 mod ask;
 mod chat;
@@ -6,6 +6,7 @@ mod daemon;
 mod diagnose;
 mod doctor;
 mod engagement;
+mod eval;
 mod extras;
 mod hunt;
 mod markdown;
@@ -41,7 +42,7 @@ refused. Active testing (sqlmap, hydra, nuclei, msfconsole, and john) also requi
 --offensive, and every invocation is recorded in SQLite and in a trace file."
 )]
 struct Cli {
-    /// More log output: -v debug, -vv trace
+    
     #[arg(short, long, action = clap::ArgAction::Count, global = true)]
     verbose: u8,
 
@@ -51,198 +52,191 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Check the host, storage budget, and integrations
+    
     Doctor,
-    /// Install and configure host tools
+    
     Setup,
-    /// Run an assessment flow against an in-scope target
+    
     Run {
-        /// Target host, IP or URL
+        
         #[arg(long)]
         target: String,
-        /// Comma-separated hosts, IPs and CIDRs this flow may touch
+        
         #[arg(long)]
         scope: String,
-        /// Roles to run, e.g. "researcher,pentester" (default: full pipeline)
+        
         #[arg(long)]
         roles: Option<String>,
-        /// Enable active testing (sqlmap, hydra, nuclei, msfconsole, john).
-        /// Audit-logged and scope-gated.
+
         #[arg(long)]
         offensive: bool,
-        /// Scripted run: no model calls and no API usage
+        
         #[arg(long)]
         dry_run: bool,
-        /// Cap model steps per role (can only lower a role's own cap)
+        
         #[arg(long)]
         steps: Option<usize>,
-        /// Let roles stop and ask you a question before deciding. Without a
-        /// terminal, set LANTERN_OPERATOR_ANSWER to reply unattended.
+
         #[arg(long)]
         interactive: bool,
-        /// Run the autonomous goal/intent graph instead of the fixed pipeline
+        
         #[arg(long)]
         autonomous: bool,
-        /// Concurrent intent workers in autonomous mode
+        
         #[arg(long, default_value_t = 2)]
         workers: usize,
-        /// Planner rounds in autonomous mode
+        
         #[arg(long, default_value_t = 6)]
         rounds: usize,
-        /// Model turns allowed for one intent
+        
         #[arg(long, default_value_t = 8)]
         intent_turns: usize,
-        /// Minimum spacing between tool calls to one host, in milliseconds
+        
         #[arg(long, default_value_t = 200)]
         noise_ms: u64,
-        /// Canary marker proving data access without reading a real record
+        
         #[arg(long)]
         canary: Option<String>,
-        /// Test-account label (repeatable). Never a password.
+        
         #[arg(long = "test-account")]
         test_accounts: Vec<String>,
-        /// Test tenant label (repeatable)
+        
         #[arg(long)]
         tenants: Vec<String>,
-        /// Hard ceiling on HTTP requests to one host (0 = unlimited)
+        
         #[arg(long, default_value_t = 0)]
         max_requests_per_host: u32,
-        /// Hard ceiling on total network operations in the flow (0 = unlimited)
+        
         #[arg(long, default_value_t = 0)]
         max_total_requests: u32,
-        /// Downgrade an open finding with no bound traffic to needs-review
-        /// before the report renders
+
         #[arg(long)]
         strict_evidence: bool,
-        /// Replay each finding's bound request twice; downgrade it unless both
-        /// replays match the captured response
+
         #[arg(long)]
         verify_findings: bool,
-        /// Stream progress events as JSON lines (reference JSON mode)
+        
         #[arg(long)]
         events: bool,
     },
-    /// Resume a flow from its last completed supervisor phase
+    
     Resume {
-        /// Flow id (see `lantern flows`)
+        
         flow: String,
     },
-    /// Conversational terminal over the assessment flow
+    
     Chat {
-        /// Resume a specific session id (see `lantern session list`)
+        
         #[arg(long)]
         session: Option<String>,
-        /// Resume the most recently active session
+        
         #[arg(long = "continue", short = 'c')]
         continue_session: bool,
-        /// Starting target (change it later with /target)
+        
         #[arg(long)]
         target: Option<String>,
-        /// Starting scope (change it later with /scope)
+        
         #[arg(long)]
         scope: Option<String>,
-        /// Roles to run, e.g. "researcher,pentester" (default: full pipeline)
+        
         #[arg(long)]
         roles: Option<String>,
-        /// Enable active testing for the session. A prompt can still restrain
-        /// any single flow, never grant it
+
         #[arg(long)]
         offensive: bool,
-        /// Scripted runs: no model calls and no API usage
+        
         #[arg(long)]
         dry_run: bool,
-        /// Cap model steps per role (can only lower a role's own cap)
+        
         #[arg(long)]
         steps: Option<usize>,
-        /// Canary marker for data-access proof
+        
         #[arg(long)]
         canary: Option<String>,
-        /// Test-account label (repeatable)
+        
         #[arg(long = "test-account")]
         test_accounts: Vec<String>,
-        /// Test tenant label (repeatable)
+        
         #[arg(long)]
         tenants: Vec<String>,
     },
-    /// Show the asset and exploration graphs for one flow
+    
     Graph { flow_id: String },
-    /// List or inspect captured HTTP exchanges linked to findings
+    
     Evidence {
         flow_id: String,
-        /// Show one captured exchange in full
+        
         #[arg(long)]
         id: Option<i64>,
     },
-    /// List recorded flows
+    
     Flows {
-        /// How many flows to show
+        
         #[arg(long, default_value_t = 20)]
         limit: i64,
     },
-    /// List published reports (./reports in a checkout, else ~/lantern-reports)
+    
     Reports {
-        /// Open the reports folder in the desktop file manager
+        
         #[arg(long)]
         open: bool,
     },
-    /// Render a stored report (stdout, or a file with --out)
+    
     Report {
         flow_id: String,
-        /// Write the markdown to this path instead of stdout
+        
         #[arg(long)]
         out: Option<PathBuf>,
     },
-    /// Permanently remove a flow and all associated data
+    
     Delete {
         flow_id: String,
-        /// Required: deletion is immediate and has no retention period
+        
         #[arg(long)]
         yes: bool,
     },
-    /// List every tool this build can use
+    
     Tools,
-    /// Enforce retention: compress old artifacts, prune, vacuum
+    
     Gc,
-    /// Manage the unattended work queue `lantern daemon` runs
+    
     Queue {
         #[command(subcommand)]
         action: QueueCmd,
     },
-    /// Poll the queue and run jobs unattended (SIGINT/SIGTERM stop cleanly
-    /// after the current job finishes)
+
     Daemon {
-        /// Seconds between polls when the queue is empty
+        
         #[arg(long, default_value_t = 30)]
         interval: u64,
     },
-    /// Deploy the latest published release over this install, verified
-    /// against the key this binary trusts
+
     Update {
-        /// Only report the installed and available versions
+        
         #[arg(long)]
         check: bool,
-        /// Print the changelog bundled with this build and exit
+        
         #[arg(long)]
         notes: bool,
-        /// Show what would be installed without touching the binary
+        
         #[arg(long)]
         dry_run: bool,
-        /// Install even when this install is not older than the release
+        
         #[arg(long)]
         force: bool,
-        /// Deploy a specific tag (e.g. v0.1.7) instead of the latest release
+        
         #[arg(long)]
         version: Option<String>,
     },
-    /// Print build, provider and storage detail
+    
     Version,
-    /// Readiness, budget, and activity summary
+    
     Status,
-    /// Verify that the running binary matches its signed release
+    
     Verify,
-    /// Run a focused hunt for one vulnerability class (or `auto`)
+    
     Hunt {
-        /// Vulnerability class, e.g. sqli, ssrf, idor, auth-bypass, llm-ai, or `auto`
+        
         class: String,
         #[arg(long)]
         target: String,
@@ -255,14 +249,14 @@ enum Cmd {
         #[arg(long)]
         steps: Option<usize>,
     },
-    /// Diagnose whether a site is down at DNS, TCP, TLS, or HTTP and capture evidence
+    
     Diagnose {
-        /// URL or host to diagnose
+        
         target: String,
-        /// Comma-separated scope; defaults to the target host
+        
         #[arg(long)]
         scope: Option<String>,
-        /// Record an availability finding with this title
+        
         #[arg(long)]
         finding_title: Option<String>,
         #[arg(long)]
@@ -272,147 +266,150 @@ enum Cmd {
         #[arg(long)]
         remediation: Option<String>,
     },
-    /// Run one audited, scope-gated probe and print its traffic id
+    
     Probe {
-        /// http, http-request, tls, tls-versions, tcp, ports, subdomains, sqli, idor, postgres, mysql, redis, ssh, docker, kubelet, ldap, rdp, or smtp
+        
         kind: String,
-        /// URL or host (may include :port)
+        
         target: String,
-        /// Port override for non-HTTP probes
+        
         #[arg(long)]
         port: Option<u16>,
-        /// Port range for `probe ports`, e.g. 1-65535 or 1-1024,443
+        
         #[arg(long)]
         ports: Option<String>,
-        /// Comma-separated scope; defaults to the target host
+        
         #[arg(long)]
         scope: Option<String>,
-        /// Allow active probes (SMTP relay check, state-changing HTTP)
+        
         #[arg(long)]
         offensive: bool,
-        /// Bytes to send for tcp probes (supports \r\n, \xNN)
+        
         #[arg(long)]
         send: Option<String>,
-        /// Path for HTTP probes
+        
         #[arg(long)]
         path: Option<String>,
-        /// PostgreSQL user to announce
+        
         #[arg(long)]
         user: Option<String>,
-        /// PostgreSQL database to announce
+        
         #[arg(long)]
         database: Option<String>,
-        /// SMTP relay check (needs --offensive, --mail-from and --rcpt-to)
+        
         #[arg(long)]
         relay: bool,
-        /// Use implicit TLS (SMTPS, normally port 465)
+        
         #[arg(long)]
         implicit_tls: bool,
         #[arg(long)]
         mail_from: Option<String>,
         #[arg(long)]
         rcpt_to: Option<String>,
-        /// Canary marker for data-access proof
+        
         #[arg(long)]
         canary: Option<String>,
-        /// Victim session cookie for `probe idor`
+        
         #[arg(long)]
         victim_cookie: Option<String>,
-        /// Attacker session cookie for `probe idor`
+        
         #[arg(long)]
         attacker_cookie: Option<String>,
-        /// Record a finding bound to this probe's traffic
+        
         #[arg(long)]
         finding_title: Option<String>,
-        /// Finding severity: info, low, medium, high, critical
+        
         #[arg(long)]
         severity: Option<String>,
-        /// Finding impact text
+        
         #[arg(long)]
         impact: Option<String>,
-        /// Finding remediation text
+        
         #[arg(long)]
         remediation: Option<String>,
-        /// Hard ceiling on total network operations in the probe flow
+        
         #[arg(long, default_value_t = 0)]
         max_requests: u32,
     },
-    /// Apply the seven-question gate to a candidate finding (JSON file or stdin)
+    
     Triage {
         #[arg(long)]
         file: Option<PathBuf>,
     },
-    /// Rank an attack-surface inventory (JSON file)
+    
     Surface {
         #[arg(long)]
         file: PathBuf,
     },
-    /// Compare two recon snapshots
+    
     Diff {
         #[arg(long)]
         old: PathBuf,
         #[arg(long)]
         new: PathBuf,
     },
-    /// Map an asset or URL to applicable test classes
+    
     Classify { asset: String },
-    /// Persistent engagement state (init, list, show)
+    
     Engagement {
         #[command(subcommand)]
         action: EngagementCmd,
     },
-    /// Normalize a scope document into lantern's allowlist
+    
     Scope {
         #[command(subcommand)]
         action: ScopeCmd,
     },
-    /// Build an attack-surface inventory from a manifest (bounded live probe optional)
+    
     Recon {
-        /// Engagement name
+        
         name: String,
-        /// Manifest JSON (array, or {assets:[...]})
+        
         #[arg(long)]
         manifest: PathBuf,
-        /// One bounded HTTP GET per URL
+        
         #[arg(long)]
         live: bool,
     },
-    /// Write an engagement report draft from recorded findings
+    
     Draft { name: String },
-    /// Verify findings against the seven-question gate and scope
+    
     VerifyFindings {
         #[arg(long)]
         file: PathBuf,
-        /// Scope to check assets against
+        
         #[arg(long)]
         scope: Option<String>,
-        /// Use an engagement's scope and write into its folder
+        
         #[arg(long)]
         engagement: Option<String>,
     },
-    /// Engagement coverage and finding metrics
+    
     Metrics { name: String },
-    /// Run the offline evaluation fixtures
+    
     Eval {
-        /// Emit one machine-readable JSON object (for CI)
+        
         #[arg(long)]
         json: bool,
+        
+        #[arg(long)]
+        scenario: Option<String>,
     },
-    /// Export or replay a flow's trace
+    
     Trace {
         #[command(subcommand)]
         action: TraceCmd,
     },
-    /// Scan a text file for credential-shaped strings (values redacted)
+    
     TokenScan { file: PathBuf },
-    /// Order findings into a chain by severity and dependency
+    
     Chain { file: PathBuf },
-    /// Program scope and local duplicate-pattern search
+    
     Intel {
         #[command(subcommand)]
         action: IntelCmd,
     },
-    /// Run an auto-classified hunt for one target
+    
     Autopilot {
         #[arg(long)]
         target: String,
@@ -425,32 +422,32 @@ enum Cmd {
         #[arg(long)]
         steps: Option<usize>,
     },
-    /// Inspect or switch the model, and set reasoning effort
+    
     Model {
         #[command(subcommand)]
         action: Option<ModelCmd>,
     },
-    /// Inspect, search or consolidate layered memory
+    
     Memory {
         #[command(subcommand)]
         action: MemoryCmd,
     },
-    /// List or read the built-in skills
+    
     Skills {
         #[command(subcommand)]
         action: SkillsCmd,
     },
-    /// Validate audit artifacts produced by the security-audit skill
+    
     Audit {
         #[command(subcommand)]
         action: AuditCmd,
     },
-    /// Export or import flows, findings and memory as one document
+    
     State {
         #[command(subcommand)]
         action: StateCmd,
     },
-    /// Manage conversational sessions (list, new, show, rename, delete, export)
+    
     Session {
         #[command(subcommand)]
         action: SessionCmd,
@@ -459,47 +456,47 @@ enum Cmd {
 
 #[derive(Subcommand)]
 enum ModelCmd {
-    /// Discover the models served by each configured provider
+    
     List {
-        /// Only this provider id
+        
         provider: Option<String>,
-        /// Ignore the six-hour cache
+        
         #[arg(long)]
         refresh: bool,
     },
-    /// Switch to provider:model, or to a model on the current provider
+    
     Use { target: String },
-    /// Show or set the reasoning effort
+    
     Effort {
-        /// off|minimal|low|medium|high|xhigh|max, or `default`
+        
         level: Option<String>,
     },
 }
 
 #[derive(Subcommand)]
 enum MemoryCmd {
-    /// List recently updated memories
+    
     List {
         #[arg(long, default_value_t = 20)]
         limit: i64,
     },
-    /// Search by keyword and vector similarity
+    
     Search {
         query: String,
-        /// Memory namespace (default: `global`)
+        
         #[arg(long, default_value = "global")]
         scope: String,
         #[arg(long, default_value_t = 10)]
         limit: i64,
     },
-    /// Show counts by memory layer and kind
+    
     Stats,
-    /// Consolidate new L0 observations into L1/L2/L3 (requires a model key)
+    
     Consolidate {
-        /// Scope/namespace to consolidate
+        
         scope: String,
     },
-    /// Remove every memory layer in one scope
+    
     Forget {
         scope: String,
         #[arg(long)]
@@ -509,13 +506,13 @@ enum MemoryCmd {
 
 #[derive(Subcommand)]
 enum SkillsCmd {
-    /// Every built-in skill and its files
+    
     List {
-        /// Include companion file names
+        
         #[arg(long)]
         files: bool,
     },
-    /// Print one skill (SKILL.md by default)
+    
     Show {
         name: String,
         #[arg(long)]
@@ -525,34 +522,34 @@ enum SkillsCmd {
 
 #[derive(Subcommand)]
 enum AuditCmd {
-    /// Validate findings.json against the report schema
+    
     ValidateFindings { file: PathBuf },
-    /// Validate coverage-ledger.json identity and state invariants
+    
     ValidateLedger { file: PathBuf },
 }
 
 #[derive(Subcommand)]
 enum EngagementCmd {
-    /// Create an engagement with a scope document or inline scope
+    
     Init {
         name: String,
-        /// Scope text: a file path, or an inline list (hosts/CIDRs/domains)
+        
         #[arg(long)]
         scope: String,
     },
-    /// List engagements
+    
     List,
-    /// Show one engagement's inventory and classes
+    
     Show { name: String },
 }
 
 #[derive(Subcommand)]
 enum ScopeCmd {
-    /// Import a JSON or text scope document
+    
     Import {
         #[arg(long)]
         file: PathBuf,
-        /// Also create/update this engagement
+        
         #[arg(long)]
         name: Option<String>,
     },
@@ -560,48 +557,48 @@ enum ScopeCmd {
 
 #[derive(Subcommand)]
 enum IntelCmd {
-    /// HackerOne structured scope (needs HACKERONE_API_USERNAME/TOKEN)
+    
     Program { program: String },
-    /// Search the embedded corpus for a duplicate pattern
+    
     Duplicates { query: String },
 }
 
 #[derive(Subcommand)]
 enum TraceCmd {
-    /// Export one flow's trace as JSON
+    
     Export {
         flow: String,
-        /// Write to a file instead of stdout
+        
         #[arg(long)]
         out: Option<PathBuf>,
     },
-    /// Print one flow's event timeline
+    
     Replay { flow: String },
 }
 
 #[derive(Subcommand)]
 enum SessionCmd {
-    /// List sessions, newest first
+    
     List {
         #[arg(long, default_value_t = 20)]
         limit: i64,
     },
-    /// Create a session and print its ID
+    
     New {
         #[arg(long)]
         title: Option<String>,
     },
-    /// Show one session and its transcript
+    
     Show { id: String },
-    /// Rename a session
+    
     Rename { id: String, title: String },
-    /// Delete a session
+    
     Delete {
         id: String,
         #[arg(long)]
         yes: bool,
     },
-    /// Export a session transcript as Markdown
+    
     Export {
         id: String,
         #[arg(long)]
@@ -611,12 +608,12 @@ enum SessionCmd {
 
 #[derive(Subcommand)]
 enum StateCmd {
-    /// Write flows, findings, events and memory as JSON
+    
     Export {
         #[arg(long)]
         out: Option<PathBuf>,
     },
-    /// Merge a state document into this data root
+    
     Import {
         file: PathBuf,
         #[arg(long)]
@@ -626,7 +623,7 @@ enum StateCmd {
 
 #[derive(Subcommand)]
 enum QueueCmd {
-    /// Schedule a flow to run the next time `lantern daemon` polls
+    
     Add {
         #[arg(long)]
         target: String,
@@ -641,20 +638,19 @@ enum QueueCmd {
         #[arg(long)]
         steps: Option<usize>,
     },
-    /// List queued jobs
+    
     List {
-        /// Filter to one status: pending, running, done, failed
+        
         #[arg(long)]
         status: Option<String>,
     },
-    /// Remove a pending or finished job (a running one must finish first)
+    
     Remove { id: i64 },
 }
 
 #[tokio::main]
 async fn main() {
-    // Piping output to `head`/`less` should end the process quietly, not
-    // panic on a broken stdout pipe.
+
     #[cfg(unix)]
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
@@ -752,10 +748,6 @@ struct PromptInvocation {
     tenants: Vec<String>,
 }
 
-/// Parse `lantern <instruction> [flags]`. The instruction is every bare word
-/// before the first flag, so both `lantern "assess example.com"` and
-/// `lantern assess example.com --dry-run` work. A known subcommand still
-/// routes through clap.
 fn prompt_invocation(argv: &[String]) -> Option<PromptInvocation> {
     if argv.len() < 2 || argv[1].starts_with('-') {
         return None;
@@ -874,23 +866,19 @@ async fn real_main() -> anyhow::Result<()> {
     }
 
     let mut config = Config::load().context("loading configuration")?;
-    // Layer the wizard's preferences and credentials over the environment.
+    
     prefs::apply(&mut config);
     config.init_dirs().context("creating the data root")?;
-    // The TUI owns the alternate screen; stderr logs would corrupt it. Keep
-    // the file log, silence the console only for the conversational surfaces.
+
     let console_logs = match (&prompt_first, cli.as_ref()) {
         (Some(_), _) => false,
         (None, Some(c)) => !matches!(c.cmd, None | Some(Cmd::Chat { .. })),
         (None, None) => true,
     };
-    // Keeps the guard alive for the whole run.
+    
     let _log =
         lantern_core::logging::init_with(&config, console_logs).context("initialising logging")?;
 
-    // `lantern "assess example.com"` - the prompt-first path. There is no
-    // separate `ask` command: this is the single conversational entry point,
-    // like starting a conversation with a sentence.
     if let Some(inv) = prompt_first {
         return ask::run(
             config,
@@ -919,7 +907,7 @@ async fn real_main() -> anyhow::Result<()> {
     let cli = cli.expect("not prompt-first, so clap ran");
 
     let Some(command) = cli.cmd else {
-        // No subcommand opens the conversational terminal.
+        
         return chat::run(
             config,
             chat::Args {
@@ -941,8 +929,7 @@ async fn real_main() -> anyhow::Result<()> {
     match command {
         Cmd::Doctor => doctor::run(&config).await?,
         Cmd::Gc => misc::gc(&config)?,
-        // Updating replaces the binary on disk; it takes no configuration
-        // and no target, so it sits outside the assessment commands.
+
         Cmd::Update {
             check,
             notes,
@@ -1121,7 +1108,15 @@ async fn real_main() -> anyhow::Result<()> {
             engagement,
         } => engagement::verify_findings(&config, &file, scope.as_deref(), engagement.as_deref())?,
         Cmd::Metrics { name } => engagement::metrics(&config, &name)?,
-        Cmd::Eval { json } => engagement::eval(json)?,
+        Cmd::Eval { json, scenario } => match scenario {
+            Some(path) => {
+                let sc = eval::load_scenario(&path)?;
+                let report = eval::run_scenario(&config, sc).await?;
+                eval::print_report(&report);
+                std::process::exit(i32::from(report.failed > 0));
+            }
+            None => engagement::eval(json)?,
+        },
         Cmd::TokenScan { file } => engagement::token_scan(&file)?,
         Cmd::Chain { file } => engagement::chain(&file)?,
         Cmd::Intel { action } => match action {
@@ -1285,11 +1280,7 @@ async fn real_main() -> anyhow::Result<()> {
                     )
                     .await?;
                 }
-                // Setup is the one command that downloads and builds gigabytes
-                // (packages, john from source, template clones), so it is the
-                // only place the free-space floor refuses. Everything else is
-                // bounded by the data-root and log caps, and an already
-                // configured machine must not be blocked from working.
+
                 Cmd::Setup => {
                     retention::check_floor(&config)?;
                     setup::run(config).await?

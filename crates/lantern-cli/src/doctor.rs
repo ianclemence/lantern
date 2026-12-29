@@ -1,4 +1,4 @@
-//! `lantern doctor` - everything that must be true before an assessment runs.
+
 
 use lantern_core::budget::{dir_size, Budget};
 use lantern_core::config::Config;
@@ -24,8 +24,7 @@ pub async fn run(config: &Config) -> anyhow::Result<()> {
 
     println!("lantern doctor\n");
     if device.cpu_model.is_empty() {
-        // The only model string the kernel exposes names the board, so it is
-        // withheld: report the machine itself instead.
+
         println!("  device    : {} cores, {}", device.cores, device.arch);
     } else {
         println!(
@@ -52,8 +51,7 @@ pub async fn run(config: &Config) -> anyhow::Result<()> {
         budget.cap_bytes() as f64 / MB,
         config.floor_percent
     );
-    // Jev (TypeSafe System One) joins the swarm only when a key is in the
-    // environment; report presence/model, never the key.
+
     println!(
         "  jev       : {}",
         if lantern_agent::JevConfig::configured() {
@@ -77,7 +75,6 @@ pub async fn run(config: &Config) -> anyhow::Result<()> {
         config.log_cap_bytes as f64 / MB
     );
 
-    // --- model integrations ------------------------------------------------
     let provider = if config.llm.provider.is_empty() {
         "none".to_string()
     } else {
@@ -122,7 +119,6 @@ pub async fn run(config: &Config) -> anyhow::Result<()> {
     };
     println!("  embeddings: {embed_line}");
 
-    // --- tools -------------------------------------------------------------
     let registry = Registry::new(config)?;
     println!(
         "  tools     : {} native, allowlist: {}",
@@ -160,7 +156,6 @@ pub async fn run(config: &Config) -> anyhow::Result<()> {
         }
     }
 
-    // --- assessment capability --------------------------------------------
     println!(
         "  mode      : {}",
         if config.offensive {
@@ -195,7 +190,6 @@ pub async fn run(config: &Config) -> anyhow::Result<()> {
         .collect();
     println!("  probes    : {}", have.join(", "));
 
-    // --- warnings ----------------------------------------------------------
     let mut warnings: Vec<String> = Vec::new();
     if config.degraded() {
         warnings.push("no generation key: runs are limited to --dry-run".into());
@@ -238,7 +232,6 @@ pub async fn run(config: &Config) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Host-binary tools are always exposed with a `host_` prefix.
 fn is_host(name: &str) -> bool {
     name.starts_with("host_")
 }

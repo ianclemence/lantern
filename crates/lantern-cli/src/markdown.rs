@@ -1,24 +1,9 @@
-//! A small, allocation-conscious markdown renderer for the chat transcript.
-//!
-//! The model streams markdown. Rendering the raw source in a terminal makes
-//! headings, emphasis, lists and fenced code read as punctuation soup. This
-//! module turns the subset an assessment agent actually emits into
-//! `ratatui` spans: headings, bullet and ordered lists, task lists, quotes,
-//! rules, fenced/indented code, links, bold, italic, strikethrough and inline
-//! code. It is deliberately not a full CommonMark implementation: it never
-//! panics on malformed input, never emits a line wider than the column it was
-//! given, and treats every byte as data.
-//!
-//! The renderer is called only when a transcript entry changes (the caller
-//! caches the result by width and content fingerprint), so it adds no work to
-//! the steady-state 50 ms redraw.
+
 
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span;
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthChar;
 
-/// Colours for one transcript theme. Kept explicit so the caller owns the
-/// palette and this module stays testable without a terminal.
 #[derive(Debug, Clone, Copy)]
 pub struct Theme {
     pub text: Color,
@@ -30,8 +15,6 @@ pub struct Theme {
     pub link: Color,
 }
 
-/// One rendered body line. The transcript adds the role gutter and the panel
-/// background after wrapping, so this type is just styled spans.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StyledLine {
     pub spans: Vec<Span<'static>>,
@@ -39,9 +22,10 @@ pub struct StyledLine {
 
 impl StyledLine {
     pub fn width(&self) -> usize {
+
         self.spans
             .iter()
-            .map(|span| UnicodeWidthStr::width(span.content.as_ref()))
+            .map(|span| text_width(span.content.as_ref()))
             .sum()
     }
 
@@ -57,14 +41,13 @@ fn char_width(c: char) -> usize {
 }
 
 fn text_width(text: &str) -> usize {
-    UnicodeWidthStr::width(text)
+    text.chars().map(char_width).sum()
 }
 
 fn base(theme: Theme) -> Style {
     Style::default().fg(theme.text)
 }
 
-/// Render `source` to body lines at most `width` columns wide.
 pub fn render(source: &str, width: usize, theme: Theme) -> Vec<StyledLine> {
     let width = width.max(8);
     let mut out = Vec::new();
@@ -81,7 +64,7 @@ pub fn render(source: &str, width: usize, theme: Theme) -> Vec<StyledLine> {
             match fence {
                 None => fence = Some(marker),
                 Some(open) if marker == open => fence = None,
-                // A different marker inside a fence is code, not a new block.
+                
                 Some(_) => out.extend(code_lines(line, width, theme)),
             }
             continue;
@@ -95,8 +78,6 @@ pub fn render(source: &str, width: usize, theme: Theme) -> Vec<StyledLine> {
             continue;
         }
 
-        // Deeply indented input must not push the body off the column. The
-        // gutter is cosmetic; the content is what matters.
         let indent = (line.len() - trimmed.len())
             .min(8)
             .min(width.saturating_sub(4));
@@ -124,15 +105,10 @@ pub fn render(source: &str, width: usize, theme: Theme) -> Vec<StyledLine> {
             continue;
         }
 
-        // Markdown table separator rows are structural noise in a transcript.
         if trimmed.starts_with('|') && is_table_separator(trimmed) {
             continue;
         }
 
-        // Tables: a header row plus separator and body rows, rendered as
-        // aligned columns. While streaming the block may be partial (header
-        // only, or rows still arriving): render what is present with widths
-        // from the rows seen so far instead of pipe-soup paragraphs.
         if trimmed.starts_with('|') && trimmed.matches('|').count() >= 2 {
             let mut block: Vec<&str> = vec![line];
             while idx < all_lines.len() {
@@ -194,7 +170,6 @@ pub fn render(source: &str, width: usize, theme: Theme) -> Vec<StyledLine> {
             continue;
         }
 
-        // Four leading spaces outside a fence is an indented code block.
         if indent >= 4 {
             out.extend(code_lines(trimmed, width, theme));
             continue;
@@ -215,7 +190,7 @@ fn split_table_row(line: &str) -> Vec<String> {
         .split('|')
         .map(|c| c.trim().replace("\\|", "|"))
         .collect();
-    // Outer pipes produce empty first/last cells; drop them.
+    
     let mut cells = cells;
     if cells.first().map(|c| c.is_empty()).unwrap_or(false) {
         cells.remove(0);
@@ -226,10 +201,6 @@ fn split_table_row(line: &str) -> Vec<String> {
     cells
 }
 
-/// Render one pipe-table block. Column widths come from the widest cell in
-/// each column (header included), shrunk to fit `width`; cell text wraps
-/// inside its column. A separator row after the header becomes a rule;
-/// a partial streaming table (header only) still aligns.
 fn render_table_block(block: &[&str], width: usize, theme: Theme) -> Vec<StyledLine> {
     let mut rows: Vec<Vec<String>> = Vec::new();
     let mut header_at: Option<usize> = None;
@@ -252,9 +223,7 @@ fn render_table_block(block: &[&str], width: usize, theme: Theme) -> Vec<StyledL
         return Vec::new();
     }
     let cols = match header_at {
-        // A ragged streaming row with an extra `|` (unescaped pipe, code
-        // span) must not change the column count mid-stream: fold extras
-        // into the last cell instead of flipping the whole layout.
+
         Some(h) => rows[h].len().max(1),
         None => rows.iter().map(|r| r.len()).max().unwrap_or(0).max(1),
     };
@@ -266,8 +235,7 @@ fn render_table_block(block: &[&str], width: usize, theme: Theme) -> Vec<StyledL
             }
         }
     }
-    // Below ~5 columns per table column there is no honest layout: fall
-    // back to wrapped paragraphs (bounded, readable) instead of overflow.
+
     if 5 * cols + 1 > width {
         let mut out = Vec::new();
         for raw in block {
@@ -287,8 +255,7 @@ fn render_table_block(block: &[&str], width: usize, theme: Theme) -> Vec<StyledL
     for r in &mut rows {
         r.resize(cols, String::new());
     }
-    // Inline-render cells first (links gain their ` (url)` suffix there),
-    // so column widths are measured on what will actually be drawn.
+
     let styled: Vec<Vec<Vec<Span<'static>>>> = rows
         .iter()
         .enumerate()
@@ -307,7 +274,8 @@ fn render_table_block(block: &[&str], width: usize, theme: Theme) -> Vec<StyledL
         spans.iter().map(|s| text_width(s.content.as_ref())).sum()
     };
     let overhead = 3 * cols + 1;
-    let budget = width.saturating_sub(overhead).max(cols * 3);
+
+    let budget = width.saturating_sub(overhead).max(cols * 2);
     let mut widths: Vec<usize> = (0..cols)
         .map(|c| {
             styled
@@ -364,8 +332,7 @@ fn render_table_block(block: &[&str], width: usize, theme: Theme) -> Vec<StyledL
         if is_header && had_separator {
             let mut rule = String::from("├");
             for (c, w) in widths.iter().enumerate() {
-                // Last segment one dash narrower: rows end `cell │` while
-                // the rule ends `─┤`, so matching widths needs the tuck.
+
                 let seg = if c + 1 == cols { w + 1 } else { w + 2 };
                 rule.push_str(&"─".repeat(seg));
                 rule.push(if c + 1 == cols { '┤' } else { '┼' });
@@ -397,8 +364,7 @@ fn heading(trimmed: &str) -> Option<(usize, &str)> {
 }
 
 fn is_rule(trimmed: &str) -> bool {
-    // Allocation-free scan: `render` calls this for every non-code line, so
-    // collecting a compacted copy per line was pure churn.
+
     let mut rule: Option<char> = None;
     let mut count = 0usize;
     for c in trimmed.chars() {
@@ -482,7 +448,6 @@ fn code_lines(raw: &str, width: usize, theme: Theme) -> Vec<StyledLine> {
     out
 }
 
-/// Wrap by display width without splitting a UTF-8 character.
 fn wrap_chars(text: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
     let mut out = Vec::new();
@@ -536,7 +501,6 @@ fn split_words(spans: &[Span<'_>]) -> Vec<Word> {
     words
 }
 
-/// Keep a prefix inside the column even if the source had an absurd indent.
 fn clip_prefix(spans: Vec<Span<'static>>, width: usize) -> (Vec<Span<'static>>, usize) {
     let mut out = Vec::with_capacity(spans.len());
     let mut used = 0usize;
@@ -593,8 +557,7 @@ fn wrap(
             pending_space = true;
             continue;
         }
-        // The word does not fit on this line. Start a continuation line unless
-        // this is already an empty one.
+
         if cur_w > prefix_w {
             lines.push(StyledLine { spans: cur });
             cur = cont_prefix.clone();
@@ -617,7 +580,7 @@ fn wrap(
             cur.push(Span::raw(" "));
             cur_w += 1;
         }
-        // A single token wider than the column: split it by character.
+        
         for span in word.spans {
             for ch in span.content.chars() {
                 let cw = char_width(ch);
@@ -637,9 +600,6 @@ fn wrap(
     lines
 }
 
-/// Wrap already-styled spans to `width`. Event rows use this so a tool name,
-/// target, severity and duration keep their own colours while the paragraph
-/// logic handles continuation lines.
 pub fn wrap_spans(spans: Vec<Span<'static>>, width: usize) -> Vec<StyledLine> {
     if spans.is_empty() {
         return vec![StyledLine::default()];
@@ -664,8 +624,7 @@ fn inline(text: &str, base: Style, theme: Theme) -> Vec<Span<'static>> {
             let mut end = rest
                 .find(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '}' | '>' | ',' | ';'))
                 .unwrap_or(rest.len());
-            // Sentence punctuation hugs the URL in prose ("see https://x.co/a.")
-            // but is not part of it.
+
             while end > 8 && matches!(rest.as_bytes()[end - 1], b'.' | b'!' | b'?' | b':' | b';') {
                 end -= 1;
             }
@@ -684,8 +643,7 @@ fn inline(text: &str, base: Style, theme: Theme) -> Vec<Span<'static>> {
         if rest.starts_with("**") || rest.starts_with("__") {
             let marker = &rest[..2];
             if let Some(mut end) = rest[2..].find(marker) {
-                // `***` run: the first star closes a nested italic inside,
-                // the last two close the bold. Borrow one star for the inner.
+
                 if marker == "**" && rest[2 + end + 2..].starts_with('*') {
                     end += 1;
                 }
@@ -701,8 +659,7 @@ fn inline(text: &str, base: Style, theme: Theme) -> Vec<Span<'static>> {
                     continue;
                 }
             } else if !rest[2..].is_empty() {
-                // Streaming tail: an unclosed bold run renders bold to the
-                // end of the line instead of leaking literal markers.
+
                 push_buf(&mut out, &mut buf, base);
                 out.push(Span::styled(
                     rest[2..].to_string(),
@@ -788,8 +745,7 @@ fn inline(text: &str, base: Style, theme: Theme) -> Vec<Span<'static>> {
             } else if let Some(close) = rest.find(']') {
                 let tail = &rest[close + 1..];
                 if let Some(dest) = tail.strip_prefix('(') {
-                    // Streaming tail of a link: label in link colour, the
-                    // partial destination dim, instead of leaking `[`](`.
+
                     push_buf(&mut out, &mut buf, base);
                     out.push(Span::styled(
                         rest[1..close].to_string(),
@@ -806,9 +762,7 @@ fn inline(text: &str, base: Style, theme: Theme) -> Vec<Span<'static>> {
                     i = text.len();
                     continue;
                 }
-                // Plain bracketed text (`[1]`, `[sic]`): ordinary text.
-                // Style nothing, consume only the bracket pair, and keep
-                // parsing the rest of the line normally.
+
                 buf.push_str(&rest[..=close]);
                 i += close + 1;
                 continue;
@@ -816,8 +770,7 @@ fn inline(text: &str, base: Style, theme: Theme) -> Vec<Span<'static>> {
         }
         if rest.starts_with('*') || rest.starts_with('_') {
             let ch = rest.chars().next().unwrap_or('*');
-            // Intraword underscores (dns_lookup, foo_bar_baz) are not
-            // emphasis: require a non-alphanumeric boundary before `_`.
+
             if ch == '_'
                 && i > 0
                 && text[..i]
@@ -884,7 +837,6 @@ fn push_buf(out: &mut Vec<Span<'static>>, buf: &mut String, style: Style) {
     }
 }
 
-/// Parse `[label](url)` at the start of `text`. Returns the consumed bytes.
 fn link(text: &str) -> Option<(&str, &str, usize)> {
     let close = text.find(']')?;
     let after = text.get(close + 1..)?;
@@ -973,8 +925,6 @@ mod tests {
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(256))]
 
-        /// Arbitrary text, including malformed markdown and wide Unicode,
-        /// renders without panicking and never exceeds the requested column.
         #[test]
         fn rendering_is_total_and_width_bounded(
             text in ".{0,3000}",
@@ -992,8 +942,6 @@ mod tests {
             }
         }
 
-        /// A fenced block is code data: its fence markers never reach the
-        /// transcript, and its body survives as text.
         #[test]
         fn fenced_code_never_leaks_a_marker(
             body in "[^`\n]{0,200}",
@@ -1002,8 +950,7 @@ mod tests {
             let src = format!("```rust\n{body}\n```");
             let text = plain(&render(&src, width, theme()));
             prop_assert!(!text.contains("```"));
-            // A lone '\r' body is CRLF-normalized away by design; assert on
-            // the first character that survives normalization.
+
             if let Some(first) = body.chars().find(|c| *c != '\r') {
                 prop_assert!(
                     text.contains(first),
@@ -1028,7 +975,7 @@ mod tests {
                 plain(std::slice::from_ref(line))
             );
         }
-        // Every row line has the same visible width (aligned columns).
+        
         let widths: Vec<usize> = lines
             .iter()
             .filter(|l| plain(std::slice::from_ref(l)).contains('│'))

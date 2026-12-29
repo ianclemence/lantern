@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 14e583bdaa8defc0b5fff77bedc4254afc5ac30a63ae10f276102057bebec67f # shrinks to text_frags = [], reason_frags = [], tool0_frags = [], tool1_frags = ["}", "}"], choices = [3]
+cc c292f1a0cf00c113e67f73c111161e6cb3d0e84119a877f5dae135d4a45f1050 # shrinks to text_frags = [], reason_frags = [], tool0_frags = [" ", " a"], tool1_frags = [], choices = [2]
+cc 83661dd51f55513a6f1eeb190a624d5a125dd9664c5a1fdf720d21856e4ee9e6 # shrinks to text_frags = [], reason_frags = [], tool0_frags = [], tool1_frags = ["{", "{a"], choices = [3]

@@ -1,16 +1,4 @@
-//! The guided half of `lantern setup`: provider, model, key.
-//!
-//! Three questions, one live check and two files. The endpoint's own model list
-//! is fetched when it will answer (so the menu shows what that account can
-//! actually call), the shortlist in the preset table is the fallback, and the
-//! key is verified with a real one-line completion before it is stored - a key
-//! that cannot talk to the endpoint is not worth saving.
-//!
-//! Nothing is asked when stdin is not a terminal. A scripted run has nobody to
-//! question, so it takes the answer the environment already gives - provider,
-//! model and key - checks it with one real call and stores it; and when the
-//! environment cannot finish the job, the message names the one variable that
-//! would.
+
 
 use crate::prefs;
 use lantern_core::config::Config;
@@ -18,7 +6,6 @@ use lantern_core::providers::{self, Provider, Wire};
 use std::io::{IsTerminal, Write as _};
 use std::time::{Duration, Instant};
 
-/// What the operator settled on. `None` from `run` means "nothing to save".
 pub struct Outcome {
     pub provider: String,
     pub model: String,
@@ -41,8 +28,6 @@ pub async fn run(config: &Config) -> anyhow::Result<Option<Outcome>> {
 
     println!("\n  AI provider");
 
-    // A machine that is already set up should not be asked again, unless the
-    // key it holds has stopped working or the operator wants to switch.
     if let Some(id) = current.as_deref() {
         let label = providers::by_id(id).map(|p| p.name).unwrap_or(id);
         if prefs::has_key(id) {
@@ -60,7 +45,6 @@ pub async fn run(config: &Config) -> anyhow::Result<Option<Outcome>> {
         }
     }
 
-    // 1. provider -------------------------------------------------------------
     let default_no = current
         .as_deref()
         .and_then(|id| providers::PROVIDERS.iter().position(|p| p.id == id))
@@ -76,7 +60,6 @@ pub async fn run(config: &Config) -> anyhow::Result<Option<Outcome>> {
         None => return Ok(None),
     };
 
-    // A preset knows its own endpoint; a custom one asks.
     let mut base_url = chosen.base_url.to_string();
     if chosen.id == "custom" {
         match ask("\n  endpoint URL (e.g. http://127.0.0.1:8000/v1): ")? {
@@ -91,7 +74,6 @@ pub async fn run(config: &Config) -> anyhow::Result<Option<Outcome>> {
         }
     }
 
-    // 2. model ----------------------------------------------------------------
     println!("\n  model");
     let existing_key = existing_key(chosen);
     let live = live_models(chosen, &base_url, &existing_key).await;
@@ -116,7 +98,6 @@ pub async fn run(config: &Config) -> anyhow::Result<Option<Outcome>> {
         }
     };
 
-    // 3. key ------------------------------------------------------------------
     let mut key: Option<String> = None;
     if chosen.id == "custom" {
         println!("\n  key (optional - a local endpoint may not need one)");
@@ -155,7 +136,6 @@ pub async fn run(config: &Config) -> anyhow::Result<Option<Outcome>> {
         }
     }
 
-    // 4. one real call, so a typo costs nothing later --------------------------
     println!("\n  testing {} / {model}", chosen.name);
     let probe_key = key.clone().unwrap_or_else(|| existing_key.clone());
     match ping(config, chosen.id, &base_url, &model, &probe_key).await {
@@ -183,7 +163,6 @@ pub async fn run(config: &Config) -> anyhow::Result<Option<Outcome>> {
         }
     }
 
-    // 5. store ----------------------------------------------------------------
     let key_env = chosen.key_env.unwrap_or("LANTERN_LLM_API_KEY");
     prefs::save_prefs(chosen.id, &model, &base_url)?;
     let mut key_saved = false;
@@ -209,15 +188,6 @@ pub async fn run(config: &Config) -> anyhow::Result<Option<Outcome>> {
     }))
 }
 
-// --- without a terminal -----------------------------------------------------
-
-/// `lantern setup` with no one at the keyboard.
-///
-/// The whole configuration may already be in the environment - that is how a
-/// script or a fresh machine is usually provisioned - so it is stored instead
-/// of ignored, after one real call has shown it works. When the environment is
-/// missing something, nothing is written and the message says which single
-/// variable would finish the job.
 async fn scripted(config: &Config) -> anyhow::Result<Option<Outcome>> {
     if config.offline {
         crate::setup::skipped("AI provider: offline mode - nothing to ask for");
@@ -252,10 +222,6 @@ async fn scripted(config: &Config) -> anyhow::Result<Option<Outcome>> {
         return Ok(None);
     }
 
-    // One real call first: in a script there is nobody to answer "save it
-    // anyway?", so a failed check is reported and the files are written
-    // regardless - the environment supplied this key, and refusing to persist
-    // it would only make the next run ask again.
     match ping(config, &provider, &base_url, &model, &key).await {
         Ok((reply, ms)) => {
             let one: String = reply
@@ -295,8 +261,6 @@ async fn scripted(config: &Config) -> anyhow::Result<Option<Outcome>> {
     }))
 }
 
-/// The one thing still missing before a scripted setup can store anything.
-/// `Err` carries the message shown to the operator.
 fn scripted_gap(provider: &str, model: &str, base_url: &str, key: &str) -> Result<(), String> {
     let Some(preset) = providers::by_id(provider) else {
         return Err(format!(
@@ -322,16 +286,12 @@ fn scripted_gap(provider: &str, model: &str, base_url: &str, key: &str) -> Resul
     Ok(())
 }
 
-/// What `skipped` prints. Built from the gap so the variable that would finish
-/// the job is always named - a script should never have to guess.
 fn skip_message(gap: &str) -> String {
     format!(
         "AI provider: no terminal here - {gap}; run `lantern setup` in a terminal to be walked \
          through provider, model and key"
     )
 }
-
-// --- prompting -------------------------------------------------------------
 
 fn ask(prompt: &str) -> anyhow::Result<Option<String>> {
     print!("{prompt}");
@@ -343,7 +303,6 @@ fn ask(prompt: &str) -> anyhow::Result<Option<String>> {
     }
 }
 
-/// 1-based choice, default when the operator just presses Enter, `None` on EOF.
 fn ask_number(prompt: &str, max: usize, default: usize) -> anyhow::Result<Option<usize>> {
     loop {
         let Some(line) = ask(prompt)? else {
@@ -360,7 +319,6 @@ fn ask_number(prompt: &str, max: usize, default: usize) -> anyhow::Result<Option
     }
 }
 
-/// `None` on EOF, which every caller treats as "stop asking".
 fn ask_yes(prompt: &str, default: bool) -> anyhow::Result<Option<bool>> {
     loop {
         let Some(line) = ask(prompt)? else {
@@ -377,8 +335,6 @@ fn ask_yes(prompt: &str, default: bool) -> anyhow::Result<Option<bool>> {
     }
 }
 
-/// Read a key without echoing it back. Falls back to a visible read when the
-/// terminal driver is not available.
 fn ask_secret(prompt: &str) -> anyhow::Result<Option<String>> {
     print!("{prompt}");
     let _ = std::io::stdout().flush();
@@ -454,8 +410,6 @@ fn model_menu(candidates: &[String]) -> anyhow::Result<Option<String>> {
     }
 }
 
-// --- talking to the endpoint ------------------------------------------------
-
 fn existing_key(p: &Provider) -> String {
     let creds = prefs::read_credentials();
     let mut found = String::new();
@@ -479,7 +433,6 @@ fn existing_key(p: &Provider) -> String {
     found.trim().to_string()
 }
 
-/// The preset shortlist first, then whatever the endpoint itself offered.
 fn model_candidates(p: &Provider, live: Vec<String>) -> Vec<String> {
     let mut out: Vec<String> = p.models.iter().map(|s| (*s).to_string()).collect();
     for m in live {
@@ -533,7 +486,6 @@ async fn live_models(p: &Provider, base_url: &str, key: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// One real completion against the chosen provider, model and key.
 async fn ping(
     config: &Config,
     provider_id: &str,
@@ -562,7 +514,6 @@ async fn ping(
     Ok((reply.text().to_string(), started.elapsed().as_millis()))
 }
 
-/// Never let the key reach the terminal, whatever an endpoint said back.
 fn redact(message: &str, key: &str) -> String {
     if key.is_empty() {
         return message.to_string();
@@ -590,6 +541,7 @@ mod tests {
             child_as_bytes: 1 << 30,
             child_cpu_secs: 60,
             restricted_path: "/usr/bin".into(),
+            python_user_site: String::new(),
             allowlist: vec!["nmap".into()],
             offensive: false,
             artifact_retention_days: 7,
@@ -659,9 +611,7 @@ mod tests {
 
     #[test]
     fn model_menu_defaults_to_the_first_entry() {
-        // The menu only reads stdin when a line is typed; an empty choice is
-        // covered by construction (candidates[0]), so check the guard rails of
-        // the candidate list itself instead of driving the terminal.
+
         let c = model_candidates(providers::by_id("groq").unwrap(), vec![]);
         assert_eq!(c[0], "llama-3.3-70b-versatile");
         assert!(!c.is_empty());
@@ -688,9 +638,7 @@ mod tests {
 
     #[test]
     fn a_default_configuration_alone_is_not_enough_to_store() {
-        // What a bare `lantern setup` in a script has to work with: a preset
-        // and no key. It has to stop and ask for the right variable rather
-        // than write a configuration that cannot run.
+
         let c = config();
         let err = scripted_gap(
             &c.llm.provider,
@@ -712,7 +660,7 @@ mod tests {
             "sk-x"
         )
         .is_ok());
-        // A keyless endpoint is complete without a key at all.
+        
         assert!(scripted_gap("ollama", "llama3.2", "http://127.0.0.1:11434/v1", "").is_ok());
         assert!(scripted_gap("custom", "mymodel", "http://127.0.0.1:8000/v1", "").is_ok());
     }

@@ -1,9 +1,4 @@
-//! Operator-facing commands that are mostly read-only: `version`, `status`,
-//! `model`, `memory`, `skills`, `audit`, `state` and `verify`.
-//!
-//! They live together because they share the same rule: configuration is
-//! resolved once, nothing secret is printed, and every command says plainly
-//! what it did and did not do.
+
 
 use anyhow::{bail, Context, Result};
 use lantern_core::budget::{dir_size, Budget};
@@ -18,10 +13,6 @@ use lantern_llm::provider::Effort;
 use lantern_tools::registry::Registry;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-
-// ---------------------------------------------------------------------------
-// version / status
-// ---------------------------------------------------------------------------
 
 pub fn version(config: &Config) -> Result<()> {
     println!("lantern {}", env!("CARGO_PKG_VERSION"));
@@ -164,10 +155,6 @@ pub fn status(config: &Config) -> Result<()> {
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// model discovery and selection
-// ---------------------------------------------------------------------------
-
 pub fn model_show(config: &Config) -> Result<()> {
     println!(
         "provider  {}",
@@ -257,8 +244,7 @@ pub fn endpoints(config: &Config) -> Vec<Endpoint> {
                 })
                 .unwrap_or_default()
         };
-        // Local/no-key endpoints are always queried; cloud providers only
-        // when a credential exists.
+
         if key.is_empty() && p.id != "ollama" {
             continue;
         }
@@ -305,8 +291,7 @@ pub async fn model_list(config: &Config, only: Option<&str>, refresh: bool) -> R
             println!("    {}{m}", if current { "* " } else { "  " });
         }
     }
-    // Configured providers were queried; show what the unconfigured ones
-    // would offer from the built-in catalog, clearly marked.
+
     let seen: Vec<&str> = results.iter().map(|r| r.provider.as_str()).collect();
     let unconfigured: Vec<&str> = providers::PROVIDERS
         .iter()
@@ -391,10 +376,6 @@ pub fn model_effort(config: &Config, level: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// memory
-// ---------------------------------------------------------------------------
-
 pub fn memory_list(config: &Config, limit: i64) -> Result<()> {
     let db = Db::open(&config.paths.db())?;
     let rows = db.memory_all(limit)?;
@@ -472,10 +453,6 @@ pub fn memory_forget(config: &Config, scope: &str, yes: bool) -> Result<()> {
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// skills / audit
-// ---------------------------------------------------------------------------
-
 pub fn skills_list(verbose: bool) -> Result<()> {
     println!("built-in skills ({}):", lantern_skills::all().len());
     for s in lantern_skills::all() {
@@ -542,16 +519,10 @@ pub fn audit_validate(kind: &str, path: &Path) -> Result<()> {
     }
 }
 
-// ---------------------------------------------------------------------------
-// sessions
-// ---------------------------------------------------------------------------
-
 fn session_open(config: &Config) -> Result<Db> {
     Ok(Db::open(&config.paths.db())?)
 }
 
-/// One session-list row. The id column is 46 characters so a full session id
-/// is never truncated; the title is clipped and the target is the last field.
 fn session_line(s: &lantern_core::storage::models::SessionRow) -> String {
     format!(
         "{:<46} {:<20} {:<40} {}",
@@ -679,10 +650,6 @@ fn transcript_lines(transcript: &str) -> Vec<(String, String)> {
         })
         .unwrap_or_default()
 }
-
-// ---------------------------------------------------------------------------
-// state export / import
-// ---------------------------------------------------------------------------
 
 pub fn state_export(config: &Config, out: Option<PathBuf>) -> Result<()> {
     let db = Db::open(&config.paths.db())?;
@@ -823,8 +790,7 @@ mod tests {
     use proptest::prelude::*;
 
     proptest! {
-        /// A full 46-character session id survives the list format, and the
-        /// title is clipped rather than pushing the target off the row.
+
         #[test]
         fn session_rows_keep_the_full_id_and_clip_the_title(
             id in "[A-Za-z0-9_]{1,64}",

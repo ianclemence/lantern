@@ -1,11 +1,4 @@
-//! Property tests for the invariants behind historical fixes.
-//!
-//! Every test here is a general statement, not a replay of one bug: the
-//! generator explores the input space and proptest shrinks any counterexample
-//! it finds. Run with `cargo test -p lantern-core --test invariants`.
-//!
-//! The mapping from changelog fix to invariant lives in
-//! `docs/INVARIANTS.md`.
+
 
 use lantern_core::config::{Config, Paths};
 use lantern_core::scope::Scope;
@@ -50,8 +43,6 @@ fn probe() -> impl Strategy<Value = String> {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(512))]
 
-    /// Fix: CIDR scope bypass. A plain address is in scope exactly when the
-    /// reference bit test says its network matches a declared network.
     #[test]
     fn ipv4_membership_is_exact(base: u32, prefix in 0u8..=32, ip: u32) {
         let scope = Scope::parse(&format!("{}/{}", Ipv4Addr::from(base), prefix)).unwrap();
@@ -70,9 +61,6 @@ proptest! {
         );
     }
 
-    /// A CIDR target names a whole range. It is allowed only when the entire
-    /// target range falls inside one declared network; a wider target that
-    /// happens to share a base address is refused.
     #[test]
     fn cidr_target_is_a_subset(
         entry_base: u32,
@@ -92,8 +80,6 @@ proptest! {
         prop_assert_eq!(scope.allows(&target), expected, "{}", target);
     }
 
-    /// `render` is a serialization of the scope; reparsing it must not widen
-    /// or narrow what the scope accepts.
     #[test]
     fn render_round_trip_preserves_membership(
         net_base: u32,
@@ -114,8 +100,6 @@ proptest! {
         prop_assert_eq!(scope.allows(&candidate), reparsed.allows(&candidate));
     }
 
-    /// A wildcard covers its apex and true subdomains, never a sibling whose
-    /// name merely ends with the same characters.
     #[test]
     fn wildcard_matches_apex_and_subdomains_only(
         suffix in "[a-z][a-z0-9]{1,8}\\.[a-z]{2,6}",
@@ -132,8 +116,6 @@ proptest! {
         prop_assert!(!concatenated);
     }
 
-    /// A trailing dot is the DNS root label. It must not put a host out of
-    /// scope, and a URL or port must not widen one.
     #[test]
     fn fqdn_and_url_shapes_do_not_change_membership(host in host()) {
         let scope = Scope::parse(&host).unwrap();
@@ -145,8 +127,6 @@ proptest! {
         prop_assert!(port);
     }
 }
-
-// ---------------------------------------------------------------- storage
 
 fn db(tag: &str) -> (Db, std::path::PathBuf) {
     let root = std::env::temp_dir().join(format!(
@@ -202,9 +182,6 @@ fn finding(asset: &str) -> NewFinding {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(48))]
 
-    /// Fix: a partial finding must never be possible. A mix of valid and
-    /// invalid traffic/asset references either records one finding with only
-    /// the references that belong to this flow, or records nothing.
     #[test]
     fn finding_evidence_is_all_or_nothing(
         valid_count in 0usize..4,
@@ -226,8 +203,7 @@ proptest! {
                     .id,
             );
         }
-        // A real exchange from a sibling flow satisfies the foreign key but
-        // must never become evidence for this flow's finding.
+
         let foreign = db
             .add_traffic(&other.id, &traffic("https://other.test/"))
             .unwrap()
@@ -288,8 +264,6 @@ proptest! {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    /// Fix: fail-closed goal proof. A finding proves only when at least one
-    /// bound exchange has the finding's host (or a subdomain of it).
     #[test]
     fn proof_requires_matching_live_traffic(
         asset in host(),
@@ -317,8 +291,6 @@ proptest! {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    /// Fix: deleting one flow removes every row it owns and never touches a
-    /// sibling flow.
     #[test]
     fn delete_cascade_is_exact(
         traffic_count in 0usize..6,
@@ -404,8 +376,6 @@ proptest! {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    /// Fix: memory dedup is case- and surrounding-whitespace-insensitive.
-    /// The same statement updates one row; a different statement adds one.
     #[test]
     fn memory_dedup_normalizes_case_and_edges(
         body in "[a-zA-Z0-9 ]{1,40}",
@@ -436,8 +406,6 @@ proptest! {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    /// Fix: schema migration is idempotent and never loses rows. Reopening a
-    /// database leaves the version current and every flow readable.
     #[test]
     fn reopening_is_idempotent(flow_count in 1usize..6) {
         let (db, root) = db("reopen");

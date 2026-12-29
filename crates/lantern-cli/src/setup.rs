@@ -1,11 +1,4 @@
-//! `lantern setup` - provision every host tool this build expects, so a fresh
-//! machine needs one command instead of a package-manager tour.
-//!
-//! Everything runs through the same sandboxed executor the agent itself uses:
-//! argv arrays only (no shell anywhere), cleared environment, rlimits,
-//! timeouts and an audit row per command. The limits are widened for
-//! provisioning - a package install or a source build writes far more than a
-//! scan does - but they are never removed.
+
 
 use anyhow::{bail, Context as _};
 use lantern_core::budget::{dir_size, Budget};
@@ -19,7 +12,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Allowlisted binary -> distribution package, for the tools the distro ships.
 const PACKAGES: &[(&str, &str)] = &[
     ("nmap", "nmap"),
     ("sqlmap", "sqlmap"),
@@ -28,16 +20,12 @@ const PACKAGES: &[(&str, &str)] = &[
     ("tcpdump", "tcpdump"),
     ("bwrap", "bubblewrap"),
     ("gobuster", "gobuster"),
-    // Debian/Ubuntu carry amass in their repos on most releases; where they
-    // don't, the same "missing, no apt-get / no sudo" messages the rest of
-    // this list already prints apply - this never blocks the rest of setup.
+
     ("amass", "amass"),
 ];
 
-/// Toolchain needed to build john and to clone the template set.
 const BUILD_PACKAGES: &[&str] = &["build-essential", "libssl-dev", "zlib1g-dev", "git"];
 
-/// Provisioning needs a handful of binaries the agent never runs.
 const PROVISION_TOOLS: &[&str] = &[
     "git",
     "gcc",
@@ -50,11 +38,6 @@ const PROVISION_TOOLS: &[&str] = &[
     "pip3",
 ];
 
-/// The AD/Impacket-style binaries `lantern setup` tries to get onto PATH via
-/// `pip3 install --user`, since none of them ship as exact-named distribution
-/// packages (Debian's `python3-impacket` renames the scripts with an
-/// `impacket-` prefix, which would not match what the host-tool adapters
-/// actually invoke).
 const AD_TOOL_BINS: &[&str] = &[
     "GetUserSPNs.py",
     "GetNPUsers.py",
@@ -63,10 +46,122 @@ const AD_TOOL_BINS: &[&str] = &[
 ];
 const AD_PIP_PACKAGES: &[&str] = &["impacket", "crackmapexec", "bloodhound"];
 
-/// kube-hunter ships only as a pip package (and a container image this
-/// agent never pulls), same reasoning as the AD tooling above.
 const K8S_TOOL_BINS: &[&str] = &["kube-hunter"];
 const K8S_PIP_PACKAGES: &[&str] = &["kube-hunter"];
+
+const PROFILE_PACKAGES: &[(&str, &str)] = &[
+    ("sslscan", "sslscan"),
+    ("dnsrecon", "dnsrecon"),
+    ("wfuzz", "wfuzz"),
+    ("dirsearch", "dirsearch"),
+    ("yara", "yara"),
+    ("bulk_extractor", "bulk-extractor"),
+
+    ("ssdeep", "ssdeep"),
+    ("tcpflow", "tcpflow"),
+];
+
+const PROFILE_PIP_PACKAGES: &[(&str, &str)] = &[
+    ("wafw00f", "wafw00f"),
+    ("knockpy", "knock-subdomains"),
+    ("waybackpack", "waybackpack"),
+    ("vol", "volatility3"),
+    ("ssh-audit", "ssh-audit"),
+    ("dnstwist", "dnstwist"),
+    ("smbmap", "smbmap"),
+
+    ("hashid", "hashid"),
+    ("xortool", "xortool"),
+];
+const PROFILE_MANUAL_HINTS: &[(&str, &str)] = &[
+    (
+        "subfinder",
+        "install the release binary from \
+         https://github.com/projectdiscovery/subfinder/releases into the tools dir, \
+         or `go install github.com/projectdiscovery/subfinder/v2/cmd/subfinder@latest`",
+    ),
+    (
+        "gitleaks",
+        "install the release binary from          https://github.com/gitleaks/gitleaks/releases into the tools dir",
+    ),
+    (
+        "commix",
+        "clone https://github.com/commixproject/commix and put its commix.py          entry point on PATH as `commix` (all deps bundled upstream)",
+    ),
+    (
+        "trufflehog",
+        "install the release binary from          https://github.com/trufflesecurity/trufflehog/releases into the tools dir",
+    ),
+    (
+        "git-dumper.sh",
+        "clone https://github.com/internetwache/GitTools and put git-dumper.sh          on PATH (needs bash, curl, git)",
+    ),
+    (
+        "photon",
+        "clone https://github.com/s0md3v/Photon, `pip install -r requirements.txt`          in it, and put photon.py on PATH as `photon`",
+    ),
+    (
+        "GitHack.py",
+        "clone https://github.com/lijiejie/GitHack and put GitHack.py on PATH          (it is invoked directly by path/name under the restricted PATH)",
+    ),
+    
+    (
+        "dcode",
+        "clone https://github.com/UltimateHackers/Decodify, run `make install`          in it (puts dcode on PATH)",
+    ),
+    (
+        "truehunter.py",
+        "clone https://github.com/adoreste/truehunter, `pip3 install -r requirements.txt`          in it, and put truehunter.py on PATH",
+    ),
+    (
+        "metame",
+        "install radare2 then `r2pm -i metame` (puts metame on PATH via r2pm -r)",
+    ),
+    (
+        "untwister",
+        "clone https://github.com/altf4/untwister and build it (python setup.py build;          put the untwister entry point on PATH)",
+    ),
+    (
+        "jadx",
+        "install the release zip from https://github.com/skylot/jadx/releases          (needs Java 11+) and put its bin/jadx script on PATH",
+    ),
+    (
+        "tplmap",
+        "clone https://github.com/epinna/tplmap and put tplmap.py on PATH as `tplmap`",
+    ),
+    (
+        "rip-git.pl",
+        "clone https://github.com/kost/dvcs-ripper and put rip-git.pl/rip-svn.pl/rip-hg.pl/rip-bzr.pl on PATH (needs perl + LWP/IO::Socket::SSL)",
+    ),
+    (
+        "svn-extractor",
+        "download svn_extractor.py from https://github.com/anantshri/svn-extractor and put it on PATH as `svn-extractor`",
+    ),
+    (
+        "checksec",
+        "clone https://github.com/slimm609/checksec.sh and put checksec on PATH as `checksec`",
+    ),
+    (
+        "habu",
+        "install with `pip3 install --upgrade git+https://github.com/fportantier/habu.git` (the catalogue URL portantier/habu redirects here)",
+    ),
+    (
+        "drupwn",
+        "clone https://github.com/immunIT/drupwn, `pip3 install -r requirements.txt`, and put the drupwn entry point on PATH",
+    ),
+    (
+        "droopescan",
+        "install with `pip3 install --user droopescan` (provides the `droopescan` command)",
+    ),
+    (
+        "patator",
+        "clone https://github.com/lanjelot/patator and put patator.py on PATH as `patator`",
+    ),
+    (
+        "parameth",
+        "clone https://github.com/mak-/parameth, run `pip install -r requirements.txt` in it, and put parameth.py on PATH as `parameth`",
+    ),
+];
 
 const JOHN_REPO: &str = "https://github.com/openwall/john.git";
 const TEMPLATES_REPO: &str = "https://github.com/projectdiscovery/nuclei-templates.git";
@@ -115,14 +210,8 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     }
     println!();
 
-    // The model half of the setup comes first: three questions and one API
-    // call, while the provisioning steps below can take minutes. Without a
-    // terminal there is nobody to ask, so it stores the configuration the
-    // environment already describes - or says which variable is missing.
     let wizard = crate::wizard::run(&config).await?;
 
-    // Provisioning runs under wider limits than an assessment does: unpacking a
-    // package writes gigabytes, a source build needs minutes of CPU.
     let mut config = config;
     config.child_cpu_secs = 1800;
     config.child_as_bytes = 4 << 30;
@@ -132,8 +221,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
             config.allowlist.push((*extra).to_string());
         }
     }
-    // The john build directory joins the restricted PATH up front: the resolver
-    // only checks the string now and the directory exists by the time we build.
+
     let mut path = config.restricted_path.clone();
     for dir in [
         tools_dir.join("bin"),
@@ -157,7 +245,6 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         true,
     )?;
 
-    // 1. distribution packages ------------------------------------------------
     let wanted: Vec<(&str, &str)> = PACKAGES
         .iter()
         .filter(|(bin, _)| resolve(&config, bin).is_err())
@@ -183,10 +270,100 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         apt_install(&mut ctx, &pkgs).await?;
     }
 
-    // 2. build toolchain (only when something still has to be built) ---------
+    {
+        let wanted: Vec<(&str, &str)> = PROFILE_PACKAGES
+            .iter()
+            .filter(|(bin, _)| {
+                config.allowlist.iter().any(|a| a == bin) && resolve(&config, bin).is_err()
+            })
+            .copied()
+            .collect();
+        if !wanted.is_empty() {
+            if apt && sudo && !config.offline {
+                let pkgs: Vec<String> = wanted.iter().map(|(_, p)| (*p).to_string()).collect();
+                installing(&format!(
+                    "apt-get install {} (opt-in profile tools)",
+                    pkgs.join(" ")
+                ));
+
+                if let Err(e) = apt_install(&mut ctx, &pkgs).await {
+                    warn(&format!("opt-in profile packages failed: {e}"));
+                }
+            } else {
+                for (bin, pkg) in &wanted {
+                    warn(&format!(
+                        "{bin}: opt-in profile tool missing - install `{pkg}` \
+                         (apt-get / no sudo / offline handled above)"
+                    ));
+                }
+            }
+        }
+
+        let pip_wanted: Vec<(&str, &str)> = PROFILE_PIP_PACKAGES
+            .iter()
+            .filter(|(bin, _)| {
+                config.allowlist.iter().any(|a| a == bin) && resolve(&config, bin).is_err()
+            })
+            .copied()
+            .collect();
+        if !pip_wanted.is_empty() {
+            if config.offline {
+                skipped(&format!(
+                    "profile pip tools: offline mode, not installed ({})",
+                    pip_wanted.iter().map(|(b, _)| *b).collect::<Vec<_>>().join(", ")
+                ));
+            } else if resolve(&config, "pip3").is_err() {
+                warn(&format!(
+                    "profile pip tools: pip3 unavailable - install manually: {}",
+                    pip_wanted.iter().map(|(_, p)| *p).collect::<Vec<_>>().join(" ")
+                ));
+            } else {
+                let pkgs: Vec<String> = pip_wanted.iter().map(|(_, p)| (*p).to_string()).collect();
+                installing(&format!(
+                    "profile pip tools (pip3 install --user {})",
+                    pkgs.join(" ")
+                ));
+                let mut args = vec![
+                    "install".to_string(),
+                    "--user".to_string(),
+                    "--quiet".to_string(),
+                ];
+                args.extend(pkgs.iter().cloned());
+                match run_cmd(
+                    &mut ctx,
+                    "setup",
+                    "pip3",
+                    &args,
+                    Duration::from_secs(600),
+                    None,
+                )
+                .await
+                {
+                    Ok(_) => {
+                        for (bin, _) in &pip_wanted {
+                            if resolve(&config, bin).is_ok() {
+                                ok(&format!("{bin} installed"));
+                            } else {
+                                warn(&format!(
+                                    "{bin}: still missing after pip install \
+                                     (check ~/.local/bin is in the restricted PATH)"
+                                ));
+                            }
+                        }
+                    }
+                    Err(e) => warn(&format!("profile pip install failed: {e}")),
+                }
+            }
+        }
+        for (bin, hint) in PROFILE_MANUAL_HINTS {
+            if config.allowlist.iter().any(|a| a == bin) && resolve(&config, bin).is_err() {
+                skipped(&format!("{bin}: opt-in profile tool not installed - {hint}"));
+            }
+        }
+    }
+
     let need_john = resolve(&config, "john").is_err() || !is_john_jumbo(&mut ctx, &config).await;
-    // Upstream keeps the CVE templates under `http/cves` (a top-level `cves/`
-    // no longer exists), so probe the path that is actually checked out.
+
     let need_templates = !templates.join("http/cves").is_dir();
     if need_john || need_templates {
         let missing_build: Vec<&str> = BUILD_PACKAGES
@@ -218,7 +395,6 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         }
     }
 
-    // 3. john -----------------------------------------------------------------
     if need_john {
         if config.offline {
             skipped("john: offline mode, not built");
@@ -231,7 +407,6 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         ok("john (jumbo formats available)");
     }
 
-    // 4. nuclei ----------------------------------------------------------------
     if resolve(&config, "nuclei").is_ok() {
         ok("nuclei");
     } else if config.offline {
@@ -242,7 +417,6 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         ok("nuclei");
     }
 
-    // 5. template set -----------------------------------------------------------
     if !need_templates {
         ok(&format!("templates: {}", templates.display()));
     } else if config.offline {
@@ -258,7 +432,6 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         ));
     }
 
-    // 6. testssl.sh ------------------------------------------------------------
     if resolve(&config, "testssl.sh").is_ok() {
         ok("testssl.sh");
     } else if config.offline {
@@ -272,7 +445,6 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         ok("testssl.sh");
     }
 
-    // 7. exploit framework ---------------------------------------------------------
     if resolve(&config, "msfconsole").is_ok() {
         ok("msfconsole");
     } else if config.offline {
@@ -282,7 +454,6 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         install_metasploit(&mut ctx, &config, sudo, apt).await?;
     }
 
-    // 8. Active Directory tooling (Impacket, crackmapexec, bloodhound-python) --
     let ad_missing: Vec<&str> = AD_TOOL_BINS
         .iter()
         .copied()
@@ -340,7 +511,6 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         }
     }
 
-    // 9. kube-hunter -----------------------------------------------------------
     let k8s_missing: Vec<&str> = K8S_TOOL_BINS
         .iter()
         .copied()
@@ -382,7 +552,6 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         }
     }
 
-    // 10. report --------------------------------------------------------------------
     println!("\n  result:");
     let mut missing = Vec::new();
     for bin in &user_allowlist {
@@ -394,8 +563,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
             }
         }
     }
-    // Restate the model half once provisioning is over: by now the wizard's
-    // own lines have scrolled past several minutes of install output.
+
     if let Some(out) = &wizard {
         println!(
             "\n  model     : {} / {} @ {}{}",
@@ -419,21 +587,11 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         );
     }
 
-    // The binary usually still sits in the build directory. Put it on PATH for
-    // real rather than handing over an export line that dies with the shell it
-    // was printed in.
     println!();
     install_on_path();
     Ok(())
 }
 
-// --- getting the binary onto PATH -------------------------------------------
-
-/// One symlink in `~/.local/bin`: the standard per-user binary directory, it
-/// survives every rebuild (cargo rewrites the same path the link points at),
-/// and no shell startup file is edited - when the directory is not searched
-/// yet, the line to add is printed instead of being applied behind the
-/// operator's back.
 fn install_on_path() {
     let Ok(exe) = std::env::current_exe() else {
         return;
@@ -450,12 +608,11 @@ fn install_on_path() {
     let bin = PathBuf::from(home).join(".local/bin");
     let link = bin.join(name);
 
-    // Running from the installed copy itself: nothing to link, only to report.
     if link == exe {
         report(&bin, &link);
         return;
     }
-    // Never take over a real file that happens to be named `lantern`.
+    
     if let Ok(md) = std::fs::symlink_metadata(&link) {
         if !md.file_type().is_symlink() {
             warn(&format!(
@@ -475,9 +632,7 @@ fn install_on_path() {
 }
 
 fn report(bin: &Path, link: &Path) {
-    // The check is about the directory the link went into - not about the
-    // directory the build happens to live in, which is never on PATH and used
-    // to make an installed binary report itself as missing.
+
     if path_searches(std::env::var_os("PATH").as_deref(), bin) {
         ok(&format!("on PATH: {}", link.display()));
     } else {
@@ -489,9 +644,6 @@ fn report(bin: &Path, link: &Path) {
     }
 }
 
-/// Create the directory and point `link` at `exe` in one step (write a
-/// temporary name, rename over the old link) so the command is never missing
-/// mid-update and a rerun simply repoints it.
 fn install_link(bin: &Path, link: &Path, exe: &Path) -> anyhow::Result<()> {
     std::fs::create_dir_all(bin).with_context(|| format!("creating {}", bin.display()))?;
     let name = link.file_name().unwrap_or(link.as_os_str());
@@ -502,9 +654,6 @@ fn install_link(bin: &Path, link: &Path, exe: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Whether `dir` is one of the directories the shell searches. Takes the PATH
-/// as an argument so the rule is testable without mutating the environment;
-/// trailing slashes are ignored, since both spellings name the same directory.
 fn path_searches(path: Option<&std::ffi::OsStr>, dir: &Path) -> bool {
     let Some(path) = path else {
         return false;
@@ -513,13 +662,10 @@ fn path_searches(path: Option<&std::ffi::OsStr>, dir: &Path) -> bool {
     std::env::split_paths(path).any(|d| d.to_string_lossy().trim_end_matches('/') == target)
 }
 
-// --- detection helpers -------------------------------------------------------
-
 fn resolve(config: &Config, bin: &str) -> anyhow::Result<PathBuf> {
     exec::resolve_binary(bin, &config.restricted_path, &config.allowlist)
 }
 
-/// `sudo -n true`: usable without a password prompt (we never prompt).
 fn have_sudo() -> bool {
     std::process::Command::new("sudo")
         .args(["-n", "true"])
@@ -530,14 +676,12 @@ fn have_sudo() -> bool {
         .unwrap_or(false)
 }
 
-/// Look for a plain binary on the system PATH (no allowlist involvement).
 fn has_bin(name: &str) -> bool {
     ["/usr/local/bin", "/usr/bin", "/bin"]
         .iter()
         .any(|d| Path::new(d).join(name).is_file())
 }
 
-/// Cheap presence test for a distribution package's payload.
 fn build_package_missing(pkg: &str) -> bool {
     match pkg {
         "git" | "gcc" | "make" => !has_bin(pkg),
@@ -546,8 +690,6 @@ fn build_package_missing(pkg: &str) -> bool {
         _ => false,
     }
 }
-
-// --- command plumbing ---------------------------------------------------------
 
 async fn run_cmd(
     ctx: &mut ToolCtx,
@@ -569,7 +711,6 @@ async fn run_cmd(
     Ok(out)
 }
 
-/// Run and report the outcome without failing: used for capability probes.
 async fn run_raw(
     ctx: &mut ToolCtx,
     tool: &str,
@@ -609,7 +750,7 @@ async fn apt_install(ctx: &mut ToolCtx, pkgs: &[String]) -> anyhow::Result<()> {
         "Dpkg::Options::=--force-confold".into(),
     ];
     args.extend(pkgs.iter().cloned());
-    // `sudo` is the binary; its arguments are argv elements, never a command line.
+    
     run_cmd(
         ctx,
         "setup",
@@ -622,9 +763,6 @@ async fn apt_install(ctx: &mut ToolCtx, pkgs: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
-// --- individual provisions -------------------------------------------------------
-
-/// Probe john with a jumbo-only option: vanilla builds reject it outright.
 async fn is_john_jumbo(ctx: &mut ToolCtx, config: &Config) -> bool {
     if resolve(config, "john").is_err() {
         return false;
@@ -702,7 +840,7 @@ async fn build_john(ctx: &mut ToolCtx, config: &Config) -> anyhow::Result<()> {
     }
     std::fs::rename(&run_dir, &target)
         .with_context(|| format!("moving build output to {}", target.display()))?;
-    // Source and objects are pure build residue: reclaim them immediately.
+    
     std::fs::remove_dir_all(&build).ok();
     Ok(())
 }
@@ -743,11 +881,6 @@ async fn install_nuclei(tools_dir: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// testssl.sh ships no compiled binary - it is a bash script invoked
-/// directly (the kernel's shebang handling runs `/bin/bash testssl.sh argv…`
-/// via execve, exactly like `python3 script.py` in `code_run`; there is no
-/// shell string interpolation of operator input anywhere in that path).
-/// Cloning it is the same shape as `clone_templates`.
 async fn install_testssl(ctx: &mut ToolCtx, dest: &Path) -> anyhow::Result<()> {
     if dest.exists() {
         std::fs::remove_dir_all(dest).ok();
@@ -776,9 +909,7 @@ async fn install_testssl(ctx: &mut ToolCtx, dest: &Path) -> anyhow::Result<()> {
     }
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
-    // The restricted PATH looks up the binary by exact name; a symlink
-    // avoids copying the script and keeps a `git pull` on a later setup
-    // effective without re-linking.
+
     let link = ctx.config.tools_dir.join("bin/testssl.sh");
     std::fs::create_dir_all(ctx.config.tools_dir.join("bin")).ok();
     let _ = std::fs::remove_file(&link);
@@ -794,7 +925,7 @@ async fn clone_templates(ctx: &mut ToolCtx, templates: &Path) -> anyhow::Result<
             .map(|mut d| d.next().is_some())
             .unwrap_or(true)
     {
-        // A half-finished clone would only fail again: start clean.
+        
         std::fs::remove_dir_all(templates).ok();
     }
     if let Some(parent) = templates.parent() {
@@ -851,7 +982,6 @@ async fn install_metasploit(
         return Ok(());
     }
 
-    // The signing key goes through a file, never a pipe or a shell.
     let build = config.tools_dir.join(".build");
     std::fs::create_dir_all(&build)?;
     let arch_out = run_cmd(
@@ -932,9 +1062,6 @@ async fn install_metasploit(
     Ok(())
 }
 
-// --- pure helpers (unit tested) -------------------------------------------------
-
-/// DEB822 source stanza for Rapid7's repository (suite is always `lucid`).
 pub fn msf_sources(arch: &str) -> String {
     format!(
         "Types: deb\nURIs: https://apt.metasploit.com\nSuites: lucid\nComponents: main\n\
@@ -942,7 +1069,6 @@ pub fn msf_sources(arch: &str) -> String {
     )
 }
 
-/// Release-zip architecture name for a rust target arch.
 pub fn zip_arch(rust_arch: &str) -> Option<&'static str> {
     match rust_arch {
         "aarch64" => Some("arm64"),
@@ -951,7 +1077,6 @@ pub fn zip_arch(rust_arch: &str) -> Option<&'static str> {
     }
 }
 
-/// Download a URL into memory.
 async fn fetch(url: &str) -> anyhow::Result<Vec<u8>> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(300))
@@ -962,7 +1087,6 @@ async fn fetch(url: &str) -> anyhow::Result<Vec<u8>> {
     Ok(resp.bytes().await?.to_vec())
 }
 
-/// Extract a single member of a zip archive (deflate) to `dest`, mode 0755.
 fn extract_member(zip_bytes: &[u8], member: &str, dest: &Path) -> anyhow::Result<()> {
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)?;
@@ -1003,7 +1127,6 @@ fn count_yaml(dir: &Path) -> usize {
 mod tests {
     use super::*;
 
-    /// Per-process temp directory for filesystem-shaped tests.
     fn test_tmp(prefix: &str) -> PathBuf {
         let thread = std::thread::current()
             .name()
@@ -1013,10 +1136,24 @@ mod tests {
     }
 
     #[test]
+    fn profile_tables_stay_in_sync_with_tool_install_specs() {
+
+        let installable: std::collections::BTreeSet<&str> = lantern_tools::tools::install::specs()
+            .iter()
+            .map(|s| s.binary)
+            .collect();
+        for (bin, _) in PROFILE_PACKAGES.iter().chain(PROFILE_PIP_PACKAGES.iter()) {
+            assert!(
+                installable.contains(bin),
+                "{bin}: provisionable by setup but missing from tool_install specs()"
+            );
+        }
+    }
+
+    #[test]
     fn setup_takes_no_optional_tool_switches() {
         use clap::Parser as _;
-        // One command provisions everything: there is nothing to opt into and
-        // nothing to confirm on the way in.
+
         assert!(crate::Cli::try_parse_from(["lantern", "setup"]).is_ok());
         for argv in [
             ["setup", "--with-metasploit"].as_slice(),
@@ -1052,8 +1189,7 @@ mod tests {
 
     #[test]
     fn package_map_covers_the_distribution_tools_only() {
-        // Tools with no distribution package must not appear here: they are
-        // provisioned into the tools dir instead (john, nuclei, templates).
+
         for (bin, pkg) in PACKAGES {
             assert!(!bin.is_empty() && !pkg.is_empty());
             assert!(!pkg.contains(' '), "one package per entry: {pkg}");
@@ -1075,7 +1211,7 @@ mod tests {
 
     #[test]
     fn zip_extraction_writes_an_executable() {
-        // A store-only (no compression) zip built by hand: one member, "nuclei".
+        
         let mut cursor = std::io::Cursor::new(Vec::new());
         {
             let mut w = zip::ZipWriter::new(&mut cursor);
@@ -1116,8 +1252,7 @@ mod tests {
 
     #[test]
     fn provisioning_never_widens_the_agent_allowlist_permanently() {
-        // The extra binaries are appended to a *copy* of the config: the
-        // assessment allowlist is untouched by setup.
+
         let mut config = Config::load().unwrap();
         let before = config.allowlist.clone();
         for extra in PROVISION_TOOLS {
@@ -1148,8 +1283,6 @@ mod tests {
             "temporary name left behind"
         );
 
-        // rebuilt somewhere else: the link follows in one step, and there is
-        // no moment where the name is missing
         let rebuild = root.join("elsewhere/lantern");
         std::fs::create_dir_all(rebuild.parent().unwrap()).unwrap();
         std::fs::write(&rebuild, b"elf-again").unwrap();
@@ -1177,8 +1310,7 @@ mod tests {
 
     #[test]
     fn the_path_check_asks_about_the_link_directory_not_the_build_directory() {
-        // The old check compared the *build* directory against PATH, so a
-        // properly installed symlink kept reporting itself as missing.
+
         let searched = std::ffi::OsStr::new("/usr/bin:/home/u/.local/bin");
         assert!(path_searches(
             Some(searched),

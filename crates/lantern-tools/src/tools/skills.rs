@@ -1,13 +1,9 @@
-//! Built-in skill access: the model sees an index in its system prompt and
-//! pulls a skill's body on demand. Progressive disclosure keeps the fixed
-//! prompt small while making the full methodology available when a task
-//! calls for it.
+
 
 use crate::ctx::ToolCtx;
 use crate::registry::{Tool, ToolOutput};
 use serde_json::json;
 
-/// One skill body is at most a few hundred lines; cap what reaches a prompt.
 const MAX_CHARS: usize = 160_000;
 
 pub struct SkillList;
@@ -96,7 +92,7 @@ impl Tool for SkillLoad {
         Box::pin(async move {
             let name = super::str_field(&input, "name")?;
             let file = super::opt_str_field(&input, "file");
-            // Command playbooks are loadable by their own name.
+            
             if let Some(command) = lantern_skills::commands()
                 .iter()
                 .find(|c| c.name.eq_ignore_ascii_case(&name))

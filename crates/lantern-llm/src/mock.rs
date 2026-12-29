@@ -1,7 +1,4 @@
-//! Scripted provider for tests and `--dry-run`.
-//!
-//! The agent loop must be verifiable without spending API credits: this provider
-//! replays a fixed sequence of replies (text, tool calls, or failures).
+
 
 use crate::provider::{BoxFuture, ChatProvider, ChatReply, Message, Role, ToolCall, Usage};
 use std::collections::VecDeque;
@@ -10,13 +7,13 @@ use std::sync::Mutex;
 
 #[derive(Debug, Clone)]
 pub enum Scripted {
-    /// Plain assistant text.
+    
     Text(String),
-    /// Assistant requests one tool call.
+    
     ToolCall { name: String, arguments: String },
-    /// Assistant requests several tool calls at once.
+    
     ToolCalls(Vec<(String, String)>),
-    /// Provider failure (exercises retry/abort paths).
+    
     Fail(String),
 }
 
@@ -46,7 +43,6 @@ impl MockProvider {
         }
     }
 
-    /// Ends with a JSON object reply, useful for structured steps.
     pub fn ending_with_json(json: &str) -> Self {
         Self::with_script(vec![Scripted::Text(json.to_string())])
     }

@@ -6,3 +6,6 @@
 # everyone who runs the test benefits from these saved cases.
 cc 85c406d49fc70df40d5a6047b6532eced5a25fc3dc672e3a27b03de410e88239 # shrinks to text = "|||¡", width = 8
 cc b6c683ff22106a2d44a119b6dd4193e85283a5ae2fefa5cadb67f9e728b0483f # shrinks to body = "\r", width = 12
+cc b1084360dd549df881b5591f475de9ddd8d8e60dabaeed9aa49f321d42dc5efe # shrinks to text = "|||\00\0🌀", width = 16
+cc 5101f8846d05cc3055a8adb9d642ce5f272ed892fcfefa82278f2aef361f2ccf # shrinks to body = "\u{b}", width = 12
+cc d2679729c4880cab9a224af0af325034771065355e2ec3336ab50b47a3d645cc # shrinks to body = "\0", width = 12

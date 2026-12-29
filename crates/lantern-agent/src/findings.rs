@@ -1,11 +1,8 @@
-//! Findings extraction: the only path from model prose into the `findings`
-//! table. Everything is validated here - a malformed block yields nothing
-//! rather than a half-recorded finding.
+
 
 use lantern_core::storage::models::NewFinding;
 use serde_json::Value;
 
-/// Normalise a severity word into the stored vocabulary.
 pub fn severity_norm(raw: &str) -> String {
     let s = raw.trim().to_ascii_lowercase();
     for (needle, norm) in [
@@ -57,12 +54,10 @@ fn to_finding(v: &Value) -> Option<NewFinding> {
     })
 }
 
-/// Find the JSON object that encloses the first occurrence of `needle`.
 fn enclosing_object<'a>(text: &'a str, needle: &str) -> Option<&'a str> {
     let idx = text.find(needle)?;
     let bytes = text.as_bytes();
 
-    // Walk backwards to the `{` that opens the enclosing object.
     let mut depth = 0usize;
     let mut start = None;
     let mut i = idx;
@@ -85,7 +80,6 @@ fn enclosing_object<'a>(text: &'a str, needle: &str) -> Option<&'a str> {
     }
     let start = start?;
 
-    // Walk forwards to its matching `}`.
     let mut depth = 0usize;
     for (off, ch) in text[start..].char_indices() {
         match ch {
@@ -118,13 +112,11 @@ fn parse_block(block: &str) -> Vec<NewFinding> {
     items.iter().filter_map(to_finding).collect()
 }
 
-/// Pull findings out of a role's final text. Never panics, never invents.
 pub fn extract(text: &str) -> Vec<NewFinding> {
     if !text.contains("finding") && !text.contains("Finding") {
         return Vec::new();
     }
 
-    // 1. Balanced scan of the whole message (works for fenced or bare JSON).
     if let Some(v) = lantern_llm::util::extract_json::<Value>(text) {
         let found = match &v {
             Value::Array(a) if !a.is_empty() => a.iter().filter_map(to_finding).collect(),
@@ -136,7 +128,6 @@ pub fn extract(text: &str) -> Vec<NewFinding> {
         }
     }
 
-    // 2. The object may sit after prose: anchor on the `findings` key.
     for needle in ["\"findings\"", "'findings'"] {
         if let Some(block) = enclosing_object(text, needle) {
             let found = parse_block(block);

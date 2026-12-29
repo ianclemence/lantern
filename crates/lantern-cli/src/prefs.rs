@@ -1,15 +1,4 @@
-//! Where the chosen provider, model and key live.
-//!
-//! Two files, both outside the data root, both under one directory
-//! (`$XDG_CONFIG_HOME/lantern`, else `~/.config/lantern`, override with
-//! `LANTERN_CONFIG_DIR`):
-//!
-//! * `config.json` - provider id, model, endpoint. No secrets, safe to keep
-//!   under version control or copy between machines.
-//! * `credentials` - the API key, created with mode `0600`. It is never echoed,
-//!   never logged, never copied into the database, a trace or an artifact.
-//!
-//! Precedence everywhere: environment > these files > preset defaults.
+
 
 use anyhow::Context as _;
 use lantern_core::config::Config;
@@ -20,7 +9,6 @@ use std::io::Write as _;
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 
-/// The non-secret half of the wizard's answer.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Prefs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -29,8 +17,7 @@ pub struct Prefs {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
-    /// `off|minimal|low|medium|high|xhigh|max`. Absent leaves the provider
-    /// default in place.
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
 }
@@ -48,7 +35,6 @@ fn resolve_dir(overridden: Option<OsString>) -> PathBuf {
     home.join(".config").join("lantern")
 }
 
-/// The directory both files live in.
 pub fn dir() -> PathBuf {
     resolve_dir(std::env::var_os("LANTERN_CONFIG_DIR"))
 }
@@ -66,17 +52,14 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
     serde_json::from_str(&text).ok()
 }
 
-/// Saved preferences, or all-`None` when nothing has been saved yet.
 pub fn read_prefs() -> Prefs {
     read_json(&config_file()).unwrap_or_default()
 }
 
-/// Saved credentials as a `{ "VAR": "value" }` object, or an empty value.
 pub fn read_credentials() -> serde_json::Value {
     read_json(&credentials_file()).unwrap_or(serde_json::Value::Null)
 }
 
-/// Layer preferences and credentials over an environment-resolved config.
 pub fn apply(config: &mut Config) {
     let prefs = read_prefs();
     let creds = read_credentials();
@@ -93,10 +76,6 @@ fn env_get(key: &str) -> Option<String> {
     std::env::var(key).ok().filter(|v| !v.trim().is_empty())
 }
 
-/// The merge itself, with the environment injected so precedence is testable
-/// without mutating the process environment. Environment beats file, file
-/// beats the preset, and an id this build has no table for resolves to nothing
-/// rather than to someone else's endpoint.
 pub(crate) fn merge(
     config: &mut Config,
     prefs: &Prefs,
@@ -121,8 +100,6 @@ pub(crate) fn merge(
 
     let preset = providers::by_id(&config.llm.provider);
 
-    // A saved model or endpoint belongs to the provider it was saved with: a
-    // preset default must not be overwritten by another provider's leftovers.
     let saved = prefs.provider.as_deref() == Some(config.llm.provider.as_str());
 
     config.llm.model = set("LANTERN_LLM_MODEL")
@@ -147,8 +124,6 @@ pub(crate) fn merge(
         .trim_end_matches('/')
         .to_string();
 
-    // The key belongs to the effective provider: a key minted for one vendor
-    // is never sent to another just because it sat in the environment first.
     let key_env = preset.and_then(|p| p.key_env);
     let from_env = key_env
         .and_then(|k| env_get(k))
@@ -164,7 +139,6 @@ pub(crate) fn merge(
         .unwrap_or_default();
 }
 
-/// Where the key currently in use came from, for `lantern doctor`.
 pub fn key_source(config: &Config) -> String {
     key_source_in(config, env_set, &read_credentials())
 }
@@ -202,7 +176,6 @@ pub(crate) fn key_source_in(
     }
 }
 
-/// The key a provider would read right now, without printing it.
 pub fn has_key(provider_id: &str) -> bool {
     has_key_in(provider_id, env_get, &read_credentials())
 }
@@ -230,7 +203,6 @@ pub(crate) fn has_key_in(
         .unwrap_or(false)
 }
 
-/// Write the non-secret half. Returns the path it wrote.
 pub fn save_prefs(provider: &str, model: &str, base_url: &str) -> anyhow::Result<PathBuf> {
     save_prefs_in(&dir(), provider, model, base_url)
 }
@@ -257,7 +229,6 @@ pub fn save_prefs_in(
     Ok(path)
 }
 
-/// Persist a reasoning-effort preference, preserving provider/model/endpoint.
 pub fn save_effort(effort: Option<&str>) -> anyhow::Result<PathBuf> {
     save_effort_in(&dir(), effort)
 }
@@ -274,7 +245,6 @@ pub fn save_effort_in(dir: &Path, effort: Option<&str>) -> anyhow::Result<PathBu
     Ok(path)
 }
 
-/// Store the key for the variable a provider reads. Returns the path it wrote.
 pub fn save_key(env_name: &str, key: &str) -> anyhow::Result<PathBuf> {
     save_key_in(&dir(), env_name, key)
 }
@@ -303,8 +273,6 @@ fn write_file(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Same, but the file is pinned to `0600` - an existing file keeps whatever
-/// mode it was created with, so the permission is set again after the open.
 fn write_private(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     let mut f = std::fs::OpenOptions::new()
         .write(true)
@@ -338,6 +306,7 @@ mod tests {
             child_as_bytes: 1 << 30,
             child_cpu_secs: 60,
             restricted_path: "/usr/bin".into(),
+            python_user_site: String::new(),
             allowlist: vec!["nmap".into()],
             offensive: false,
             artifact_retention_days: 7,
@@ -378,7 +347,6 @@ mod tests {
         dir
     }
 
-    /// No environment: only the injected closures can say otherwise.
     fn no_env(_: &str) -> bool {
         false
     }
@@ -457,8 +425,7 @@ mod tests {
     #[test]
     fn one_providers_key_is_never_used_for_another() {
         let mut c = config();
-        // DeepSeek's key sits in the environment, but the saved provider is
-        // OpenAI: nothing in the environment names an OpenAI key.
+
         let prefs = Prefs {
             provider: Some("openai".into()),
             ..Prefs::default()
@@ -561,7 +528,6 @@ mod tests {
             "the key file must not be group or world readable"
         );
 
-        // Reading back: provider, model, endpoint, and a key under its variable.
         let prefs: Prefs = read_json(&path).unwrap();
         assert_eq!(
             prefs,
@@ -575,7 +541,6 @@ mod tests {
         let creds: serde_json::Value = read_json(&key_path).unwrap();
         assert_eq!(creds["OPENAI_API_KEY"], "sk-secret");
 
-        // A second key merges instead of replacing the first.
         save_key_in(&dir, "GROQ_API_KEY", "gsk-1").unwrap();
         let creds: serde_json::Value = read_json(&key_path).unwrap();
         assert_eq!(creds["OPENAI_API_KEY"], "sk-secret");

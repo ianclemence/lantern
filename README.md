@@ -375,7 +375,37 @@ unauthenticated Docker daemon API or Kubelet anonymous authentication),
 (DuckDuckGo by default; `mode: vulnerability` ranks matching NVD CVEs first),
 `memory_search`, `memory_store`, `ask_operator` (`--interactive` only),
 `plan_patch`, `delegate_task`, `skill_list`, `skill_load`, and
-`triage_finding`. See [Roles and delegation](#roles-and-delegation).
+`triage_finding`, `tool_install` (`--interactive` only), `cors_probe`, `crlf_probe` and `xxe_probe` (the T2 catalogue items CORStest, crlf-injector and XXEinjector: CORS-misconfig, CRLF/response-splitting and XML external-entity checks; `crlf_probe` and `xxe_probe` require `--offensive`). See [Roles and delegation](#roles-and-delegation).
+
+**Arsenal catalogue.** `arsenal_lookup` searches the full ported
+1000-blackhat-tools catalogue embedded in the binary (912 tools, every
+category): by name/URL substring, by category, or by tier (T0 already
+covered, T1 host adapter, T2 native, T3 skill/operator-run, T4 arsenal).
+Each hit returns the GitHub link and the Lantern route/tool for that entry,
+so the agent picks a registered tool or skill deliberately instead of
+guessing. See `docs/PORTING_1000_BLACKHAT_TOOLS.md`.
+
+**Catalogue runner (`catalogue_run`).** For catalogue tools that have a
+verified CLI spec (`crates/lantern-tools/assets/arsenal_runners.json`) but no
+hand-written adapter, `catalogue_run` executes them through the same gates as
+any host tool - operator allowlist, scope, `--offensive`, sandbox, audit.
+argv is built strictly from the spec (fixed template + one validated
+`{target}`), never from model-supplied flags. Specs exist only where the
+upstream CLI is documented (verified link per entry); the rest stay
+"unverified - operator-run" and `catalogue_run` refuses them by name.
+
+**Gated in-run installs (`tool_install`, `--interactive` only).** When the
+agent needs an allowlisted host tool whose binary is missing, it can call
+`tool_install` with `action: "propose"` (the default) to get a proposal id
+and the exact plan - nothing is installed. A second call with
+`action: "install"` and that proposal id asks the operator for an explicit
+yes (the `ask_operator` channel; scriptable with `LANTERN_OPERATOR_ANSWER`),
+then runs only that binary's provisioning step (apt, pip, or a bounded
+GitHub-release download), verifies the binary resolves on the restricted
+PATH, and makes the host tool usable for the rest of the flow. The binary
+must already be on `LANTERN_ALLOWLIST` - the model can never enable a tool;
+the closed enum of installable binaries lives in
+`crates/lantern-tools/src/tools/install.rs`.
 
 **One sandboxed child process.** `code_run` executes a single Python script
 (standard library only) behind `bwrap`, with an empty network namespace and a
@@ -402,6 +432,49 @@ it cannot reach a target.
 | `crackmapexec` | SMB/WinRM/LDAP enumeration and credential validation, read-only modules only | `--offensive` + scope |
 | `bloodhound-python` | AD relationship collection for BloodHound | `--offensive` + scope |
 | `kube-hunter` | active Kubernetes attack-vector probing | `--offensive` + scope |
+| `subfinder` | passive subdomain enumeration via public sources | scope (opt-in profile) |
+| `sslscan` | TLS/SSL configuration scan | scope (opt-in profile) |
+| `wafw00f` | WAF fingerprinting of a URL | scope (opt-in profile) |
+| `dnsrecon` | DNS enumeration incl. zone-transfer attempt | `--offensive` + scope (opt-in profile) |
+| `wfuzz` | wordlist-based web fuzzing (`FUZZ` keyword) | `--offensive` + scope (opt-in profile) |
+| `dirsearch` | web path discovery | scope (opt-in profile) |
+| `wig` | WebApp/CMS fingerprinting | scope (opt-in profile) |
+| `yara` | offline YARA scan of a local artifact | local files only (opt-in profile) |
+| `parameth` | GET/POST parameter discovery | scope (opt-in profile) |
+| `gitleaks` | offline secret scan of a local dir/git repo (redacted) | local paths only (opt-in profile) |
+| `commix` | command-injection testing, batch mode (no shell options) | `--offensive` + scope (opt-in profile) |
+| `jadx` | offline APK/DEX decompilation into the workdir | local files only (opt-in profile) |
+| `bulk_extractor` | offline extraction from a local disk image | local files only (opt-in profile) |
+| `vol` | offline Volatility 3 memory analysis (`-f image plugin`) | local files only (opt-in profile) |
+| `photon` | OSINT web crawling of a URL | scope (opt-in profile) |
+| `GitHack.py` | exposed `.git` download and source rebuild | scope (opt-in profile) |
+| `waybackpack` | list Wayback Machine snapshots of a URL | scope (opt-in profile) |
+| `trufflehog` | offline secret scan of a local dir/repo (JSON, verification off) | local paths only (opt-in profile) |
+| `knockpy` | subdomain enumeration (passive recon, optional bruteforce) | `--offensive` + scope (opt-in profile) |
+| `git-dumper.sh` | download an exposed `.git` into a workdir folder | scope (opt-in profile) |
+| `ssh-audit` | SSH server algorithm/configuration audit (JSON) | scope (opt-in profile) |
+| `dnstwist` | domain-permutation lookalike lookup | scope (opt-in profile) |
+| `smbmap` | SMB share/permission/signing enumeration (read-only) | scope (opt-in profile) |
+| `crowbar` | credential brute-force: rdp, sshkey, vnckey | `--offensive` + scope (opt-in profile) |
+| `tplmap` | SSTI detection (no shell/upload/eval) | `--offensive` + scope (opt-in profile) |
+| `patator` | login brute-force (closed module set) | `--offensive` + scope (opt-in profile) |
+| `droopescan` | CMS scan (drupal/wordpress/silverstripe/joomla/moodle), JSON | scope (opt-in profile) |
+| `drupwn` | Drupal enumeration (enum mode only) | scope (opt-in profile) |
+| `habu` | web checks (http.headers/tech/options, vhosts, whois.domain) | scope (opt-in profile) |
+| `checksec` | offline ELF hardening check (RELRO/canary/NX/PIE, JSON) | local files only (opt-in profile) |
+| `dvcs-ripper` | download an exposed `.git/.svn/.hg/.bzr` and rebuild | scope (opt-in profile) |
+| `svn-extractor` | extract hidden `.svn` files from a URL | scope (opt-in profile) |
+
+These are **opt-in profile tools**: they are adapters in Lantern but
+are not in the default allowlist. Add the binary name to `LANTERN_ALLOWLIST`
+(and run `lantern setup`, which then provisions the apt ones) to enable them;
+`lantern doctor` reports them like every other allowlisted binary. They were
+ported from the 1000-tool blackhat list - see
+`docs/PORTING_1000_BLACKHAT_TOOLS.md` for the tier mapping of all 912 tools,
+including the Tier-4 arsenal tools, which Lantern carries as the operator-run
+`arsenal-t4-operator-run` skill (methodology + output ingestion; the agent
+itself never executes credential-harvesting, phishing, DoS, or payload
+tooling).
 
 Each adapter constructs its own argument array. The model never supplies raw
 flags, so it cannot inject options such as `-oN /etc/passwd`. Other
@@ -732,7 +805,7 @@ an index, so a large skill body has no context cost until it is loaded through
   its evidence into Lantern findings.
 - `offensive-testing` contains Lantern's own methodology and seven-question
   gate.
-- **Built-in offensive-security playbooks:** 99 playbooks (`hunt-*`,
+- **Built-in offensive-security playbooks:** 117 playbooks (99 original hunt/methodology playbooks, the Tier-4 `arsenal-t4-operator-run` skill, and 17 `arsenal-cat-*` category catalogue skills covering all 912 ported tools) (`hunt-*`,
   `bb-methodology`, `bug-bounty`, `security-arsenal`, `web2-recon`,
   `offensive-osint`, `triage-validation`, `evidence-hygiene`,
   `report-writing`, `m365-entra-attack`, `okta-attack`,

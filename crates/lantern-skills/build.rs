@@ -1,9 +1,4 @@
-//! Generate the built-in skill library registry from the assets tree.
-//!
-//! The reference bundle's skills are ordinary files; embedding them with a
-//! checked-in static list would drift every time a file is added. Walking the
-//! tree here keeps `skill_list`/`skill_load` exact and lets the build fail if
-//! the assets are missing.
+
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -121,8 +116,6 @@ fn collect(base: &Path, dir: &Path, out: &mut Vec<String>) {
     }
 }
 
-/// Read a simple `key: value` from the leading `---` block. Continuation lines
-/// are folded in.
 fn frontmatter(text: &str, key: &str) -> Option<String> {
     let mut lines = text.lines();
     if lines.next()?.trim() != "---" {

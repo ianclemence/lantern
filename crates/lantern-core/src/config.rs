@@ -1,9 +1,4 @@
-//! Runtime configuration.
-//!
-//! This module only reads the environment: preferences and the credentials file
-//! are layered on by the CLI (`prefs`) before anything runs, and nothing here
-//! writes to disk. Every value falls back to a device-appropriate default, so a
-//! fresh clone boots with no setup at all.
+
 
 use crate::device::DeviceProfile;
 use crate::error::{CoreError, Result};
@@ -12,28 +7,24 @@ use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
 pub struct LlmConfig {
-    /// Preset id: selects the wire format, the default endpoint and the key
-    /// variable. `LANTERN_LLM_PROVIDER` or the preferences file set it.
+
     pub provider: String,
-    /// Endpoint the client posts to.
+    
     pub base_url: String,
     pub model: String,
     pub api_key: String,
     pub timeout_secs: u64,
     pub max_output_tokens: u32,
     pub temperature: f32,
-    /// Normalized reasoning effort (`off|minimal|low|medium|high|xhigh|max`).
-    /// `None` leaves the provider's default in place. Parsed into
-    /// `lantern_llm::provider::Effort` at the agent boundary so `core` does
-    /// not depend on the model client.
+
     pub effort: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EmbedMode {
-    /// Local Ollama model (preferred, free, works offline).
+    
     Ollama,
-    /// No embeddings available: keyword search only.
+    
     Disabled,
 }
 
@@ -51,21 +42,13 @@ impl EmbedConfig {
     }
 }
 
-/// Sub-directory layout of the data root.
 #[derive(Debug, Clone)]
 pub struct Paths {
     pub root: PathBuf,
-    /// Test/embedding override for the published report directory. `None`
-    /// means `$LANTERN_REPORTS_DIR`, then `<checkout>/reports`, then
-    /// `~/lantern-reports`.
+
     published_reports: Option<PathBuf>,
 }
 
-/// The Lantern source checkout, if this process is running inside one. A
-/// checkout is recognized by the workspace manifest plus the CLI crate; the
-/// current directory and its ancestors are checked first, then `~/lantern`
-/// (where the README puts a fresh clone). Nothing is written until the caller
-/// creates the `reports/` directory, and the repository ignores it.
 fn source_checkout() -> Option<PathBuf> {
     if let Some(repo) = std::env::current_dir()
         .ok()
@@ -120,15 +103,6 @@ impl Paths {
         self.root.join("reports")
     }
 
-    /// Where rendered reports are published for the operator. This is
-    /// deliberately outside the hidden data root: a report is a deliverable,
-    /// and opening one should not require knowing where lantern keeps SQLite.
-    /// `LANTERN_REPORTS_DIR` overrides it for shared/team locations.
-    ///
-    /// When Lantern is running from a source checkout, reports land in that
-    /// checkout's gitignored `reports/` directory. That keeps engagement data
-    /// next to the work without ever being committed. Installed builds keep
-    /// the historical `~/lantern-reports` location.
     pub fn reports_public(&self) -> PathBuf {
         if let Some(dir) = &self.published_reports {
             return dir.clone();
@@ -147,8 +121,6 @@ impl Paths {
             .join("lantern-reports")
     }
 
-    /// One report's published path: a folder per target, a timestamped file
-    /// name, and a short flow suffix to keep repeats unique.
     pub fn report_path(&self, target: &str, created_at: i64, flow_id: &str) -> PathBuf {
         let folder = report_folder(target);
         let stamp = crate::timeutil::filename_stamp(created_at);
@@ -183,9 +155,6 @@ impl Paths {
     }
 }
 
-/// A filesystem-safe folder name for a target: `https://nida.go.tz/` and
-/// `nida.go.tz` both become `nida.go.tz`; CIDRs keep their shape as
-/// `10.0.0.0-8`. Never returns an empty or hidden name.
 fn report_folder(target: &str) -> String {
     let mut s = target.trim();
     let mut had_scheme = false;
@@ -196,8 +165,7 @@ fn report_folder(target: &str) -> String {
             break;
         }
     }
-    // A URL contributes only its host; a CIDR keeps its prefix length as a
-    // readable suffix (`10.0.0.0/8` -> `10.0.0.0-8`).
+
     let host = if had_scheme {
         s.split('/').next().unwrap_or(s)
     } else {
@@ -223,70 +191,56 @@ fn report_folder(target: &str) -> String {
 #[derive(Debug, Clone)]
 pub struct Config {
     pub paths: Paths,
-    /// Where `lantern setup` provisions host tools it cannot get from the
-    /// distribution (kept **outside** the capped data root).
+
     pub tools_dir: PathBuf,
-    /// Default nuclei template directory (the `cves` subset).
+    
     pub nuclei_templates: PathBuf,
-    /// Hard cap on the whole data root.
+    
     pub data_cap_bytes: u64,
-    /// Hard cap on the log directory.
+    
     pub log_cap_bytes: u64,
-    /// Percentage of the filesystem that must always remain free.
-    /// Defaults to `0`: the floor is disabled and nothing is reserved.
+
     pub floor_percent: u8,
-    /// Concurrent agent tasks (device sized: 3 on an 8 GB host).
+    
     pub concurrency: usize,
-    /// Per-command wall clock timeout.
+    
     pub task_timeout_secs: u64,
-    /// Per-command stdout/stderr capture limit.
+    
     pub max_output_bytes: u64,
-    /// RLIMIT_AS for child processes.
+    
     pub child_as_bytes: u64,
-    /// RLIMIT_CPU for child processes.
+    
     pub child_cpu_secs: u64,
-    /// PATH handed to child processes.
+    
     pub restricted_path: String,
-    /// Binaries the agent may execute. Anything else is rejected.
+
+    pub python_user_site: String,
+    
     pub allowlist: Vec<String>,
-    /// Whether active-exploitation tools are permitted at all.
+    
     pub offensive: bool,
     pub artifact_retention_days: u64,
     pub log_retention_days: u64,
     pub trace_retention_days: u64,
-    /// Trigger an incremental/free-space VACUUM below this free percentage.
+    
     pub vacuum_free_percent: u8,
-    /// Refuse to run (tools that need the network) when true.
+    
     pub offline: bool,
-    /// Working context ceiling for the generation model.
+    
     pub token_budget: usize,
-    /// Summarize once the working context passes this many tokens.
+    
     pub summarize_at: usize,
-    /// Tokens of recent history kept verbatim across a summarization.
+    
     pub keep_recent_tokens: usize,
-    /// RAM allowance per concurrent task.
+    
     pub ram_per_task_bytes: u64,
-    /// `User-Agent` every in-process HTTP fetch sends to a target
-    /// (`http_probe`, `waf_fingerprint`, `dir_bruteforce`, `web_search`).
-    /// Self-identifying by default - this is a deliberate reading of the
-    /// same audit-first stance as everything else here (every command is
-    /// logged argv-for-argv; a target's own logs seeing honest traffic is
-    /// the same idea, not an oversight), and it lets a defender's SOC
-    /// attribute the traffic in a detection-engineering engagement. Override
-    /// it for an engagement where blending into ordinary browser traffic is
-    /// itself part of what is being tested - but note what overriding this
-    /// does and does not buy: host-tool adapters like `nmap`/`nikto` are not
-    /// behaviourally stealthy regardless of any header (nikto in particular
-    /// is a loud, signature-heavy scanner by design; `sqlmap`'s own
-    /// `--random-agent` is a separate, already-enabled setting).
+
     pub user_agent: String,
     pub llm: LlmConfig,
     pub embed: EmbedConfig,
-    /// Consolidate the L0 observation stream into durable L1/L2/L3 memory at
-    /// the end of a live flow. One extra model call per flow; disable with
-    /// `LANTERN_MEMORY_CONSOLIDATE=0`.
+
     pub memory_consolidate: bool,
-    /// Extracted atoms below this priority are dropped rather than stored.
+    
     pub memory_min_priority: i64,
 }
 
@@ -335,10 +289,6 @@ fn default_tools_dir() -> PathBuf {
     PathBuf::from(home).join(".local/share/lantern-tools")
 }
 
-/// Device-sized default for a child process's `RLIMIT_AS`: a sixteenth of
-/// total RAM, clamped to a sane range. An 8 GiB host lands on the 512 MB this
-/// value used to be hardcoded to; a 16 GiB host gets 1 GiB; a 2 GiB host is
-/// floored at 256 MB rather than being handed an eighth of its entire memory.
 fn default_child_mem_bytes(profile: &DeviceProfile) -> u64 {
     (profile.mem.total_bytes / 16).clamp(256 * 1024 * 1024, 2048 * 1024 * 1024)
 }
@@ -369,7 +319,7 @@ fn default_allowlist() -> Vec<String> {
 }
 
 impl Config {
-    /// Build configuration from the environment with device-sized defaults.
+    
     pub fn load() -> Result<Self> {
         let root = default_data_root();
         let paths = Paths::new(root);
@@ -377,10 +327,7 @@ impl Config {
         let nuclei_templates = env_str("LANTERN_NUCLEI_TEMPLATES")
             .map(PathBuf::from)
             .unwrap_or_else(|| tools_dir.join("share").join("nuclei-templates"));
-        // Host binaries live either on the system PATH or in the tools dir that
-        // `lantern setup` provisions (john is a standalone directory). Pip's
-        // `--user` scripts (impacket, crackmapexec, bloodhound-python) land in
-        // the per-user bin directory, so it joins the search path too.
+
         let mut default_restricted_path = format!(
             "/usr/local/bin:/usr/bin:/bin:{}:{}",
             tools_dir.join("john").display(),
@@ -391,12 +338,34 @@ impl Config {
             default_restricted_path.push_str(&format!("{home}/.local/bin"));
         }
 
-        // Device-sized defaults: `lantern doctor` used to compute these and
-        // then throw the numbers away, leaving every box - a 4-core/8 GiB
-        // target and a 64-core/256 GiB build server alike - on the same fixed
-        // `concurrency=3`/`child=512 MB` regardless of what was actually
-        // available. An explicit env var still wins; absent one, the profile
-        // this host actually has now drives the default.
+        let python_user_site = env_str("HOME")
+            .map(|home| {
+                let base = std::path::PathBuf::from(home).join(".local/lib");
+                let mut found = String::new();
+                if let Ok(rd) = std::fs::read_dir(&base) {
+                    let mut dirs: Vec<_> = rd
+                        .filter_map(|e| e.ok())
+                        .map(|e| e.path())
+                        .filter(|p| {
+                            p.file_name()
+                                .and_then(|n| n.to_str())
+                                .map(|n| n.starts_with("python3"))
+                                .unwrap_or(false)
+                        })
+                        .collect();
+                    dirs.sort();
+                    if let Some(site) = dirs
+                        .pop()
+                        .map(|p| p.join("site-packages"))
+                        .filter(|p| p.is_dir())
+                    {
+                        found = site.display().to_string();
+                    }
+                }
+                found
+            })
+            .unwrap_or_default();
+
         let ram_per_task_bytes = env_u64("LANTERN_TASK_RAM_MB", 192) * 1024 * 1024;
         let profile = DeviceProfile::detect(&paths.root);
         let concurrency = match env_str("LANTERN_CONCURRENCY") {
@@ -409,10 +378,7 @@ impl Config {
             Some(v) => v.parse::<u64>().unwrap_or(512) * 1024 * 1024,
             None => default_child_mem_bytes(&profile),
         };
-        // Provider first: it decides the endpoint default and which key
-        // variable counts. An unknown id means the operator named something
-        // this build has no table for, so every default stays empty and the
-        // client reports which value is missing rather than guessing.
+
         let llm_provider = env_str("LANTERN_LLM_PROVIDER")
             .unwrap_or_else(|| providers::DEFAULT_PROVIDER.to_string());
         let preset = providers::by_id(&llm_provider);
@@ -430,9 +396,7 @@ impl Config {
             .unwrap_or_default();
 
         let embed_url = env_str("OLLAMA_URL").unwrap_or_else(|| "http://127.0.0.1:11434".into());
-        // Semantic memory is enabled only when Ollama is configured; runtime
-        // probing (see `probe_embedder`) demotes this to Disabled with a warning
-        // if the endpoint turns out to be unreachable.
+
         let embed = EmbedConfig {
             mode: if env_bool("LANTERN_EMBED", true) {
                 EmbedMode::Ollama
@@ -459,6 +423,7 @@ impl Config {
             child_as_bytes,
             child_cpu_secs: env_u64("LANTERN_CHILD_CPU_SECS", 60),
             restricted_path: env_str("LANTERN_PATH").unwrap_or(default_restricted_path),
+            python_user_site,
             allowlist: env_str("LANTERN_ALLOWLIST")
                 .map(|v| {
                     v.split(',')
@@ -501,21 +466,16 @@ impl Config {
         !self.llm.api_key.is_empty()
     }
 
-    /// False only for endpoints that need no key at all, such as a local
-    /// server on this device.
     pub fn provider_needs_key(&self) -> bool {
         providers::by_id(&self.llm.provider)
             .map(|p| p.key_env.is_some())
             .unwrap_or(true)
     }
 
-    /// True when the agent can still operate (tools run, reports render) but no
-    /// model calls will be attempted.
     pub fn degraded(&self) -> bool {
         !self.has_llm_key() && !self.offline && self.provider_needs_key()
     }
 
-    /// Ensure the data root exists, then return it.
     pub fn init_dirs(&self) -> Result<&Path> {
         self.paths.ensure()?;
         Ok(&self.paths.root)
@@ -555,7 +515,7 @@ mod tests {
 
     #[test]
     fn allowlist_parsing() {
-        // `default_allowlist` order is stable and shell-free.
+        
         let a = default_allowlist();
         assert_eq!(
             a,
@@ -630,7 +590,7 @@ mod tests {
         assert!(!c.tools_dir.starts_with(&c.paths.root));
         assert!(!c.nuclei_templates.starts_with(&c.paths.root));
         assert!(c.nuclei_templates.ends_with("nuclei-templates"));
-        // The restricted PATH must reach both provisioning locations.
+        
         assert!(c
             .restricted_path
             .contains(&c.tools_dir.display().to_string()));
@@ -678,12 +638,6 @@ mod tests {
         );
     }
 
-    // `LANTERN_CONCURRENCY`/`LANTERN_CHILD_MEM_MB` are now read conditionally
-    // (device-derived default only when the var is absent), where every
-    // earlier env-backed setting here was an unconditional `env_u64`/`_usize`
-    // with a fixed fallback. That makes these two tests order-sensitive
-    // against each other under the default parallel test runner, since both
-    // mutate the same process-global env vars; one lock serializes them.
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]

@@ -1,10 +1,4 @@
-//! Native service probes for the ports an assessment finds most often but
-//! cannot identify with a banner alone.
-//!
-//! Every probe here is unauthenticated and read-only: it captures what the
-//! service says before credentials, never submits a password, never reads an
-//! object list beyond the minimum that proves anonymous access, and writes the
-//! exact transcript to the traffic table with a `traffic_id`.
+
 
 use crate::ctx::ToolCtx;
 use crate::registry::{Tool, ToolOutput};
@@ -59,8 +53,6 @@ fn tls_connector() -> anyhow::Result<native_tls::TlsConnector> {
         .map_err(|e| anyhow::anyhow!("building tls connector: {e}"))
 }
 
-// --- MySQL -----------------------------------------------------------------
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MysqlGreeting {
     pub protocol: u8,
@@ -70,7 +62,6 @@ pub struct MysqlGreeting {
     pub tls_capable: bool,
 }
 
-/// Parse the server greeting (payload after the 4-byte MySQL packet header).
 pub fn parse_mysql_greeting(payload: &[u8]) -> Option<MysqlGreeting> {
     if payload.len() < 5 || payload[0] != 10 {
         return None;
@@ -84,7 +75,7 @@ pub fn parse_mysql_greeting(payload: &[u8]) -> Option<MysqlGreeting> {
     }
     let connection_id = u32::from_le_bytes([rest[i], rest[i + 1], rest[i + 2], rest[i + 3]]);
     i += 4;
-    // auth-plugin-data-part-1 (8) + filler (1)
+    
     if i + 9 > rest.len() {
         return Some(MysqlGreeting {
             protocol: 10,
@@ -109,11 +100,11 @@ pub fn parse_mysql_greeting(payload: &[u8]) -> Option<MysqlGreeting> {
             tls_capable: caps_low & 0x0800 != 0,
         });
     }
-    i += 1; // charset
+    i += 1; 
     if i + 2 > rest.len() {
         return None;
     }
-    i += 2; // status
+    i += 2; 
     if i + 2 > rest.len() {
         return None;
     }
@@ -123,7 +114,7 @@ pub fn parse_mysql_greeting(payload: &[u8]) -> Option<MysqlGreeting> {
     let plugin_auth = caps & 0x0008_0000 != 0;
     let tls_capable = caps & 0x0000_0800 != 0;
     let auth_plugin = if plugin_auth && i < rest.len() {
-        // Skip auth-plugin-data length, reserved bytes, and part 2.
+        
         let auth_len = rest[i] as usize;
         i += 1;
         i = i.saturating_add(10);
@@ -240,8 +231,6 @@ impl Tool for MysqlProbe {
     }
 }
 
-// --- Redis -----------------------------------------------------------------
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RedisAuth {
     pub response: String,
@@ -338,8 +327,6 @@ impl Tool for RedisProbe {
     }
 }
 
-// --- SSH -------------------------------------------------------------------
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SshBanner {
     pub protocol: String,
@@ -435,8 +422,6 @@ impl Tool for SshProbe {
     }
 }
 
-// --- Docker ----------------------------------------------------------------
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HttpReply {
     pub status: u16,
@@ -444,7 +429,6 @@ pub struct HttpReply {
     pub body: String,
 }
 
-/// Parse a minimal HTTP/1.x reply (status line, headers, body).
 pub fn parse_http_reply(raw: &[u8]) -> Option<HttpReply> {
     let text = String::from_utf8_lossy(raw);
     let mut lines = text.lines();
@@ -660,16 +644,12 @@ impl Tool for KubeletProbe {
     }
 }
 
-// --- LDAP ------------------------------------------------------------------
-
-/// Minimal LDAPv3 anonymous simple bind.
 pub fn ldap_bind_request() -> Vec<u8> {
     vec![
         0x30, 0x0c, 0x02, 0x01, 0x01, 0x60, 0x07, 0x02, 0x01, 0x03, 0x04, 0x00, 0x80, 0x00,
     ]
 }
 
-/// Extract the resultCode from a BindResponse (`APPLICATION 1`, tag 0x61).
 pub fn parse_ldap_bind_result(raw: &[u8]) -> Option<u8> {
     let start = raw.iter().position(|b| *b == 0x61)?;
     let slice = &raw[start..];
@@ -771,9 +751,6 @@ impl Tool for LdapProbe {
     }
 }
 
-// --- RDP -------------------------------------------------------------------
-
-/// X.224 Connection Request with an RDP Negotiation Request for TLS/CredSSP/RDP.
 pub fn rdp_negotiation_request() -> Vec<u8> {
     vec![
         0x03, 0x00, 0x00, 0x13, 0x0e, 0xe0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x08, 0x00,
@@ -795,7 +772,7 @@ pub fn parse_rdp_negotiation(raw: &[u8]) -> Option<RdpNegotiation> {
     if total > raw.len() || total < 19 {
         return None;
     }
-    // TPKT(4) + X.224(7) = 11; RDP_NEG_RSP starts there.
+    
     let neg = &raw[11..total];
     if neg.len() < 8 {
         return None;
@@ -962,7 +939,7 @@ mod tests {
     fn ldap_bind_is_well_formed_and_result_parses() {
         let req = ldap_bind_request();
         assert_eq!(req[0], 0x30);
-        // BindResponse with resultCode 0, matchedDN, diagnosticMessage.
+        
         let resp = [
             0x30, 0x0c, 0x02, 0x01, 0x01, 0x61, 0x07, 0x0a, 0x01, 0x00, 0x04, 0x00, 0x04, 0x00,
         ];

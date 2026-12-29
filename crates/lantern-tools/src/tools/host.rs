@@ -1,8 +1,4 @@
-//! Allowlisted host binaries exposed as tools.
-//!
-//! Each adapter builds its argument array itself: the model never supplies raw
-//! command-line flags, so there is no way to smuggle `-oN /etc/x` through.
-//! Every call is scope-checked, sandboxed (see `exec`), timed out and audited.
+
 
 use crate::ctx::ToolCtx;
 use crate::exec::{self, ExecRequest};
@@ -10,12 +6,16 @@ use crate::registry::{HostToolEntry, Tool, ToolOutput};
 use serde_json::json;
 use std::time::Duration;
 
-/// nikto's own `-maxtime`, kept under the adapter's 300 s timeout so the scan
-/// reports what it found instead of being killed mid-run.
 const NIKTO_MAXTIME_SECS: u64 = 240;
 
-/// All host binaries Lantern knows how to drive. Only the ones present in the
-/// operator's allowlist end up in the registry.
+pub fn allowlist_covers(allowlist: &[String], logical: &str) -> bool {
+    allowlist.iter().any(|a| a == logical)
+        || (logical == "dvcs-ripper"
+            && allowlist.iter().any(|a| {
+                matches!(a.as_str(), "rip-git.pl" | "rip-svn.pl" | "rip-hg.pl" | "rip-bzr.pl")
+            }))
+}
+
 pub fn host_tools() -> Vec<HostToolEntry> {
     vec![
         HostToolEntry {
@@ -125,10 +125,246 @@ pub fn host_tools() -> Vec<HostToolEntry> {
             offensive: true,
             default_args: vec![],
         },
+
+        HostToolEntry {
+            binary: "subfinder",
+            description: "Passive subdomain enumeration of an in-scope domain (subfinder).",
+            offensive: false,
+            default_args: vec![],
+        },
+        HostToolEntry {
+            binary: "sslscan",
+            description: "TLS/SSL configuration scan of an in-scope host (sslscan).",
+            offensive: false,
+            default_args: vec![],
+        },
+        HostToolEntry {
+            binary: "wafw00f",
+            description: "WAF fingerprinting of an in-scope URL (wafw00f).",
+            offensive: false,
+            default_args: vec![],
+        },
+        HostToolEntry {
+            binary: "dnsrecon",
+            description: "ACTIVE: dnsrecon DNS enumeration incl. zone-transfer attempt. Requires --offensive.",
+            offensive: true,
+            default_args: vec![],
+        },
+        HostToolEntry {
+            binary: "wfuzz",
+            description: "ACTIVE: wfuzz web fuzzing of an in-scope URL (FUZZ keyword). Requires --offensive.",
+            offensive: true,
+            default_args: vec![],
+        },
+        HostToolEntry {
+            binary: "dirsearch",
+            description: "Web path discovery against an in-scope URL (dirsearch), \
+                           like host_gobuster with extension filtering. Opt-in profile tool.",
+            offensive: false,
+            default_args: vec![],
+        },
+        HostToolEntry {
+            binary: "wig",
+            description: "WebApp fingerprinting of an in-scope URL (wig): CMS/platform \
+                           detection from checksums. Opt-in profile tool.",
+            offensive: false,
+            default_args: vec![],
+        },
+        HostToolEntry {
+            binary: "yara",
+            description: "Offline YARA scan of a local artifact file with operator-\
+                           supplied rules (no target contact). Opt-in profile tool.",
+            offensive: false,
+            default_args: vec![],
+        },
+        HostToolEntry {
+            binary: "parameth",
+            description: "GET/POST parameter discovery against an in-scope URL \
+                           (parameth). Opt-in profile tool.",
+            offensive: false,
+            default_args: vec![],
+        },
+        HostToolEntry {
+            binary: "gitleaks",
+            description: "Offline secret scan of a local dir/git repo under the \
+                           data root (gitleaks, secrets redacted). Opt-in profile tool.",
+            offensive: false,
+            default_args: vec![],
+        },
+        HostToolEntry {
+            binary: "commix",
+            description: "ACTIVE: commix command-injection testing of an in-scope \
+                           URL (batch mode, no shell options exposed). \
+                           Requires --offensive. Opt-in profile tool.",
+            offensive: true,
+            default_args: vec![],
+        },
+        HostToolEntry {
+            binary: "jadx",
+            description: "Offline APK/DEX decompilation with jadx into a \
+                           workdir output folder. Opt-in profile tool.",
+            offensive: false,
+            default_args: vec![],
+        },
+        HostToolEntry {
+            binary: "bulk_extractor",
+            description: "Offline bulk extraction from a local disk image \
+                           (bulk_extractor) into a workdir output folder. \
+                           Opt-in profile tool.",
+            offensive: false,
+            default_args: vec![],
+        },
+        HostToolEntry {
+            binary: "vol",
+            description: "Offline Volatility 3 memory analysis (`vol -f image \
+                           plugin`). Opt-in profile tool.",
+            offensive: false,
+            default_args: vec![],
+        },
+        HostToolEntry {
+            binary: "photon",
+            description: "OSINT web crawling of an in-scope URL (photon). \
+                           Opt-in profile tool.",
+            offensive: false,
+            default_args: vec![],
+        },
+        HostToolEntry {
+            binary: "GitHack.py",
+            description: "Downloads an exposed .git directory from an in-scope \
+                           URL and rebuilds the source tree (GitHack). \
+                           Opt-in profile tool.",
+            offensive: false,
+            default_args: vec![],
+        },
+        HostToolEntry {
+            binary: "waybackpack",
+            description: "Lists Wayback Machine snapshots of an in-scope URL \
+                           (waybackpack --list). Opt-in profile tool.",
+            offensive: false,
+            default_args: vec![],
+        },
+        HostToolEntry {
+            binary: "trufflehog",
+            description: "Offline secret scan of a local dir/repo with \
+                           TruffleHog (filesystem, JSON, verification off). \
+                           Opt-in profile tool.",
+            offensive: false,
+            default_args: vec![],
+        },
+        HostToolEntry {
+            binary: "knockpy",
+            description: "ACTIVE: KnockPy subdomain enumeration (passive recon, \
+                           optional bruteforce) of an in-scope domain. \
+                           Requires --offensive. Opt-in profile tool.",
+            offensive: true,
+            default_args: vec![],
+        },
+        HostToolEntry {
+            binary: "git-dumper.sh",
+            description: "Downloads an exposed .git directory from an in-scope \
+                           URL into a workdir folder (GitTools dumper). \
+                           Opt-in profile tool.",
+            offensive: false,
+            default_args: vec![],
+        },
+        HostToolEntry {
+            binary: "ssh-audit",
+            description: "SSH server algorithm/configuration audit of an in-scope \
+                           host (ssh-audit -j, JSON; connection-rate/DHEat \
+                           probes disabled). Opt-in profile tool.",
+            offensive: false,
+            default_args: vec![],
+        },
+        HostToolEntry {
+            binary: "dnstwist",
+            description: "Domain-permutation (typosquat) lookup for an in-scope \
+                           domain (dnstwist, JSON). Opt-in profile tool.",
+            offensive: false,
+            default_args: vec![],
+        },
+        HostToolEntry {
+            binary: "smbmap",
+            description: "SMB share enumeration on an in-scope host (smbmap: \
+                           shares, permissions, signing). Opt-in profile tool.",
+            offensive: false,
+            default_args: vec![],
+        },
+        HostToolEntry {
+            binary: "crowbar",
+            description: "ACTIVE: crowbar credential brute-force against an \
+                           in-scope host (rdp, sshkey or vnckey). Requires \
+                           --offensive. Opt-in profile tool.",
+            offensive: true,
+            default_args: vec![],
+        },
+        HostToolEntry {
+            binary: "tplmap",
+            description: "ACTIVE: tplmap server-side template injection detection \
+                           against an in-scope URL (detection only; no shell, \
+                           upload or eval options exposed). Requires --offensive. \
+                           Opt-in profile tool.",
+            offensive: true,
+            default_args: vec![],
+        },
+        HostToolEntry {
+            binary: "patator",
+            description: "ACTIVE: patator login brute-force against an in-scope \
+                           host (ftp, ssh, smtp, imap, pop, ldap, smb, mysql, \
+                           postgres, vnc, rdp). Requires --offensive. Opt-in \
+                           profile tool.",
+            offensive: true,
+            default_args: vec![],
+        },
+        HostToolEntry {
+            binary: "droopescan",
+            description: "CMS scan (drupal, wordpress, silverstripe, joomla, \
+                           moodle) of an in-scope URL with droopescan (JSON). \
+                           Opt-in profile tool.",
+            offensive: false,
+            default_args: vec![],
+        },
+        HostToolEntry {
+            binary: "drupwn",
+            description: "Drupal enumeration of an in-scope host with drupwn \
+                           (enum mode only: users, nodes, modules, files, \
+                           themes; exploit mode not exposed). Opt-in profile tool.",
+            offensive: false,
+            default_args: vec![],
+        },
+        HostToolEntry {
+            binary: "habu",
+            description: "Habu toolkit web checks on an in-scope host \
+                           (http.headers, http.tech, http.options, vhosts, \
+                           whois.domain). Opt-in profile tool.",
+            offensive: false,
+            default_args: vec![],
+        },
+        HostToolEntry {
+            binary: "checksec",
+            description: "Offline binary-hardening check of a local ELF \
+                           (checksec --file, JSON: RELRO, canary, NX, PIE). \
+                           Opt-in profile tool.",
+            offensive: false,
+            default_args: vec![],
+        },
+        HostToolEntry {
+            binary: "dvcs-ripper",
+            description: "Downloads an exposed VCS directory (git/svn/hg/bzr) \
+                           from an in-scope URL and rebuilds it (dvcs-ripper: \
+                           rip-git/rip-svn/rip-hg/rip-bzr). Opt-in profile tool.",
+            offensive: false,
+            default_args: vec![],
+        },
+        HostToolEntry {
+            binary: "svn-extractor",
+            description: "Extracts hidden .svn files from an in-scope URL \
+                           (svn-extractor --url). Opt-in profile tool.",
+            offensive: false,
+            default_args: vec![],
+        },
     ]
 }
 
-/// AD domain name: dots/dashes/alphanumerics only, no shell metacharacters.
 fn valid_ad_domain(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 253
@@ -136,8 +372,6 @@ fn valid_ad_domain(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
 }
 
-/// AD account name: conservative charset, blocks every character that could
-/// matter to a downstream parser even though there is no shell in this path.
 fn valid_ad_account(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 256
@@ -146,7 +380,6 @@ fn valid_ad_account(s: &str) -> bool {
             .any(|c| matches!(c, ';' | '|' | '`' | '$' | '\n' | '\r' | '\\' | '"' | '\''))
 }
 
-/// A domain controller target: IP, hostname, or `[v6]`, nothing else.
 fn valid_dc_target(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 128
@@ -154,14 +387,10 @@ fn valid_dc_target(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || ".-:[]".contains(c))
 }
 
-/// Free-text secret (password): no control characters, bounded length. Still
-/// passed as a single argv element (no shell), so this is defense in depth,
-/// not an injection boundary.
 fn valid_secret(s: &str) -> bool {
     !s.is_empty() && s.len() <= 256 && !s.chars().any(|c| c.is_control())
 }
 
-/// NTLM hash, `LM:NT` or a bare `NT` hash - 32 hex characters per half.
 fn valid_ntlm_hash_pair(s: &str) -> bool {
     let is_hex32 = |p: &str| p.len() == 32 && p.chars().all(|c| c.is_ascii_hexdigit());
     match s.split_once(':') {
@@ -170,7 +399,6 @@ fn valid_ntlm_hash_pair(s: &str) -> bool {
     }
 }
 
-/// Extract the authority (host) from a URL for scope checking.
 fn authority_of(url: &str) -> String {
     let no_scheme = url.split("://").nth(1).unwrap_or(url);
     no_scheme
@@ -183,11 +411,6 @@ fn authority_of(url: &str) -> String {
         .to_string()
 }
 
-/// Does `s` look like a bare `ip/prefix` CIDR with nothing else attached?
-/// Used to route a target like msfconsole's `RHOSTS` straight into
-/// `Scope::allows`'s CIDR-subset check instead of through `authority_of`,
-/// which exists for URLs and would otherwise strip the `/prefix` as if it
-/// were a path.
 fn is_bare_cidr(s: &str) -> bool {
     match s.split_once('/') {
         Some((addr, prefix)) => {
@@ -200,12 +423,6 @@ fn is_bare_cidr(s: &str) -> bool {
     }
 }
 
-/// What should actually be handed to `Scope::allows` for this raw `host`/`url`
-/// input. A bare CIDR (e.g. msfconsole's `RHOSTS`) is scope-checked as the
-/// whole range it names, so it is kept intact instead of being run through
-/// `authority_of`, which exists for URLs and would otherwise strip the
-/// `/prefix` the same way it strips a URL path — silently validating only the
-/// network's base address and letting a wider range than declared through.
 fn scope_target_of(target: &str) -> String {
     if !target.contains("://") && is_bare_cidr(target) {
         return target.to_string();
@@ -216,7 +433,7 @@ fn scope_target_of(target: &str) -> String {
 
 fn split_host_port(auth: &str) -> (String, Option<u16>) {
     if let Some(rest) = auth.strip_prefix('[') {
-        // [v6]:port
+        
         let (h, p) = rest.split_once(']').unwrap_or((rest, ""));
         return (
             h.to_string(),
@@ -231,7 +448,6 @@ fn split_host_port(auth: &str) -> (String, Option<u16>) {
     }
 }
 
-/// The model-facing wrapper. One struct, dispatch on `entry.binary`.
 pub struct HostTool {
     pub entry: HostToolEntry,
 }
@@ -267,17 +483,13 @@ impl HostTool {
             }
             "nikto" => {
                 let host = super::str_field(input, "host")?;
-                // `-Format` selects nikto's *file* writer: with no `-o` it
-                // aborts before scanning ("Unable to open '' for write"). The
-                // default screen output is what the executor captures, so the
-                // flag is left out entirely.
+
                 let mut args = vec!["-h".into(), host, "-nointeractive".into()];
                 if let Some(port) = input.get("port").and_then(|v| v.as_u64()) {
                     args.push("-port".into());
                     args.push(port.to_string());
                 }
-                // nikto's own scan limit, set below the adapter's 300s timeout,
-                // so it finishes and reports instead of being killed mid-run.
+
                 args.push("-maxtime".into());
                 args.push(NIKTO_MAXTIME_SECS.to_string());
                 Ok(args)
@@ -376,7 +588,7 @@ impl HostTool {
                     service,
                     "-t".into(),
                     "4".into(),
-                    "-f".into(), // stop at first valid credential
+                    "-f".into(), 
                     "-V".into(),
                 ];
                 match (
@@ -425,7 +637,7 @@ impl HostTool {
                     "-jsonl".into(),
                     "-silent".into(),
                     "-nc".into(),
-                    // Never hand target callbacks to a third-party service.
+                    
                     "-no-interactsh".into(),
                     "-timeout".into(),
                     "10".into(),
@@ -474,9 +686,6 @@ impl HostTool {
                     anyhow::bail!("action must be `run` or `check`");
                 }
 
-                // The whole session is one argv element handed to `-x`. Option
-                // values are character-filtered so nothing can chain a second
-                // console command out of them.
                 let mut script = format!("use {module}; ");
                 if let Some(opts) = input.get("options").and_then(|v| v.as_object()) {
                     if opts.len() > 24 {
@@ -527,9 +736,7 @@ impl HostTool {
                     "--quiet".into(),
                     "--color".into(),
                     "0".into(),
-                    // Non-interactive: a warning (e.g. an old OpenSSL build)
-                    // must never block an automated run waiting on a
-                    // keypress nobody is there to give.
+
                     "--warnings".into(),
                     "batch".into(),
                     target,
@@ -556,9 +763,7 @@ impl HostTool {
                         }
                         path
                     }
-                    // No custom wordlist: materialise the same built-in list
-                    // dir_bruteforce already ships, so there is always a
-                    // working default and no extra file to provision.
+
                     None => ctx.write_artifact(
                         "gobuster-wordlist.txt",
                         crate::tools::wordlist::RAW.as_bytes(),
@@ -572,7 +777,7 @@ impl HostTool {
                     "-w".into(),
                     wordlist_path.display().to_string(),
                     "-q".into(),
-                    "-k".into(), // don't fail on a self-signed/expired cert
+                    "-k".into(), 
                     "-t".into(),
                     threads.to_string(),
                     "--timeout".into(),
@@ -611,11 +816,815 @@ impl HostTool {
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false)
                 {
-                    // Active wordlist-based brute forcing on top of active
-                    // resolution: more traffic against the target's and
-                    // resolvers' infrastructure, opt-in beyond the --offensive
-                    // gate this whole tool already sits behind.
+
                     args.push("-brute".into());
+                }
+                Ok(args)
+            }
+            "subfinder" => {
+                let host = super::str_field(input, "host")?;
+                if host.is_empty()
+                    || host.len() > 253
+                    || !host
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+                {
+                    anyhow::bail!("invalid domain for subfinder");
+                }
+
+                Ok(vec![
+                    "-d".into(),
+                    host,
+                    "-silent".into(),
+                    "-nc".into(),
+                    "-duc".into(),
+                    "-timeout".into(),
+                    "30".into(),
+                    "-max-time".into(),
+                    "5".into(),
+                ])
+            }
+            "sslscan" => {
+                let host = super::str_field(input, "host")?;
+                if host.is_empty()
+                    || host.len() > 253
+                    || !host
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || ".-:[]".contains(c))
+                {
+                    anyhow::bail!("invalid host for sslscan");
+                }
+                let target = if let Some(port) = input.get("port").and_then(|v| v.as_u64()) {
+                    if port == 0 || port > 65_535 {
+                        anyhow::bail!("invalid port");
+                    }
+                    format!("{host}:{port}")
+                } else {
+                    host
+                };
+                Ok(vec![target])
+            }
+            "wafw00f" => {
+                let url = super::str_field(input, "url")?;
+                if !(url.starts_with("http://") || url.starts_with("https://")) {
+                    anyhow::bail!("wafw00f needs an http(s) url");
+                }
+                if url.len() > 2_048 {
+                    anyhow::bail!("url too long");
+                }
+                Ok(vec![url])
+            }
+            "dnsrecon" => {
+                let host = super::str_field(input, "host")?;
+                if host.is_empty()
+                    || host.len() > 253
+                    || !host
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+                {
+                    anyhow::bail!("invalid domain for dnsrecon");
+                }
+                Ok(vec!["-d".into(), host, "-t".into(), "std".into()])
+            }
+            "wfuzz" => {
+                let url = super::str_field(input, "url")?;
+                if !(url.starts_with("http://") || url.starts_with("https://")) {
+                    anyhow::bail!("wfuzz needs an http(s) url");
+                }
+                if url.len() > 2_048 {
+                    anyhow::bail!("url too long");
+                }
+                let url = if url.contains("FUZZ") {
+                    url
+                } else {
+                    format!("{}/FUZZ", url.trim_end_matches('/'))
+                };
+                let wordlist_path = match super::opt_str_field(input, "wordlist") {
+                    Some(p) => {
+                        let path = std::path::PathBuf::from(&p);
+                        crate::ctx::require_input_file(&path)?;
+                        if !path.starts_with(&ctx.config.tools_dir)
+                            && !path.starts_with(&ctx.config.paths.root)
+                        {
+                            anyhow::bail!(
+                                "wordlist must live under the tools dir or the data root"
+                            );
+                        }
+                        path
+                    }
+                    None => ctx.write_artifact(
+                        "wfuzz-wordlist.txt",
+                        crate::tools::wordlist::RAW.as_bytes(),
+                    )?,
+                };
+                let threads = super::opt_u64(input, "threads", 20).clamp(1, 50);
+                let mut args = vec![
+                    "-c".into(),
+                    "-z".into(),
+                    format!("file,{}", wordlist_path.display()),
+                    "-t".into(),
+                    threads.to_string(),
+                    "--hc".into(),
+                    "404".into(),
+                    "-u".into(),
+                    url,
+                ];
+                Ok(args)
+            }
+            "dirsearch" => {
+                let url = super::str_field(input, "url")?;
+                if !(url.starts_with("http://") || url.starts_with("https://")) {
+                    anyhow::bail!("dirsearch needs an http(s) url");
+                }
+                if url.len() > 2_048 {
+                    anyhow::bail!("url too long");
+                }
+                let mut args = vec!["-u".into(), url];
+                let ext = super::opt_str_field(input, "extensions")
+                    .unwrap_or_else(|| "php,html,js".into());
+                if ext.is_empty()
+                    || ext.len() > 64
+                    || !ext.chars().all(|c| c.is_ascii_alphanumeric() || c == ',')
+                {
+                    anyhow::bail!("invalid extensions list");
+                }
+                args.push("-e".into());
+                args.push(ext);
+                if let Some(w) = super::opt_str_field(input, "wordlist") {
+                    let path = std::path::PathBuf::from(&w);
+                    crate::ctx::require_input_file(&path)?;
+                    if !path.starts_with(&ctx.config.tools_dir)
+                        && !path.starts_with(&ctx.config.paths.root)
+                    {
+                        anyhow::bail!(
+                            "wordlist must live under the tools dir or the data root"
+                        );
+                    }
+                    args.push("-w".into());
+                    args.push(w);
+                }
+                Ok(args)
+            }
+            "wig" => {
+                let url = super::str_field(input, "url")?;
+                if !(url.starts_with("http://") || url.starts_with("https://")) {
+                    anyhow::bail!("wig needs an http(s) url");
+                }
+                if url.len() > 2_048 {
+                    anyhow::bail!("url too long");
+                }
+                let threads = super::opt_u64(input, "threads", 10).clamp(1, 50);
+
+                Ok(vec![
+                    "-q".into(),
+                    "-N".into(),
+                    "-t".into(),
+                    threads.to_string(),
+                    url,
+                ])
+            }
+            "yara" => {
+
+                let rules_s = super::str_field(input, "rules")?;
+                let rules = std::path::PathBuf::from(&rules_s);
+                crate::ctx::require_input_file(&rules)?;
+                if !rules.starts_with(&ctx.config.tools_dir)
+                    && !rules.starts_with(&ctx.config.paths.root)
+                {
+                    anyhow::bail!("rules must live under the tools dir or the data root");
+                }
+                let target_s = super::str_field(input, "target")?;
+                let target = std::path::PathBuf::from(&target_s);
+                crate::ctx::require_input_file(&target)?;
+                if !target.starts_with(&ctx.config.tools_dir)
+                    && !target.starts_with(&ctx.config.paths.root)
+                {
+                    anyhow::bail!("target must live under the tools dir or the data root");
+                }
+                Ok(vec![rules_s, target_s])
+            }
+            "parameth" => {
+                let url = super::str_field(input, "url")?;
+                if !(url.starts_with("http://") || url.starts_with("https://")) {
+                    anyhow::bail!("parameth needs an http(s) url");
+                }
+                if url.len() > 2_048 {
+                    anyhow::bail!("url too long");
+                }
+                let threads = super::opt_u64(input, "threads", 10).clamp(1, 50);
+                let mut args = vec![
+                    "-u".into(),
+                    url,
+                    "-t".into(),
+                    threads.to_string(),
+                ];
+                if let Some(params) = super::opt_str_field(input, "params") {
+                    if params.is_empty()
+                        || params.len() > 256
+                        || !params
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == ',' || c == '_' || c == '-')
+                    {
+                        anyhow::bail!("invalid params list");
+                    }
+                    args.push("-p".into());
+                    args.push(params);
+                }
+                Ok(args)
+            }
+            "gitleaks" => {
+
+                let target_s = super::str_field(input, "target")?;
+                let target = std::path::PathBuf::from(&target_s);
+                if !target.exists() {
+                    anyhow::bail!("gitleaks target does not exist: {target_s}");
+                }
+                if !target.starts_with(&ctx.config.tools_dir)
+                    && !target.starts_with(&ctx.config.paths.root)
+                {
+                    anyhow::bail!(
+                        "gitleaks target must live under the tools dir or the data root"
+                    );
+                }
+                let mode = super::opt_str_field(input, "mode").unwrap_or_else(|| "dir".into());
+                if mode != "dir" && mode != "git" {
+                    anyhow::bail!("gitleaks mode must be `dir` or `git`");
+                }
+
+                Ok(vec![
+                    mode,
+                    "--no-banner".into(),
+                    "--no-color".into(),
+                    "--redact=100".into(),
+                    "--exit-code=0".into(),
+                    target_s,
+                ])
+            }
+            "commix" => {
+                let url = super::str_field(input, "url")?;
+                if !(url.starts_with("http://") || url.starts_with("https://")) {
+                    anyhow::bail!("commix needs an http(s) url");
+                }
+                if url.len() > 2_048 {
+                    anyhow::bail!("url too long");
+                }
+
+                let mut args = vec!["--url".into(), url, "--batch".into()];
+                if let Some(data) = super::opt_str_field(input, "data") {
+                    if data.len() > 2_000 {
+                        anyhow::bail!("data too long");
+                    }
+                    args.push("--data".into());
+                    args.push(data);
+                }
+                if let Some(t) = super::opt_str_field(input, "technique") {
+                    if ![
+                        "results-based",
+                        "boolean-based",
+                        "time-based",
+                        "file-based",
+                    ]
+                    .contains(&t.as_str())
+                    {
+                        anyhow::bail!("invalid commix technique");
+                    }
+                    args.push("--technique".into());
+                    args.push(t);
+                }
+                Ok(args)
+            }
+            "jadx" | "bulk_extractor" | "vol" => {
+
+                let target_s = super::str_field(input, "target")?;
+                let target = std::path::PathBuf::from(&target_s);
+                crate::ctx::require_input_file(&target)?;
+                if !target.starts_with(&ctx.config.tools_dir)
+                    && !target.starts_with(&ctx.config.paths.root)
+                {
+                    anyhow::bail!(
+                        "target must live under the tools dir or the data root"
+                    );
+                }
+                if self.entry.binary == "vol" {
+                    let plugin = super::opt_str_field(input, "plugin")
+                        .unwrap_or_else(|| "windows.info".into());
+                    let parts: Vec<&str> = plugin.split('.').collect();
+                    if parts.is_empty()
+                        || parts.len() > 3
+                        || parts.iter().any(|seg| {
+                            seg.is_empty()
+                                || !seg
+                                    .chars()
+                                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+                        })
+                    {
+                        anyhow::bail!("invalid volatility plugin name");
+                    }
+                    return Ok(vec!["-f".into(), target_s, plugin]);
+                }
+
+                let default_out = match self.entry.binary {
+                    "jadx" => "jadx-out",
+                    _ => "bulk_extractor-out",
+                };
+                let out = super::opt_str_field(input, "output")
+                    .unwrap_or_else(|| default_out.into());
+                let out = out.trim_matches(|c: char| c == '/' || c == '.').to_string();
+                if out.is_empty() || out.contains('/') || out.contains('\\') {
+                    anyhow::bail!("invalid output folder name");
+                }
+                if self.entry.binary == "jadx" {
+                    Ok(vec!["-d".into(), out, target_s])
+                } else {
+                    Ok(vec!["-o".into(), out, target_s])
+                }
+            }
+            "photon" => {
+                let url = super::str_field(input, "url")?;
+                if !(url.starts_with("http://") || url.starts_with("https://")) {
+                    anyhow::bail!("photon needs an http(s) url");
+                }
+                if url.len() > 2_048 {
+                    anyhow::bail!("url too long");
+                }
+                let level = super::opt_u64(input, "level", 2).clamp(1, 5);
+                let threads = super::opt_u64(input, "threads", 10).clamp(1, 50);
+
+                Ok(vec![
+                    "-u".into(),
+                    url,
+                    "-l".into(),
+                    level.to_string(),
+                    "-t".into(),
+                    threads.to_string(),
+                ])
+            }
+            "GitHack.py" => {
+                let url = super::str_field(input, "url")?;
+                if !(url.starts_with("http://") || url.starts_with("https://")) {
+                    anyhow::bail!("GitHack needs an http(s) url");
+                }
+                if url.len() > 2_048 {
+                    anyhow::bail!("url too long");
+                }
+                let url = if url.ends_with("/.git/") {
+                    url
+                } else if url.ends_with("/.git") {
+                    format!("{url}/")
+                } else {
+                    format!("{}/.git/", url.trim_end_matches('/'))
+                };
+                Ok(vec![url])
+            }
+            "waybackpack" => {
+                let url = super::str_field(input, "url")?;
+                if !(url.starts_with("http://") || url.starts_with("https://")) {
+                    anyhow::bail!("waybackpack needs an http(s) url");
+                }
+                if url.len() > 2_048 {
+                    anyhow::bail!("url too long");
+                }
+                
+                let mut args = vec![url, "--list".into()];
+                for (field, flag) in [("from_date", "--from-date"), ("to_date", "--to-date")] {
+                    if let Some(v) = super::opt_str_field(input, field) {
+                        if v.is_empty()
+                            || v.len() > 14
+                            || !v.chars().all(|c| c.is_ascii_digit())
+                        {
+                            anyhow::bail!("invalid {field} (digits YYYYMMDDhhss only)");
+                        }
+                        args.push(flag.into());
+                        args.push(v);
+                    }
+                }
+                Ok(args)
+            }
+            "trufflehog" => {
+
+                let target_s = super::str_field(input, "target")?;
+                let target = std::path::PathBuf::from(&target_s);
+                if !target.exists() {
+                    anyhow::bail!("trufflehog target does not exist: {target_s}");
+                }
+                if !target.starts_with(&ctx.config.tools_dir)
+                    && !target.starts_with(&ctx.config.paths.root)
+                {
+                    anyhow::bail!(
+                        "trufflehog target must live under the tools dir or the data root"
+                    );
+                }
+                Ok(vec![
+                    "filesystem".into(),
+                    target_s,
+                    "--json".into(),
+                    "--no-verification".into(),
+                    "--no-update".into(),
+                ])
+            }
+            "knockpy" => {
+                let host = super::str_field(input, "host")?;
+                if host.is_empty()
+                    || host.len() > 253
+                    || !host
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+                {
+                    anyhow::bail!("invalid domain for knockpy");
+                }
+                let threads = super::opt_u64(input, "threads", 50).clamp(1, 250);
+                let timeout = super::opt_u64(input, "timeout", 5).clamp(1, 30);
+                let mut args = vec![
+                    "-d".into(),
+                    host,
+                    "--recon".into(),
+                    "--json".into(),
+                    "--silent".into(),
+                    "--threads".into(),
+                    threads.to_string(),
+                    "--timeout".into(),
+                    timeout.to_string(),
+                ];
+                if input.get("bruteforce").and_then(|v| v.as_bool()).unwrap_or(false) {
+                    args.push("--bruteforce".into());
+                }
+                Ok(args)
+            }
+            "git-dumper.sh" => {
+                let url = super::str_field(input, "url")?;
+                if !(url.starts_with("http://") || url.starts_with("https://")) {
+                    anyhow::bail!("git-dumper needs an http(s) url");
+                }
+                if url.len() > 2_048 {
+                    anyhow::bail!("url too long");
+                }
+                let url = if url.ends_with("/.git/") {
+                    url
+                } else if url.ends_with("/.git") {
+                    format!("{url}/")
+                } else {
+                    format!("{}/.git/", url.trim_end_matches('/'))
+                };
+                let dest = super::opt_str_field(input, "dest")
+                    .unwrap_or_else(|| "gitdump-out".into());
+                let dest = dest.trim_matches(|c: char| c == '/' || c == '.').to_string();
+                if dest.is_empty() || dest.contains('/') || dest.contains('\\') {
+                    anyhow::bail!("invalid dest folder name");
+                }
+                Ok(vec![url, dest])
+            }
+            "ssh-audit" => {
+                let host = super::str_field(input, "host")?;
+                if host.is_empty()
+                    || host.len() > 253
+                    || !host
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || ".-:[]".contains(c))
+                {
+                    anyhow::bail!("invalid host for ssh-audit");
+                }
+                let mut args = vec!["-j".into(), "-n".into()];
+
+                args.push("--skip-rate-test".into());
+                if let Some(port) = input.get("port").and_then(|v| v.as_u64()) {
+                    if port == 0 || port > 65_535 {
+                        anyhow::bail!("invalid port");
+                    }
+                    args.push("-p".into());
+                    args.push(port.to_string());
+                }
+                args.push(host);
+                Ok(args)
+            }
+            "dnstwist" => {
+                let host = super::str_field(input, "host")?;
+                if host.is_empty()
+                    || host.len() > 253
+                    || !host
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+                    || host.starts_with('-')
+                {
+                    anyhow::bail!("invalid domain for dnstwist");
+                }
+                let mut args = vec!["--format".into(), "json".into()];
+                if input
+                    .get("registered")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+                {
+                    args.push("--registered".into());
+                }
+                args.push(host);
+                Ok(args)
+            }
+            "smbmap" => {
+                let host = super::str_field(input, "host")?;
+                if host.is_empty()
+                    || host.len() > 253
+                    || !host
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+                {
+                    anyhow::bail!("invalid host for smbmap");
+                }
+
+                let mut args = vec![
+                    "-H".into(),
+                    host,
+                    "--no-banner".into(),
+                    "--no-color".into(),
+                    "--no-update".into(),
+                ];
+                if let Some(domain) = super::opt_str_field(input, "domain") {
+                    if !valid_ad_domain(&domain) {
+                        anyhow::bail!("invalid domain for smbmap");
+                    }
+                    args.push("-d".into());
+                    args.push(domain);
+                }
+                if let Some(username) = super::opt_str_field(input, "username") {
+                    if !valid_ad_account(&username) {
+                        anyhow::bail!("invalid username for smbmap");
+                    }
+                    args.push("-u".into());
+                    args.push(username);
+                    if let Some(password) = super::opt_str_field(input, "password") {
+                        if !valid_secret(&password) {
+                            anyhow::bail!("invalid password for smbmap");
+                        }
+                        args.push("-p".into());
+                        args.push(password);
+                    } else {
+                        args.push("--no-pass".into());
+                    }
+                }
+                if input.get("signing").and_then(|v| v.as_bool()).unwrap_or(false) {
+                    args.push("--signing".into());
+                }
+                Ok(args)
+            }
+            "crowbar" => {
+                let host = super::str_field(input, "target")?;
+                if host.is_empty()
+                    || host.len() > 253
+                    || !host
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || ".-:/".contains(c))
+                {
+                    anyhow::bail!("invalid target for crowbar");
+                }
+                let plugin = super::str_field(input, "plugin")?;
+                if !["rdp", "sshkey", "vnckey"].contains(&plugin.as_str()) {
+                    anyhow::bail!("crowbar plugin must be rdp, sshkey or vnckey");
+                }
+                let mut args = vec!["-b".into(), plugin.clone(), "-s".into(), host];
+                if let Some(username) = super::opt_str_field(input, "username") {
+                    if !valid_ad_account(&username) {
+                        anyhow::bail!("invalid username for crowbar");
+                    }
+                    args.push("-u".into());
+                    args.push(username);
+                }
+                match (
+                    super::opt_str_field(input, "password"),
+                    super::opt_str_field(input, "passlist"),
+                    super::opt_str_field(input, "keyfile"),
+                ) {
+                    (Some(password), _, _) => {
+                        if !valid_secret(&password) {
+                            anyhow::bail!("invalid password for crowbar");
+                        }
+                        args.push("-c".into());
+                        args.push(password);
+                    }
+                    (None, Some(list), None) => {
+                        crate::ctx::require_input_file(&std::path::PathBuf::from(&list))?;
+                        args.push("-C".into());
+                        args.push(list);
+                    }
+                    (None, None, Some(key)) => {
+                        crate::ctx::require_input_file(&std::path::PathBuf::from(&key))?;
+                        args.push("-k".into());
+                        args.push(key);
+                    }
+                    _ => anyhow::bail!(
+                        "crowbar needs `password`, `passlist`, or `keyfile` (exactly one)"
+                    ),
+                }
+                if let Some(port) = input.get("port").and_then(|v| v.as_u64()) {
+                    if port == 0 || port > 65_535 {
+                        anyhow::bail!("invalid port");
+                    }
+                    args.push("-p".into());
+                    args.push(port.to_string());
+                }
+
+                args.push("-q".into());
+                Ok(args)
+            }
+            "tplmap" => {
+                let url = super::str_field(input, "url")?;
+                if !(url.starts_with("http://") || url.starts_with("https://")) {
+                    anyhow::bail!("tplmap needs an http(s) url");
+                }
+                if url.len() > 2_048 {
+                    anyhow::bail!("url too long");
+                }
+
+                Ok(vec!["-u".into(), url])
+            }
+            "patator" => {
+                let module = super::str_field(input, "module")?;
+
+                const MODULES: &[&str] = &[
+                    "ftp_login", "ssh_login", "smtp_login", "imap_login", "pop_login",
+                    "ldap_login", "smb_login", "mysql_login", "pgsql_login", "vnc_login",
+                    "rdp_login", "telnet_login", "mssql_login",
+                ];
+                if !MODULES.contains(&module.as_str()) {
+                    anyhow::bail!(
+                        "patator module must be one of {MODULES:?}"
+                    );
+                }
+                let host = super::str_field(input, "host")?;
+                if host.is_empty()
+                    || host.len() > 253
+                    || !host
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || ".-:[]".contains(c))
+                {
+                    anyhow::bail!("invalid host for patator");
+                }
+                let mut args = vec![module.clone(), format!("host={host}")];
+                if let Some(port) = input.get("port").and_then(|v| v.as_u64()) {
+                    if port == 0 || port > 65_535 {
+                        anyhow::bail!("invalid port");
+                    }
+                    args.push(format!("port={port}"));
+                }
+                if let Some(user) = super::opt_str_field(input, "username") {
+                    if !valid_ad_account(&user) {
+                        anyhow::bail!("invalid username for patator");
+                    }
+                    args.push(format!("user={user}"));
+                }
+                if let Some(pass) = super::opt_str_field(input, "password") {
+                    if !valid_secret(&pass) {
+                        anyhow::bail!("invalid password for patator");
+                    }
+                    args.push(format!("password={pass}"));
+                }
+                if let Some(list) = super::opt_str_field(input, "passlist") {
+                    crate::ctx::require_input_file(&std::path::PathBuf::from(&list))?;
+                    args.push("password=FILE0".into());
+                    args.push(format!("0={list}"));
+                }
+                if !args.iter().any(|a| a.starts_with("password=")) {
+                    anyhow::bail!("patator needs `password` or `passlist`");
+                }
+                
+                let threads = super::opt_u64(input, "threads", 4).clamp(1, 16);
+                args.push("--threads".into());
+                args.push(threads.to_string());
+                Ok(args)
+            }
+            "droopescan" => {
+                let url = super::str_field(input, "url")?;
+                if !(url.starts_with("http://") || url.starts_with("https://")) {
+                    anyhow::bail!("droopescan needs an http(s) url");
+                }
+                if url.len() > 2_048 {
+                    anyhow::bail!("url too long");
+                }
+                let cms = super::opt_str_field(input, "cms").unwrap_or_else(|| "drupal".into());
+                if !["drupal", "wordpress", "silverstripe", "joomla", "moodle"].contains(&cms.as_str()) {
+                    anyhow::bail!("cms must be drupal, wordpress, silverstripe, joomla or moodle");
+                }
+                let threads = super::opt_u64(input, "threads", 8).clamp(1, 32);
+                Ok(vec![
+                    "scan".into(),
+                    cms,
+                    "-u".into(),
+                    url,
+                    "--output".into(),
+                    "json".into(),
+                    "-t".into(),
+                    threads.to_string(),
+                ])
+            }
+            "drupwn" => {
+                let target = super::str_field(input, "target")?;
+                if target.len() > 253
+                    || target.is_empty()
+                    || !target
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || ".-:".contains(c))
+                {
+                    anyhow::bail!("invalid target for drupwn");
+                }
+                let threads = super::opt_u64(input, "threads", 4).clamp(1, 20);
+
+                let mut args = vec![
+                    "--mode".into(),
+                    "enum".into(),
+                    "--target".into(),
+                    target,
+                    "--thread".into(),
+                    threads.to_string(),
+                    "--users".into(),
+                    "--nodes".into(),
+                    "--modules".into(),
+                    "--dfiles".into(),
+                    "--themes".into(),
+                ];
+                let _ = &mut args;
+                Ok(args)
+            }
+            "habu" => {
+                let check = super::str_field(input, "check")?;
+
+                const CHECKS: &[&str] = &[
+                    "http.headers",
+                    "http.tech",
+                    "http.options",
+                    "vhosts",
+                    "whois.domain",
+                ];
+                if !CHECKS.contains(&check.as_str()) {
+                    anyhow::bail!("habu check must be one of {CHECKS:?}");
+                }
+                let target = super::str_field(input, "target")?;
+                if target.is_empty()
+                    || target.len() > 2_048
+                    || !target
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || ".:/-_".contains(c))
+                {
+                    anyhow::bail!("invalid target for habu");
+                }
+                let args = vec![check.clone(), target];
+                Ok(args)
+            }
+            "checksec" => {
+
+                let target_s = super::str_field(input, "target")?;
+                let target = std::path::PathBuf::from(&target_s);
+                crate::ctx::require_input_file(&target)?;
+                if !target.starts_with(&ctx.config.tools_dir)
+                    && !target.starts_with(&ctx.config.paths.root)
+                {
+                    anyhow::bail!("target must live under the tools dir or the data root");
+                }
+                Ok(vec![
+                    format!("--file={target_s}"),
+                    "--output=json".into(),
+                ])
+            }
+            "dvcs-ripper" => {
+                let url = super::str_field(input, "url")?;
+                if !(url.starts_with("http://") || url.starts_with("https://")) {
+                    anyhow::bail!("dvcs-ripper needs an http(s) url");
+                }
+                if url.len() > 2_048 {
+                    anyhow::bail!("url too long");
+                }
+                let vcs = super::opt_str_field(input, "vcs").unwrap_or_else(|| "git".into());
+                let suffix = match vcs.as_str() {
+                    "git" => "/.git/",
+                    "svn" => "/.svn/",
+                    "hg" => "/.hg/",
+                    "bzr" => "/.bzr/",
+                    other => anyhow::bail!(
+                        "vcs must be git, svn, hg or bzr (got `{other}`)"
+                    ),
+                };
+                let url = if url.ends_with(suffix) {
+                    url
+                } else {
+                    format!("{}{}", url.trim_end_matches('/'), suffix)
+                };
+
+                let mut args = vec!["-u".into(), url];
+                if input.get("insecure").and_then(|v| v.as_bool()).unwrap_or(false) {
+                    args.push("-s".into());
+                }
+                Ok(args)
+            }
+            "svn-extractor" => {
+                let url = super::str_field(input, "url")?;
+                if !(url.starts_with("http://") || url.starts_with("https://")) {
+                    anyhow::bail!("svn-extractor needs an http(s) url");
+                }
+                if url.len() > 2_048 {
+                    anyhow::bail!("url too long");
+                }
+                let mut args = vec!["--url".into(), url];
+                if input.get("userlist").and_then(|v| v.as_bool()).unwrap_or(false) {
+                    args.push("--userlist".into());
+                }
+                if input.get("noextract").and_then(|v| v.as_bool()).unwrap_or(false) {
+                    args.push("--noextract".into());
                 }
                 Ok(args)
             }
@@ -738,9 +1747,7 @@ impl HostTool {
                     args.push("-d".into());
                     args.push(domain);
                 }
-                // Enumeration-only: never a code-execution flag (-x/-X/
-                // --exec-method are not in this allowlist and never will be -
-                // Lantern carries no exploit/execution code of its own).
+
                 const ALLOWED_MODULES: &[&str] = &[
                     "--shares",
                     "--users",
@@ -826,8 +1833,6 @@ impl HostTool {
         }
     }
 
-    /// john runs in two phases (crack, then `--show`) against a hash file this
-    /// call writes, so it gets its own path instead of `build_args`.
     fn john_plan(
         &self,
         input: &serde_json::Value,
@@ -856,7 +1861,7 @@ impl HostTool {
             Some(p) => {
                 let path = std::path::PathBuf::from(&p);
                 crate::ctx::require_input_file(&path)?;
-                // Reads stay inside the two directories Lantern owns.
+                
                 if !path.starts_with(&ctx.config.tools_dir)
                     && !path.starts_with(&ctx.config.paths.root)
                 {
@@ -898,20 +1903,49 @@ impl HostTool {
             "john" => 360,
             "testssl.sh" => 300,
             "gobuster" => 300,
-            // amass's own -timeout_minutes caps at 30 min (1,800s); this outer
-            // bound leaves a 2-minute buffer for it to flush output and exit
-            // cleanly, the same pattern nikto's -maxtime uses under its adapter.
+
             "amass" => 1_920,
             "GetUserSPNs.py" => 120,
             "GetNPUsers.py" => 120,
             "crackmapexec" => 180,
             "bloodhound-python" => 600,
             "kube-hunter" => 300,
+            "subfinder" => 360,
+            "sslscan" => 300,
+            "wafw00f" => 120,
+            "dnsrecon" => 300,
+            "wfuzz" => 300,
+            "dirsearch" => 300,
+            "wig" => 180,
+            "yara" => 120,
+            "parameth" => 300,
+            "gitleaks" => 300,
+            "commix" => 600,
+            "jadx" => 600,
+            "bulk_extractor" => 600,
+            "vol" => 600,
+            "photon" => 600,
+            "GitHack.py" => 600,
+            "waybackpack" => 300,
+            "trufflehog" => 600,
+            "knockpy" => 900,
+            "git-dumper.sh" => 600,
+            "ssh-audit" => 180,
+            "dnstwist" => 300,
+            "smbmap" => 180,
+            "crowbar" => 600,
+            "tplmap" => 300,
+            "patator" => 600,
+            "droopescan" => 600,
+            "drupwn" => 600,
+            "habu" => 120,
+            "checksec" => 60,
+            "dvcs-ripper" => 600,
+            "svn-extractor" => 600,
             _ => 120,
         })
     }
 
-    /// Best-effort human summary of raw tool output.
     fn summarize(&self, out: &exec::ExecOutcome) -> String {
         let text = out.combined(12_000);
         let lines: Vec<&str> = text.lines().collect();
@@ -1055,8 +2089,7 @@ impl HostTool {
                 }
             }
             "gobuster" => {
-                // gobuster prints one `status: NNN` line per discovered path
-                // in `-q` mode: "/admin (Status: 301) [Size: 178]".
+
                 let found: Vec<&str> = lines
                     .iter()
                     .filter(|l| l.to_ascii_lowercase().contains("(status:"))
@@ -1069,7 +2102,7 @@ impl HostTool {
                 }
             }
             "amass" => {
-                // Default (non-JSON) output: one discovered FQDN per line.
+                
                 let names: Vec<&str> = lines
                     .iter()
                     .filter(|l| {
@@ -1113,6 +2146,173 @@ impl HostTool {
                     format!("bloodhound-python: exit {:?}", out.exit_code)
                 }
             }
+            "subfinder" => {
+                let names: Vec<&str> = lines
+                    .iter()
+                    .filter(|l| {
+                        let t = l.trim();
+                        t.contains('.') && !t.contains(' ') && !t.is_empty()
+                    })
+                    .copied()
+                    .collect();
+                if names.is_empty() {
+                    "subfinder: no subdomains reported".into()
+                } else {
+                    format!("subfinder: {} subdomain(s) reported", names.len())
+                }
+            }
+            "sslscan" => {
+                let accepted = lines
+                    .iter()
+                    .filter(|l| l.trim().starts_with("Accepted"))
+                    .count();
+                let rejected = lines
+                    .iter()
+                    .filter(|l| l.trim().starts_with("Rejected"))
+                    .count();
+                format!("sslscan: {accepted} accepted cipher(s), {rejected} rejected")
+            }
+            "wafw00f" => {
+                let hits: Vec<&str> = lines
+                    .iter()
+                    .filter(|l| l.contains("is behind"))
+                    .copied()
+                    .collect();
+                if hits.is_empty() {
+                    "wafw00f: no WAF identified".into()
+                } else {
+                    format!("wafw00f: {}", hits.join(" | "))
+                }
+            }
+            "wfuzz" => {
+                let found: Vec<&str> = lines
+                    .iter()
+                    .filter(|l| l.contains("FUZZ") || l.contains("Total rows:"))
+                    .copied()
+                    .collect();
+                let _ = found;
+                let total = lines
+                    .iter()
+                    .find(|l| l.contains("Total rows:"))
+                    .map(|l| l.trim().to_string())
+                    .unwrap_or_else(|| "wfuzz: finished".into());
+                total
+            }
+            "yara" => {
+                let hits = lines.iter().filter(|l| !l.trim().is_empty()).count();
+                if hits == 0 {
+                    "yara: no rules matched".into()
+                } else {
+                    format!("yara: {hits} match line(s)")
+                }
+            }
+            "gitleaks" => {
+                let hits = text.matches("Finding:").count();
+                if hits == 0 {
+                    "gitleaks: no secrets found (secrets redacted)".into()
+                } else {
+                    format!("gitleaks: {hits} finding(s) (secrets redacted)")
+                }
+            }
+            "commix" => {
+                let hits = lines
+                    .iter()
+                    .filter(|l| {
+                        let s = l.to_ascii_lowercase();
+                        s.contains("vulnerable") || s.contains("injectable")
+                    })
+                    .count();
+                if hits == 0 {
+                    "commix: finished, no injection point identified".into()
+                } else {
+                    format!("commix: {hits} injection-related line(s)")
+                }
+            }
+            "trufflehog" => {
+                let hits = out
+                    .stdout
+                    .lines()
+                    .filter(|l| l.trim_start().starts_with('{') && l.contains("DetectorName"))
+                    .count();
+                if hits == 0 {
+                    "trufflehog: no secrets found".into()
+                } else {
+                    format!("trufflehog: {hits} finding(s) (JSON in artifact log)")
+                }
+            }
+            "ssh-audit" => {
+                let hits = text.matches("\"fail\"").count() + text.matches("\"warn\"").count();
+                if hits == 0 {
+                    "ssh-audit: no fail/warn-rated algorithms reported".into()
+                } else {
+                    format!("ssh-audit: {hits} fail/warn line(s) in JSON output")
+                }
+            }
+            "dnstwist" => {
+                let hits = out.stdout.matches("\"domain\"").count();
+                if hits == 0 {
+                    "dnstwist: no permutations returned".into()
+                } else {
+                    format!("dnstwist: {hits} permutation(s) in JSON")
+                }
+            }
+            "smbmap" => {
+                let shares = lines.iter().filter(|l| l.contains("READ") || l.contains("WRITE")).count();
+                let signing = lines.iter().filter(|l| l.contains("signing")).count();
+                format!("smbmap: {shares} share line(s), {signing} signing line(s)")
+            }
+            "crowbar" => {
+                let hits = lines.iter().filter(|l| l.contains("SUCCESS")).count();
+                if hits == 0 {
+                    "crowbar: finished, no credential found".into()
+                } else {
+                    format!("crowbar: {hits} success(es) in output")
+                }
+            }
+            "tplmap" => {
+                let hits = lines
+                    .iter()
+                    .filter(|l| l.contains("injectable") || l.contains("injection point"))
+                    .count();
+                if hits == 0 {
+                    "tplmap: finished, no injectable parameter identified".into()
+                } else {
+                    format!("tplmap: {hits} injection-related line(s)")
+                }
+            }
+            "checksec" => {
+                let relro = out.stdout.contains("relro");
+                format!("checksec: json={relro}")
+            }
+            "dvcs-ripper" => {
+                let hits = text.lines().filter(|l| l.to_ascii_lowercase().contains("download") || l.contains("Checkout")).count();
+                format!("dvcs-ripper: {hits} download/checkout line(s)")
+            }
+            "svn-extractor" => {
+                let hits = lines.iter().filter(|l| l.contains(".svn-base") || l.to_ascii_lowercase().contains("found")).count();
+                format!("svn-extractor: {hits} extracted/found line(s)")
+            }
+            "habu" => {
+                let n = lines.iter().filter(|l| !l.trim().is_empty()).count();
+                format!("habu: {n} output line(s)")
+            }
+            "drupwn" => {
+                let hits = lines.iter().filter(|l| l.to_ascii_lowercase().contains("drupal") && !l.trim().is_empty()).count();
+                format!("drupwn: {hits} output line(s)")
+            }
+            "droopescan" => {
+                let versions = out.stdout.matches("\"version\"").count();
+                let plugins = out.stdout.matches("\"plugins\"").count();
+                format!("droopescan: version block(s)={versions}, plugins block(s)={plugins} (JSON)")
+            }
+            "patator" => {
+                let hits = lines.iter().filter(|l| l.contains("INFO -") && l.contains("|")).count();
+                if hits == 0 {
+                    "patator: finished, no successful login".into()
+                } else {
+                    format!("patator: {hits} result line(s) (check `mesg` column)")
+                }
+            }
             "kube-hunter" => {
                 let hits = text.matches("\"vulnerability\"").count();
                 if hits == 0 {
@@ -1128,8 +2328,6 @@ impl HostTool {
         }
     }
 
-    /// john runs in two phases (crack, then `--show`) against a hash file this
-    /// call writes into the flow's own artifact directory.
     async fn execute_john(
         &self,
         input: serde_json::Value,
@@ -1156,7 +2354,6 @@ impl HostTool {
         )
         .await?;
 
-        // Only spend the second invocation when the first one actually ran.
         let show_out = if crack_out.timed_out {
             None
         } else {
@@ -1226,8 +2423,6 @@ impl HostTool {
     }
 }
 
-/// Accept a small batch of hash lines: a conservative charset so nothing odd
-/// reaches john's own parser.
 fn validate_hashes(raw: &str) -> anyhow::Result<String> {
     let mut out = String::new();
     let mut count = 0usize;
@@ -1258,8 +2453,6 @@ fn validate_hashes(raw: &str) -> anyhow::Result<String> {
     Ok(out)
 }
 
-/// Read `N password hash(es) cracked` out of john's own output. The word
-/// `cracked` anchors the match, so "Loaded 2 password hashes" is not a count.
 fn john_cracked(text: &str) -> usize {
     for line in text.lines() {
         if let Some(cracked_at) = line.find(" cracked") {
@@ -1279,11 +2472,8 @@ fn john_cracked(text: &str) -> usize {
     0
 }
 
-/// The model-facing name for a host binary. Kept as a free function so the
-/// capability-drift test can resolve every allowlisted binary without
-/// constructing a `HostTool`, and so the mapping exists in exactly one place.
 pub fn host_tool_name(binary: &str) -> &'static str {
-    // Static strings: the composed name is interned once.
+    
     match binary {
         "nmap" => "host_nmap",
         "nikto" => "host_nikto",
@@ -1301,11 +2491,42 @@ pub fn host_tool_name(binary: &str) -> &'static str {
         "crackmapexec" => "host_crackmapexec",
         "bloodhound-python" => "host_bloodhound",
         "kube-hunter" => "host_kubehunter",
+        "subfinder" => "host_subfinder",
+        "sslscan" => "host_sslscan",
+        "wafw00f" => "host_wafw00f",
+        "dnsrecon" => "host_dnsrecon",
+        "wfuzz" => "host_wfuzz",
+        "dirsearch" => "host_dirsearch",
+        "wig" => "host_wig",
+        "yara" => "host_yara",
+        "parameth" => "host_parameth",
+        "gitleaks" => "host_gitleaks",
+        "commix" => "host_commix",
+        "jadx" => "host_jadx",
+        "bulk_extractor" => "host_bulk_extractor",
+        "vol" => "host_vol",
+        "photon" => "host_photon",
+        "GitHack.py" => "host_githack",
+        "waybackpack" => "host_waybackpack",
+        "trufflehog" => "host_trufflehog",
+        "knockpy" => "host_knockpy",
+        "git-dumper.sh" => "host_gitdumper",
+        "ssh-audit" => "host_sshaudit",
+        "dnstwist" => "host_dnstwist",
+        "smbmap" => "host_smbmap",
+        "crowbar" => "host_crowbar",
+        "tplmap" => "host_tplmap",
+        "patator" => "host_patator",
+        "droopescan" => "host_droopescan",
+        "drupwn" => "host_drupwn",
+        "habu" => "host_habu",
+        "checksec" => "host_checksec",
+        "dvcs-ripper" => "host_dvcsripper",
+        "svn-extractor" => "host_svnextractor",
         _ => "host_unknown",
     }
 }
 
-/// Every model-facing host-tool name, independent of the operator allowlist.
 pub fn host_tool_names() -> Vec<&'static str> {
     host_tools()
         .iter()
@@ -1486,6 +2707,271 @@ impl Tool for HostTool {
                 },
                 "required": ["host"]
             }),
+            "subfinder" => json!({
+                "type": "object",
+                "properties": {
+                    "host": {"type": "string", "description": "in-scope domain"}
+                },
+                "required": ["host"]
+            }),
+            "sslscan" => json!({
+                "type": "object",
+                "properties": {
+                    "host": {"type": "string", "description": "in-scope host or IP"},
+                    "port": {"type": "integer", "description": "TLS port, default 443"}
+                },
+                "required": ["host"]
+            }),
+            "wafw00f" => json!({
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "in-scope http(s) url"}
+                },
+                "required": ["url"]
+            }),
+            "dnsrecon" => json!({
+                "type": "object",
+                "properties": {
+                    "host": {"type": "string", "description": "in-scope domain"}
+                },
+                "required": ["host"]
+            }),
+            "wfuzz" => json!({
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "in-scope http(s) url; FUZZ keyword appended as /FUZZ if absent"},
+                    "wordlist": {"type": "string", "description": "optional wordlist path under the tools dir or data root; defaults to the bundled list"},
+                    "threads": {"type": "integer", "description": "1-50, default 20"}
+                },
+                "required": ["url"]
+            }),
+            "dirsearch" => json!({
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "in-scope http(s) url"},
+                    "extensions": {"type": "string", "description": "comma-separated, default php,html,js"},
+                    "wordlist": {"type": "string", "description": "optional wordlist path under the tools dir or data root"}
+                },
+                "required": ["url"]
+            }),
+            "wig" => json!({
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "in-scope http(s) url"},
+                    "threads": {"type": "integer", "description": "1-50, default 10"}
+                },
+                "required": ["url"]
+            }),
+            "yara" => json!({
+                "type": "object",
+                "properties": {
+                    "rules": {"type": "string", "description": "YARA rules file under the tools dir or data root"},
+                    "target": {"type": "string", "description": "local file to scan, under the tools dir or data root (offline)"}
+                },
+                "required": ["rules", "target"]
+            }),
+            "parameth" => json!({
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "in-scope http(s) url"},
+                    "params": {"type": "string", "description": "optional comma-separated parameter names to probe for"},
+                    "threads": {"type": "integer", "description": "1-50, default 10"}
+                },
+                "required": ["url"]
+            }),
+            "gitleaks" => json!({
+                "type": "object",
+                "properties": {
+                    "target": {"type": "string", "description": "local dir/file/git repo under the tools dir or data root (offline)"},
+                    "mode": {"type": "string", "description": "dir (default) or git"}
+                },
+                "required": ["target"]
+            }),
+            "commix" => json!({
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "in-scope http(s) url with the parameter to test"},
+                    "data": {"type": "string", "description": "optional POST body"},
+                    "technique": {"type": "string", "description": "results-based|boolean-based|time-based|file-based"}
+                },
+                "required": ["url"]
+            }),
+            "jadx" | "bulk_extractor" => json!({
+                "type": "object",
+                "properties": {
+                    "target": {"type": "string", "description": "local APK/DEX/jar (jadx) or disk image (bulk_extractor) under the tools dir or data root (offline)"},
+                    "output": {"type": "string", "description": "output folder name inside the flow workdir (default jadx-out / bulk_extractor-out)"}
+                },
+                "required": ["target"]
+            }),
+            "vol" => json!({
+                "type": "object",
+                "properties": {
+                    "target": {"type": "string", "description": "local memory image under the tools dir or data root (offline)"},
+                    "plugin": {"type": "string", "description": "volatility plugin, e.g. windows.info (default), windows.pslist, linux.bash"}
+                },
+                "required": ["target"]
+            }),
+            "photon" => json!({
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "in-scope http(s) url"},
+                    "level": {"type": "integer", "description": "crawl levels 1-5, default 2"},
+                    "threads": {"type": "integer", "description": "1-50, default 10"}
+                },
+                "required": ["url"]
+            }),
+            "GitHack.py" => json!({
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "in-scope url; /.git/ appended if absent"}
+                },
+                "required": ["url"]
+            }),
+            "waybackpack" => json!({
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "in-scope http(s) url (lists archive.org snapshots)"},
+                    "from_date": {"type": "string", "description": "optional YYYYMMDDhhss digits"},
+                    "to_date": {"type": "string", "description": "optional YYYYMMDDhhss digits"}
+                },
+                "required": ["url"]
+            }),
+            "trufflehog" => json!({
+                "type": "object",
+                "properties": {
+                    "target": {"type": "string", "description": "local dir/file under the tools dir or data root (offline, JSON output, verification disabled)"}
+                },
+                "required": ["target"]
+            }),
+            "knockpy" => json!({
+                "type": "object",
+                "properties": {
+                    "host": {"type": "string", "description": "in-scope domain"},
+                    "bruteforce": {"type": "boolean", "description": "also brute-force subdomains with the bundled wordlist (more traffic)"},
+                    "threads": {"type": "integer", "description": "1-250, default 50"},
+                    "timeout": {"type": "integer", "description": "per-step timeout secs 1-30, default 5"}
+                },
+                "required": ["host"]
+            }),
+            "git-dumper.sh" => json!({
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "in-scope url; /.git/ appended if absent"},
+                    "dest": {"type": "string", "description": "dest folder name in the flow workdir, default gitdump-out"}
+                },
+                "required": ["url"]
+            }),
+            "ssh-audit" => json!({
+                "type": "object",
+                "properties": {
+                    "host": {"type": "string", "description": "in-scope SSH host or IP"},
+                    "port": {"type": "integer", "description": "SSH port, default 22"}
+                },
+                "required": ["host"]
+            }),
+            "dnstwist" => json!({
+                "type": "object",
+                "properties": {
+                    "host": {"type": "string", "description": "in-scope domain to generate lookalikes for"},
+                    "registered": {"type": "boolean", "description": "only registered permutations (requires DNS lookups)"}
+                },
+                "required": ["host"]
+            }),
+            "smbmap" => json!({
+                "type": "object",
+                "properties": {
+                    "host": {"type": "string", "description": "in-scope SMB host or IP"},
+                    "domain": {"type": "string", "description": "optional AD domain"},
+                    "username": {"type": "string", "description": "optional username (null session if omitted)"},
+                    "password": {"type": "string", "description": "optional password (with username)"},
+                    "signing": {"type": "boolean", "description": "only check SMB signing status"}
+                },
+                "required": ["host"]
+            }),
+            "crowbar" => json!({
+                "type": "object",
+                "properties": {
+                    "target": {"type": "string", "description": "in-scope host, IP or CIDR"},
+                    "plugin": {"type": "string", "enum": ["rdp", "sshkey", "vnckey"], "description": "service to test"},
+                    "username": {"type": "string", "description": "single username"},
+                    "password": {"type": "string", "description": "single password (or passlist/keyfile)"},
+                    "passlist": {"type": "string", "description": "password list file under tools dir or data root"},
+                    "keyfile": {"type": "string", "description": "SSH/VNC key file under tools dir or data root"},
+                    "port": {"type": "integer", "description": "service port, default per plugin"}
+                },
+                "required": ["target", "plugin"]
+            }),
+            "tplmap" => json!({
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "in-scope http(s) URL with the parameter to test"}
+                },
+                "required": ["url"]
+            }),
+            "patator" => json!({
+                "type": "object",
+                "properties": {
+                    "module": {"type": "string", "enum": ["ftp_login","ssh_login","smtp_login","imap_login","pop_login","ldap_login","smb_login","mysql_login","pgsql_login","vnc_login","rdp_login","telnet_login","mssql_login"], "description": "login module"},
+                    "host": {"type": "string", "description": "in-scope host or IP"},
+                    "port": {"type": "integer", "description": "optional service port"},
+                    "username": {"type": "string", "description": "single username"},
+                    "password": {"type": "string", "description": "single password (or passlist)"},
+                    "passlist": {"type": "string", "description": "password list file under tools dir or data root"},
+                    "threads": {"type": "integer", "description": "1-16, default 4"}
+                },
+                "required": ["module", "host"]
+            }),
+            "droopescan" => json!({
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "in-scope http(s) url"},
+                    "cms": {"type": "string", "enum": ["drupal", "wordpress", "silverstripe", "joomla", "moodle"], "description": "CMS plugin, default drupal"},
+                    "threads": {"type": "integer", "description": "1-32, default 8"}
+                },
+                "required": ["url"]
+            }),
+            "drupwn" => json!({
+                "type": "object",
+                "properties": {
+                    "target": {"type": "string", "description": "in-scope Drupal hostname"},
+                    "threads": {"type": "integer", "description": "1-20, default 4"}
+                },
+                "required": ["target"]
+            }),
+            "habu" => json!({
+                "type": "object",
+                "properties": {
+                    "check": {"type": "string", "enum": ["http.headers", "http.tech", "http.options", "vhosts", "whois.domain"], "description": "Habu subcommand"},
+                    "target": {"type": "string", "description": "in-scope URL or hostname"}
+                },
+                "required": ["check", "target"]
+            }),
+            "checksec" => json!({
+                "type": "object",
+                "properties": {
+                    "target": {"type": "string", "description": "local ELF/binary under the tools dir or data root (offline)"}
+                },
+                "required": ["target"]
+            }),
+            "dvcs-ripper" => json!({
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "in-scope http(s) url; /.git/ (or vcs path) appended if absent"},
+                    "vcs": {"type": "string", "enum": ["git", "svn", "hg", "bzr"], "description": "version control system, default git"},
+                    "insecure": {"type": "boolean", "description": "skip TLS certificate verification (-s)"}
+                },
+                "required": ["url"]
+            }),
+            "svn-extractor" => json!({
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "in-scope http(s) url with the exposed .svn directory"},
+                    "userlist": {"type": "boolean", "description": "show usernames used for commits"},
+                    "noextract": {"type": "boolean", "description": "show content without extracting files"}
+                },
+                "required": ["url"]
+            }),
             _ => json!({"type": "object", "properties": {}}),
         }
     }
@@ -1500,42 +2986,35 @@ impl Tool for HostTool {
         ctx: &'a ToolCtx,
     ) -> crate::exec::BoxFutureTool<'a, anyhow::Result<ToolOutput>> {
         Box::pin(async move {
-            // john is an offline tool: no target, so no scope check applies.
+            
             if self.entry.binary == "john" {
                 return self.execute_john(input, ctx).await;
             }
 
-            // Scope check on whatever authority the input describes.
             let target = ["host", "url", "dc_ip", "target"]
                 .iter()
                 .find_map(|k| input.get(*k).and_then(|v| v.as_str()))
                 .unwrap_or_default();
-            if target.is_empty() {
+            if target.is_empty() && !matches!(self.entry.binary, "yara" | "gitleaks" | "jadx" | "bulk_extractor" | "vol" | "trufflehog" | "checksec") {
                 anyhow::bail!("missing target for {}", self.entry.binary);
             }
             let has_scheme = target.contains("://");
             let scope_target = scope_target_of(target);
-            if scope_target.is_empty() {
+            if scope_target.is_empty() && !matches!(self.entry.binary, "yara" | "gitleaks" | "jadx" | "bulk_extractor" | "vol" | "trufflehog" | "checksec") {
                 anyhow::bail!("missing target for {}", self.entry.binary);
             }
-            ctx.check_scope(&scope_target)?;
-            if has_scheme {
-                ctx.check_scope(&authority_of(target))?;
+            if !matches!(self.entry.binary, "yara" | "gitleaks" | "jadx" | "bulk_extractor" | "vol" | "trufflehog" | "checksec") {
+                ctx.check_scope(&scope_target)?;
+                if has_scheme {
+                    ctx.check_scope(&authority_of(target))?;
+                }
             }
 
-            // Resolve DNS for a bare hostname right before executing, so the
-            // audit trail shows the address actually used rather than only
-            // the name the operator scoped, and — whenever the scope itself
-            // names concrete IP ranges, which is the configuration the README
-            // recommends — a hostname that now resolves outside those ranges
-            // is refused instead of silently scanned. This narrows, but
-            // cannot fully close, the gap between this check and the
-            // moment the host tool itself resolves the name: that binary
-            // does its own DNS lookup and nothing in user space can pin a
-            // third-party tool's connection to one address without breaking
-            // vhost-based tools (nikto, sqlmap) that need the name intact.
             let mut resolved_ips: Vec<String> = Vec::new();
-            if scope_target.parse::<std::net::IpAddr>().is_err() && !scope_target.contains('/') {
+            if !matches!(self.entry.binary, "yara" | "gitleaks" | "jadx" | "bulk_extractor" | "vol" | "trufflehog" | "checksec")
+                && scope_target.parse::<std::net::IpAddr>().is_err()
+                && !scope_target.contains('/')
+            {
                 match crate::tools::dns::resolve_addresses(&scope_target).await {
                     Ok(ips) => {
                         resolved_ips = ips.iter().map(|ip| ip.to_string()).collect();
@@ -1579,11 +3058,22 @@ impl Tool for HostTool {
 
             let args = self.build_args(&input, ctx)?;
 
+            let binary: &str = match self.entry.binary {
+                "dvcs-ripper" => match super::opt_str_field(&input, "vcs").as_deref() {
+                    None | Some("git") => "rip-git.pl",
+                    Some("svn") => "rip-svn.pl",
+                    Some("hg") => "rip-hg.pl",
+                    Some("bzr") => "rip-bzr.pl",
+                    Some(_) => unreachable!("build_args validated vcs"),
+                },
+                other => other,
+            };
+
             let started = std::time::Instant::now();
             let outcome = exec::run(
                 ExecRequest {
                     tool: self.name(),
-                    binary: self.entry.binary,
+                    binary,
                     args: &args,
                     timeout: self.timeout(),
                     max_output_bytes: ctx.config.max_output_bytes,
@@ -1597,7 +3087,6 @@ impl Tool for HostTool {
             let summary = self.summarize(&outcome);
             let elapsed = started.elapsed().as_millis() as u64;
 
-            // Full raw output becomes a retention-tracked artifact.
             let blob = format!(
                 "$ {} {}\n--- stdout ---\n{}\n--- stderr ---\n{}\n(exit {:?}, truncated: {})\n",
                 self.entry.binary,
@@ -1661,8 +3150,7 @@ mod tests {
 
         assert_eq!(args[0], "-h");
         assert!(args.windows(2).any(|w| w == ["-port", "443"]), "{args:?}");
-        // `-Format` selects the file writer; with no `-o` nikto aborts with
-        // "Unable to open '' for write" and never scans.
+
         assert!(!args.contains(&"-Format".to_string()), "{args:?}");
         let at = args
             .iter()
@@ -1685,10 +3173,48 @@ mod tests {
             "crackmapexec",
             "bloodhound-python",
             "kube-hunter",
+            "dnsrecon",
+            "wfuzz",
+            "commix",
+            "knockpy",
+            "crowbar",
+            "tplmap",
+            "patator",
         ] {
             assert!(entry(b).offensive, "{b} must require --offensive");
         }
-        for b in ["nmap", "nikto", "tcpdump", "testssl.sh", "gobuster"] {
+        for b in [
+            "nmap",
+            "nikto",
+            "tcpdump",
+            "testssl.sh",
+            "gobuster",
+            "subfinder",
+            "sslscan",
+            "wafw00f",
+            "dirsearch",
+            "wig",
+            "yara",
+            "parameth",
+            "gitleaks",
+            "jadx",
+            "bulk_extractor",
+            "vol",
+            "photon",
+            "GitHack.py",
+            "waybackpack",
+            "trufflehog",
+            "git-dumper.sh",
+            "ssh-audit",
+            "dnstwist",
+            "smbmap",
+            "droopescan",
+            "drupwn",
+            "habu",
+            "checksec",
+            "dvcs-ripper",
+            "svn-extractor",
+        ] {
             assert!(!entry(b).offensive, "{b} must stay non-offensive");
         }
         assert_eq!(entry("nuclei").binary, "nuclei");
@@ -1927,6 +3453,543 @@ mod tests {
     }
 
     #[test]
+    fn profile_adapters_build_closed_argv() {
+        let ctx = super::super::test_ctx();
+
+        let s = HostTool {
+            entry: entry("subfinder"),
+        };
+        let args = s.build_args(&json!({"host": "example.com"}), &ctx).unwrap();
+        assert_eq!(args[0], "-d");
+        assert!(args.contains(&"-silent".to_string()));
+        assert!(args.contains(&"-duc".to_string()), "no update-check callback");
+        assert!(s
+            .build_args(&json!({"host": "example.com; rm -rf /"}), &ctx)
+            .is_err());
+
+        let ss = HostTool {
+            entry: entry("sslscan"),
+        };
+        let args = ss.build_args(&json!({"host": "example.com", "port": 8443}), &ctx).unwrap();
+        assert_eq!(args, vec!["example.com:8443"]);
+        assert!(ss
+            .build_args(&json!({"host": "example.com", "port": 70_000}), &ctx)
+            .is_err());
+
+        let w = HostTool {
+            entry: entry("wafw00f"),
+        };
+        assert!(w
+            .build_args(&json!({"url": "ftp://example.com"}), &ctx)
+            .is_err());
+        let args = w
+            .build_args(&json!({"url": "https://example.com"}), &ctx)
+            .unwrap();
+        assert_eq!(args, vec!["https://example.com"]);
+
+        let d = HostTool {
+            entry: entry("dnsrecon"),
+        };
+        let args = d.build_args(&json!({"host": "example.com"}), &ctx).unwrap();
+        assert_eq!(args, vec!["-d", "example.com", "-t", "std"]);
+        assert!(d
+            .build_args(&json!({"host": "example.com/$(id)"}), &ctx)
+            .is_err());
+
+        let f = HostTool {
+            entry: entry("wfuzz"),
+        };
+        let args = f
+            .build_args(&json!({"url": "https://example.com/api", "threads": 999}), &ctx)
+            .unwrap();
+        assert!(args.contains(&"-u".to_string()));
+        assert!(
+            args.iter().any(|a| a.ends_with("/FUZZ")),
+            "FUZZ placeholder must be appended: {args:?}"
+        );
+        let t_idx = args.iter().position(|a| a == "-t").unwrap() + 1;
+        assert_eq!(args[t_idx], "50", "threads must clamp to the max");
+        let z_idx = args.iter().position(|a| a == "-z").unwrap() + 1;
+        assert!(
+            args[z_idx].starts_with("file,") && args[z_idx].ends_with("wfuzz-wordlist.txt"),
+            "{:?}",
+            args[z_idx]
+        );
+        assert!(
+            std::path::Path::new(args[z_idx].trim_start_matches("file,")).exists(),
+            "bundled wordlist must be written"
+        );
+    }
+
+    #[test]
+    fn batch2_adapters_build_closed_argv() {
+        let ctx = super::super::test_ctx();
+
+        let d = HostTool {
+            entry: entry("dirsearch"),
+        };
+        let args = d
+            .build_args(&json!({"url": "https://example.com", "extensions": "php,html"}), &ctx)
+            .unwrap();
+        assert_eq!(args, vec!["-u", "https://example.com", "-e", "php,html"]);
+        assert!(d
+            .build_args(&json!({"url": "https://example.com", "extensions": "php;rm"}), &ctx)
+            .is_err());
+        assert!(d.build_args(&json!({"url": "ftp://example.com"}), &ctx).is_err());
+
+        let w = HostTool {
+            entry: entry("wig"),
+        };
+        let args = w
+            .build_args(&json!({"url": "https://example.com", "threads": 999}), &ctx)
+            .unwrap();
+        assert_eq!(args, vec!["-q", "-N", "-t", "50", "https://example.com"]);
+        assert!(w.build_args(&json!({"url": "ftp://example.com"}), &ctx).is_err());
+
+        let root = ctx.config.paths.root.clone();
+        let rules = root.join("test-rules.yar");
+        let target = root.join("test-target.bin");
+        std::fs::write(&rules, "rule dummy { condition: true }").unwrap();
+        std::fs::write(&target, b"dummy").unwrap();
+        let y = HostTool {
+            entry: entry("yara"),
+        };
+        let args = y
+            .build_args(
+                &json!({"rules": rules.display().to_string(), "target": target.display().to_string()}),
+                &ctx,
+            )
+            .unwrap();
+        assert_eq!(args.len(), 2);
+        assert!(y
+            .build_args(&json!({"rules": "/etc/passwd", "target": target.display().to_string()}), &ctx)
+            .is_err(), "rules outside tools/data roots must be refused");
+        assert!(y
+            .build_args(&json!({"rules": rules.display().to_string(), "target": "/nonexistent-xyz.bin"}), &ctx)
+            .is_err(), "missing target must be refused");
+    }
+
+    #[test]
+    fn batch3_adapters_build_closed_argv() {
+        let ctx = super::super::test_ctx();
+
+        let p = HostTool {
+            entry: entry("parameth"),
+        };
+        let args = p
+            .build_args(&json!({"url": "https://example.com/?id=1", "threads": 999, "params": "debug,admin"}), &ctx)
+            .unwrap();
+        assert_eq!(args[0], "-u");
+        assert!(args.contains(&"-p".to_string()));
+        let t_idx = args.iter().position(|a| a == "-t").unwrap() + 1;
+        assert_eq!(args[t_idx], "50");
+        assert!(p
+            .build_args(&json!({"url": "https://example.com", "params": "a b;rm"}), &ctx)
+            .is_err());
+        assert!(p.build_args(&json!({"url": "ftp://example.com"}), &ctx).is_err());
+
+        let root = ctx.config.paths.root.clone();
+        let repo = root.join("leaky-repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let g = HostTool {
+            entry: entry("gitleaks"),
+        };
+        let args = g
+            .build_args(&json!({"target": repo.display().to_string()}), &ctx)
+            .unwrap();
+        assert_eq!(args[0], "dir");
+        assert!(args.contains(&"--redact=100".to_string()));
+        assert!(args.contains(&"--exit-code=0".to_string()));
+        assert_eq!(args.last().unwrap(), &repo.display().to_string());
+        assert!(g
+            .build_args(&json!({"target": repo.display().to_string(), "mode": "stdin"}), &ctx)
+            .is_err(), "only dir/git modes are exposed");
+        assert!(g
+            .build_args(&json!({"target": "/etc"}), &ctx)
+            .is_err(), "paths outside tools/data roots must be refused");
+
+        let c = HostTool {
+            entry: entry("commix"),
+        };
+        let args = c
+            .build_args(&json!({"url": "https://example.com/?x=1", "technique": "boolean-based"}), &ctx)
+            .unwrap();
+        assert!(args.contains(&"--batch".to_string()));
+        assert!(!args.iter().any(|a| a.contains("os-shell") || a == "--oob" || a == "--eval"),
+            "shell/oob/eval options must never be reachable: {args:?}");
+        assert!(c
+            .build_args(&json!({"url": "https://example.com", "technique": "os-shell"}), &ctx)
+            .is_err());
+    }
+
+    #[test]
+    fn batch4_offline_adapters_build_closed_argv() {
+        let ctx = super::super::test_ctx();
+        let root = ctx.config.paths.root.clone();
+        let apk = root.join("app.apk");
+        let img = root.join("disk.img");
+        std::fs::write(&apk, b"PK\x03\x04").unwrap();
+        std::fs::write(&img, b"image-bytes").unwrap();
+
+        let j = HostTool {
+            entry: entry("jadx"),
+        };
+        let args = j
+            .build_args(&json!({"target": apk.display().to_string(), "output": "../evil"}), &ctx)
+            .unwrap();
+        assert_eq!(args[0], "-d");
+        assert_eq!(args[1], "evil", "output must be one sanitized folder name: {args:?}");
+        assert!(!args[1].contains('/'));
+        assert!(j
+            .build_args(&json!({"target": "/etc/passwd"}), &ctx)
+            .is_err(), "targets outside tools/data roots must be refused");
+        let args = j
+            .build_args(&json!({"target": apk.display().to_string()}), &ctx)
+            .unwrap();
+        assert_eq!(args[1], "jadx-out");
+
+        let b = HostTool {
+            entry: entry("bulk_extractor"),
+        };
+        let args = b
+            .build_args(&json!({"target": img.display().to_string()}), &ctx)
+            .unwrap();
+        assert_eq!(args, vec!["-o", "bulk_extractor-out", &img.display().to_string()]);
+
+        let v = HostTool {
+            entry: entry("vol"),
+        };
+        let args = v.build_args(&json!({"target": img.display().to_string()}), &ctx).unwrap();
+        assert_eq!(args, vec!["-f", &img.display().to_string(), "windows.info"]);
+        let args = v
+            .build_args(&json!({"target": img.display().to_string(), "plugin": "linux.bash"}), &ctx)
+            .unwrap();
+        assert_eq!(args[2], "linux.bash");
+        assert!(v
+            .build_args(&json!({"target": img.display().to_string(), "plugin": "windows.pslist; rm -rf /"}), &ctx)
+            .is_err());
+        assert!(v
+            .build_args(&json!({"target": img.display().to_string(), "plugin": "Windows.Info"}), &ctx)
+            .is_err(), "plugin segments are lowercase-only");
+    }
+
+    #[test]
+    fn batch5_adapters_build_closed_argv() {
+        let ctx = super::super::test_ctx();
+
+        let p = HostTool {
+            entry: entry("photon"),
+        };
+        let args = p
+            .build_args(&json!({"url": "https://example.com", "level": 99, "threads": 999}), &ctx)
+            .unwrap();
+        assert_eq!(args, vec!["-u", "https://example.com", "-l", "5", "-t", "50"]);
+        assert!(!args.iter().any(|a| a == "--update" || a == "--clone" || a == "--wayback"),
+            "update/clone/wayback options must never be reachable: {args:?}");
+        assert!(p.build_args(&json!({"url": "ftp://example.com"}), &ctx).is_err());
+
+        let g = HostTool {
+            entry: entry("GitHack.py"),
+        };
+        let args = g.build_args(&json!({"url": "https://example.com"}), &ctx).unwrap();
+        assert_eq!(args, vec!["https://example.com/.git/"]);
+        let args = g.build_args(&json!({"url": "https://example.com/.git"}), &ctx).unwrap();
+        assert_eq!(args, vec!["https://example.com/.git/"]);
+        let args = g.build_args(&json!({"url": "https://example.com/.git/"}), &ctx).unwrap();
+        assert_eq!(args, vec!["https://example.com/.git/"]);
+
+        let w = HostTool {
+            entry: entry("waybackpack"),
+        };
+        let args = w
+            .build_args(&json!({"url": "https://example.com/", "from_date": "201501", "to_date": "201604"}), &ctx)
+            .unwrap();
+        assert_eq!(
+            args,
+            vec!["https://example.com/", "--list", "--from-date", "201501", "--to-date", "201604"]
+        );
+        assert!(!args.iter().any(|a| a == "-d"), "list-only: download dir never exposed");
+        assert!(w
+            .build_args(&json!({"url": "https://example.com", "from_date": "2015-01-01"}), &ctx)
+            .is_err());
+    }
+
+    #[test]
+    fn batch6_adapters_build_closed_argv() {
+        let ctx = super::super::test_ctx();
+        let root = ctx.config.paths.root.clone();
+        let repo = root.join("scan-me");
+        std::fs::create_dir_all(&repo).unwrap();
+
+        let t = HostTool {
+            entry: entry("trufflehog"),
+        };
+        let args = t
+            .build_args(&json!({"target": repo.display().to_string()}), &ctx)
+            .unwrap();
+        assert_eq!(args[0], "filesystem");
+        assert!(args.contains(&"--no-verification".to_string()),
+            "verification (logging in with found secrets) must stay off: {args:?}");
+        assert!(args.contains(&"--no-update".to_string()));
+        assert!(args.contains(&"--json".to_string()));
+        assert!(t.build_args(&json!({"target": "/etc"}), &ctx).is_err());
+
+        let k = HostTool {
+            entry: entry("knockpy"),
+        };
+        let args = k.build_args(&json!({"host": "example.com"}), &ctx).unwrap();
+        assert!(args.contains(&"--recon".to_string()));
+        assert!(args.contains(&"--json".to_string()));
+        assert!(!args.contains(&"--bruteforce".to_string()),
+            "bruteforce must be opt-in per call");
+        let args = k
+            .build_args(&json!({"host": "example.com", "bruteforce": true, "threads": 9999, "timeout": 999}), &ctx)
+            .unwrap();
+        assert!(args.contains(&"--bruteforce".to_string()));
+        let th_idx = args.iter().position(|a| a == "--threads").unwrap() + 1;
+        assert_eq!(args[th_idx], "250");
+        let to_idx = args.iter().position(|a| a == "--timeout").unwrap() + 1;
+        assert_eq!(args[to_idx], "30");
+        assert!(k.build_args(&json!({"host": "example.com;id"}), &ctx).is_err());
+
+        let g = HostTool {
+            entry: entry("git-dumper.sh"),
+        };
+        let args = g
+            .build_args(&json!({"url": "https://example.com", "dest": "../evil"}), &ctx)
+            .unwrap();
+        assert_eq!(args[0], "https://example.com/.git/");
+        assert_eq!(args[1], "evil");
+        assert!(!args[1].contains('/'));
+    }
+
+    #[test]
+    fn batch7_adapters_build_closed_argv() {
+        let ctx = super::super::test_ctx();
+
+        let s = HostTool {
+            entry: entry("ssh-audit"),
+        };
+        let args = s.build_args(&json!({"host": "example.com", "port": 2222}), &ctx).unwrap();
+        assert_eq!(args[0], "-j");
+        assert!(args.contains(&"-n".to_string()));
+        assert!(args.contains(&"--skip-rate-test".to_string()),
+            "rate test / DHEat probes must stay off: {args:?}");
+        assert!(!args.iter().any(|a| a.contains("dheat")), "{args:?}");
+        let p = args.iter().position(|a| a == "-p").unwrap() + 1;
+        assert_eq!(args[p], "2222");
+        assert_eq!(args.last().unwrap(), "example.com");
+        assert!(s.build_args(&json!({"host": "example.com; rm -rf /"}), &ctx).is_err());
+
+        let d = HostTool {
+            entry: entry("dnstwist"),
+        };
+        let args = d.build_args(&json!({"host": "example.com"}), &ctx).unwrap();
+        assert_eq!(args, vec!["--format", "json", "example.com"]);
+        assert!(!args.contains(&"--lsh".to_string()) && !args.contains(&"--phash".to_string()),
+            "web-fetching phishing detection modes must not be exposed: {args:?}");
+        let args = d
+            .build_args(&json!({"host": "example.com", "registered": true}), &ctx)
+            .unwrap();
+        assert!(args.contains(&"--registered".to_string()));
+        assert!(d.build_args(&json!({"host": "-x; id"}), &ctx).is_err());
+    }
+
+    #[test]
+    fn batch8_adapters_build_closed_argv() {
+        let ctx = super::super::test_ctx();
+
+        let s = HostTool {
+            entry: entry("smbmap"),
+        };
+        let args = s
+            .build_args(&json!({"host": "10.0.0.5", "domain": "corp.local", "username": "svc", "password": "pw", "signing": true}), &ctx)
+            .unwrap();
+        assert_eq!(args[0], "-H");
+        assert!(args.contains(&"--no-update".to_string()));
+        assert!(args.contains(&"--signing".to_string()));
+        assert!(args.contains(&"--no-banner".to_string()));
+        for forbidden in ["-x", "--download", "--upload", "--delete", "-F"] {
+            assert!(!args.iter().any(|a| a == forbidden), "smbmap `{forbidden}` must not be exposed: {args:?}");
+        }
+        
+        let args = s
+            .build_args(&json!({"host": "10.0.0.5", "username": "svc"}), &ctx)
+            .unwrap();
+        assert!(args.contains(&"--no-pass".to_string()));
+        assert!(s.build_args(&json!({"host": "10.0.0.5; id"}), &ctx).is_err());
+
+        let c = HostTool {
+            entry: entry("crowbar"),
+        };
+        let args = c
+            .build_args(&json!({"target": "10.0.0.0/24", "plugin": "rdp", "username": "admin", "password": "x"}), &ctx)
+            .unwrap();
+        assert_eq!(args[0], "-b");
+        assert_eq!(args[1], "rdp");
+        assert!(args.contains(&"-s".to_string()));
+        assert!(args.contains(&"-c".to_string()));
+        assert!(args.contains(&"-q".to_string()));
+        assert!(c
+            .build_args(&json!({"target": "10.0.0.0/24", "plugin": "openvpn", "password": "x"}), &ctx)
+            .is_err(), "only rdp/sshkey/vnckey plugins");
+        assert!(c
+            .build_args(&json!({"target": "10.0.0.0/24", "plugin": "rdp"}), &ctx)
+            .is_err(), "needs password, passlist or keyfile");
+        assert!(c
+            .build_args(&json!({"target": "10.0.0.0/24", "plugin": "rdp", "keyfile": "/nonexistent-key-xyz"}), &ctx)
+            .is_err(), "keyfile must be an existing file");
+    }
+
+    #[test]
+    fn batch10_adapters_build_closed_argv() {
+        let ctx = super::super::test_ctx();
+
+        let t = HostTool {
+            entry: entry("tplmap"),
+        };
+        let args = t
+            .build_args(&json!({"url": "https://example.com/page?name=John"}), &ctx)
+            .unwrap();
+        assert_eq!(args, vec!["-u", "https://example.com/page?name=John"]);
+        for forbidden in ["--os-shell", "--os-cmd", "--bind-shell", "--reverse-shell", "--upload", "--download"] {
+            assert!(!args.iter().any(|a| a == forbidden), "tplmap `{forbidden}` must not be exposed: {args:?}");
+        }
+        assert!(t.build_args(&json!({"url": "ftp://example.com"}), &ctx).is_err());
+
+        let p = HostTool {
+            entry: entry("patator"),
+        };
+        let args = p
+            .build_args(&json!({"module": "ssh_login", "host": "10.0.0.5", "port": 2222, "username": "root", "password": "x"}), &ctx)
+            .unwrap();
+        assert_eq!(args[0], "ssh_login");
+        assert!(args.contains(&"host=10.0.0.5".to_string()));
+        assert!(args.contains(&"port=2222".to_string()));
+        assert!(args.contains(&"user=root".to_string()));
+        assert!(args.contains(&"password=x".to_string()));
+        assert!(args.contains(&"--threads".to_string()));
+        assert!(p
+            .build_args(&json!({"module": "http_fuzz", "host": "10.0.0.5", "password": "x"}), &ctx)
+            .is_err(), "only login modules are in the closed set");
+        assert!(p
+            .build_args(&json!({"module": "ssh_login", "host": "10.0.0.5", "username": "root"}), &ctx)
+            .is_err(), "needs password or passlist");
+        assert!(p
+            .build_args(&json!({"module": "ssh_login", "host": "10.0.0.5", "password": "x", "passlist": "/nonexistent-list-xyz"}), &ctx)
+            .is_err(), "passlist must be an existing file");
+        let args = p
+            .build_args(&json!({"module": "ftp_login", "host": "10.0.0.5", "password": "x", "threads": 999}), &ctx)
+            .unwrap();
+        let ti = args.iter().position(|a| a == "--threads").unwrap() + 1;
+        assert_eq!(args[ti], "16");
+    }
+
+    #[test]
+    fn batch11_droopescan_builds_closed_argv() {
+        let ctx = super::super::test_ctx();
+        let d = HostTool {
+            entry: entry("droopescan"),
+        };
+        let args = d.build_args(&json!({"url": "https://example.com"}), &ctx).unwrap();
+        assert_eq!(args, vec!["scan", "drupal", "-u", "https://example.com", "--output", "json", "-t", "8"]);
+        let args = d
+            .build_args(&json!({"url": "https://example.com", "cms": "wordpress", "threads": 999}), &ctx)
+            .unwrap();
+        assert_eq!(args[1], "wordpress");
+        let ti = args.iter().position(|a| a == "-t").unwrap() + 1;
+        assert_eq!(args[ti], "32");
+        assert!(d.build_args(&json!({"url": "https://example.com", "cms": "nope"}), &ctx).is_err());
+        assert!(d.build_args(&json!({"url": "ftp://example.com"}), &ctx).is_err());
+    }
+
+    #[test]
+    fn batch12_drupwn_is_enum_only() {
+        let ctx = super::super::test_ctx();
+        let d = HostTool {
+            entry: entry("drupwn"),
+        };
+        let args = d.build_args(&json!({"target": "drupal.example.com", "threads": 999}), &ctx).unwrap();
+        assert!(args.contains(&"--mode".to_string()) && args.contains(&"enum".to_string()));
+        assert!(args.contains(&"--target".to_string()));
+        assert!(!args.iter().any(|a| a == "exploit" || a == "--update"),
+            "exploit mode / self-update must never be exposed: {args:?}");
+        assert!(args.contains(&"--users".to_string()) && args.contains(&"--modules".to_string()));
+        let ti = args.iter().position(|a| a == "--thread").unwrap() + 1;
+        assert_eq!(args[ti], "20");
+        assert!(d.build_args(&json!({"target": "host; id"}), &ctx).is_err());
+    }
+
+    #[test]
+    fn batch14_habu_is_closed_to_passive_web_checks() {
+        let ctx = super::super::test_ctx();
+        let h = HostTool {
+            entry: entry("habu"),
+        };
+        let args = h
+            .build_args(&json!({"check": "http.headers", "target": "https://example.com"}), &ctx)
+            .unwrap();
+        assert_eq!(args, vec!["http.headers", "https://example.com"]);
+        let args = h
+            .build_args(&json!({"check": "vhosts", "target": "example.com"}), &ctx)
+            .unwrap();
+        assert_eq!(args, vec!["vhosts", "example.com"]);
+        for bad in ["arp.poison", "tcp.synflood", "land", "server.ftp", "dhcp.starvation"] {
+            assert!(h
+                .build_args(&json!({"check": bad, "target": "example.com"}), &ctx)
+                .is_err(), "habu `{bad}` must not be reachable");
+        }
+        assert!(h
+            .build_args(&json!({"check": "http.headers", "target": "example.com; id"}), &ctx)
+            .is_err());
+    }
+
+    #[test]
+    fn batch15_checksec_is_offline_and_path_confined() {
+        let ctx = super::super::test_ctx();
+        let c = HostTool {
+            entry: entry("checksec"),
+        };
+        let root = ctx.config.paths.root.clone();
+        let bin = root.join("sample-elf");
+        std::fs::write(&bin, b"\x7fELF").unwrap();
+        let args = c.build_args(&json!({"target": bin.display().to_string()}), &ctx).unwrap();
+        assert_eq!(args.len(), 2);
+        assert!(args[0].starts_with("--file=") && args[0].ends_with("sample-elf"), "{args:?}");
+        assert_eq!(args[1], "--output=json");
+        assert!(c.build_args(&json!({"target": "/bin/ls"}), &ctx).is_err(),
+            "targets outside tools/data roots must be refused");
+        assert!(c.build_args(&json!({"target": "/nonexistent-bin-xyz"}), &ctx).is_err());
+    }
+
+    #[test]
+    fn batch16_dvcs_ripper_and_svn_extractor_build_closed_argv() {
+        let ctx = super::super::test_ctx();
+        let d = HostTool {
+            entry: entry("dvcs-ripper"),
+        };
+        let args = d.build_args(&json!({"url": "https://example.com"}), &ctx).unwrap();
+        assert_eq!(args, vec!["-u", "https://example.com/.git/"]);
+        let args = d
+            .build_args(&json!({"url": "https://example.com/.svn/", "vcs": "svn", "insecure": true}), &ctx)
+            .unwrap();
+        assert_eq!(args, vec!["-u", "https://example.com/.svn/", "-s"]);
+        assert!(d.build_args(&json!({"url": "https://example.com", "vcs": "cvs"}), &ctx).is_err());
+        assert!(d.build_args(&json!({"url": "ftp://example.com"}), &ctx).is_err());
+
+        let s = HostTool {
+            entry: entry("svn-extractor"),
+        };
+        let args = s.build_args(&json!({"url": "https://example.com/.svn"}), &ctx).unwrap();
+        assert_eq!(args, vec!["--url", "https://example.com/.svn"]);
+        let args = s
+            .build_args(&json!({"url": "https://example.com", "userlist": true, "noextract": true}), &ctx)
+            .unwrap();
+        assert!(args.contains(&"--userlist".to_string()) && args.contains(&"--noextract".to_string()));
+        assert!(s.build_args(&json!({"url": "ftp://example.com"}), &ctx).is_err());
+    }
+
+    #[test]
     fn argument_builders_never_emit_shell_metacharacters() {
         let ctx = super::super::test_ctx();
         let sqlmap = HostTool {
@@ -1949,12 +4012,11 @@ mod tests {
             .unwrap();
         assert_eq!(args[0], "-sT");
         assert!(args.contains(&"1-100".to_string()));
-        // Model cannot inject arbitrary flags.
+        
         assert!(nmap
             .build_args(&json!({"host": "10.0.0.1", "ports": "-oN /etc/x"}), &ctx)
             .is_err());
-        // Host strings are passed verbatim as a single argv element (no shell), and
-        // the scope check rejects them before execution.
+
         let hostile = nmap
             .build_args(&json!({"host": "10.0.0.1; rm -rf /"}), &ctx)
             .unwrap();
@@ -1973,9 +4035,7 @@ mod tests {
         assert!(t
             .build_args(&json!({"iface": "doesnotexist0"}), &ctx)
             .is_err());
-        // Any real interface works regardless of its name: CI runners use eth0
-        // or lo while a laptop may use wlan0. The check is that the name exists
-        // under /sys/class/net, then the argument carries it verbatim.
+
         let ifaces = ["wlan0", "eth0", "lo"];
         let real = ifaces
             .iter()
@@ -1984,22 +4044,19 @@ mod tests {
             let args = t.build_args(&json!({"iface": *name}), &ctx).unwrap();
             assert!(args.iter().any(|a| a == name));
         } else {
-            // A host with no network namespace at all has nothing to validate
-            // against; the malformed-name checks above still ran.
+
             eprintln!("no known network interface on this host; skipping the accept case");
         }
     }
 
     #[test]
     fn cidr_targets_are_kept_intact_for_the_scope_check() {
-        // A bare CIDR goes to Scope::allows whole, not stripped to its base
-        // address the way a URL path would be.
+
         assert_eq!(scope_target_of("10.0.0.0/24"), "10.0.0.0/24");
         assert_eq!(scope_target_of("10.0.0.5"), "10.0.0.5");
-        // A URL's path is still stripped as before.
+        
         assert_eq!(scope_target_of("https://example.com/a/b"), "example.com");
-        // Not a CIDR shape (host/path, or a non-digit "prefix"): falls back to
-        // authority stripping rather than being misread as a network.
+
         assert_eq!(scope_target_of("example.com/admin"), "example.com");
     }
 
@@ -2015,10 +4072,7 @@ mod tests {
 
     #[tokio::test]
     async fn msfconsole_cannot_widen_a_cidr_scope_via_the_base_address() {
-        // End-to-end regression for the scope-bypass this patch closes: a
-        // scope of 10.0.0.0/24 must not let a model-supplied RHOSTS of
-        // 10.0.0.0/8 through just because the network's base address
-        // ("10.0.0.0") legitimately sits inside the declared /24.
+
         let mut ctx = super::super::test_ctx();
         ctx.scope = std::sync::Arc::new(lantern_core::scope::Scope::parse("10.0.0.0/24").unwrap());
         let m = HostTool {
@@ -2036,9 +4090,6 @@ mod tests {
             "expected a scope rejection, got: {err}"
         );
 
-        // The equal /24 — exactly what was declared — must still be allowed
-        // through the scope gate (it may still fail later for lack of a real
-        // msfconsole binary in the test sandbox; that is a different error).
         let ok_or_sandbox = m
             .execute(
                 json!({"module": "auxiliary/scanner/http/title", "host": "10.0.0.0/24"}),
@@ -2121,7 +4172,7 @@ mod tests {
         assert!(args.contains(&"-jsonl".to_string()));
         assert!(args.contains(&"-severity".to_string()));
         assert!(args.contains(&"high".to_string()));
-        // Positional target is the url, one argv element.
+        
         assert!(args.iter().any(|a| a == "https://example.org/login"));
 
         assert!(
@@ -2175,7 +4226,6 @@ mod tests {
         ]
         );
 
-        // A value cannot chain a second console command.
         let err = m
             .build_args(
                 &json!({"module": "auxiliary/scanner/http/title", "host": "10.0.0.5",
@@ -2185,7 +4235,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("rejected character"), "{err}");
-        // Module paths are strict, so no option-string smuggling there either.
+        
         assert!(m
             .build_args(
                 &json!({"module": "auxiliary/x; run", "host": "10.0.0.5"}),
@@ -2199,7 +4249,7 @@ mod tests {
                 &ctx
             )
             .is_err());
-        // RHOSTS is set from the scope-checked `host`, never from free-form options.
+        
         assert!(m
             .build_args(
                 &json!({"module": "auxiliary/scanner/http/title", "host": "10.0.0.5",
@@ -2265,7 +4315,6 @@ mod tests {
         assert!(show.iter().any(|a| a == &hashfile.display().to_string()));
         assert!(crack.iter().all(|a| !a.contains(';') && !a.contains('|')));
 
-        // Reads outside the two directories Lantern owns are refused.
         assert!(j
             .john_plan(
                 &json!({"hashes": "x", "wordlist": "/etc/shadow"}),
@@ -2274,7 +4323,7 @@ mod tests {
                 60
             )
             .is_err());
-        // Format names cannot smuggle argv.
+        
         assert!(j
             .john_plan(
                 &json!({"hashes": "x", "wordlist": wl.display().to_string(),

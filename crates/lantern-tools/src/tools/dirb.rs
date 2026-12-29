@@ -1,8 +1,4 @@
-//! Directory/path discovery with the built-in wordlist.
-//!
-//! Two baselines are learned first (the real root and a guaranteed-missing
-//! path), so soft-404 pages and "everything returns 200" servers do not flood
-//! the report with noise.
+
 
 use crate::ctx::ToolCtx;
 use crate::registry::{Tool, ToolOutput};
@@ -55,12 +51,7 @@ async fn fetch(
         .to_string();
     let len = match resp.content_length() {
         Some(l) => l as usize,
-        // No Content-Length (chunked transfer, trivial for a hostile target
-        // to force) must not mean "read until the body ends": this runs
-        // once per candidate path - up to ~2.4k times a flow - so an
-        // unbounded read here is the DoS surface multiplied by the whole
-        // wordlist. Only the byte count is needed, so the cap can be
-        // generous without ever keeping the data around.
+
         None => crate::fetch::read_capped_body(resp, 1024 * 1024)
             .await
             .0
@@ -152,8 +143,6 @@ impl Tool for DirBrute {
                 .clamp(1, 64) as usize;
             let started = Instant::now();
 
-            // Baselines: the real root (to ignore trivially different pages) and a
-            // guaranteed-missing path (the soft-404 signature).
             let root = fetch(&ctx.http, &base, "/").await;
             let bogus = fetch(&ctx.http, &base, BOGUS_PATH).await;
             let soft404 = bogus.as_ref().map(|(s, l, _, _, _)| Baseline {
@@ -191,22 +180,21 @@ impl Tool for DirBrute {
             while let Some(res) = set.join_next().await {
                 match res {
                     Ok(Some(hit)) => {
-                        // Drop 404s outright.
+                        
                         if hit.status == 404 || hit.status == 400 || hit.status == 0 {
                             continue;
                         }
-                        // Drop soft-404 clones (same status + length as the bogus path).
+                        
                         if let Some(b) = &soft404 {
                             if hit.status == b.status && hit.length == b.length {
                                 continue;
                             }
                         }
-                        // Drop pages identical in size to the root landing page with 200.
+                        
                         if hit.status == 200 && hit.length == root_len && root_len > 0 {
                             continue;
                         }
-                        // Cap repeated identical (status,length) pairs to avoid
-                        // mass-false-positive servers flooding output.
+
                         let key = (hit.status, hit.length);
                         if hit.status == 200 && seen.len() > 40 && !seen.contains(&key) {
                             continue;
@@ -246,7 +234,6 @@ impl Tool for DirBrute {
                 errors
             );
 
-            // Keep raw listing as an artifact for the report.
             let blob = interesting.join("\n");
             let artifact = ctx.write_artifact("dirb.txt", blob.as_bytes()).ok();
 
@@ -274,7 +261,6 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    /// Serves `/` and `/admin`, 404s (with a uniform body) for everything else.
     async fn spawn_server() -> std::net::SocketAddr {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -341,7 +327,7 @@ mod tests {
                 .any(|h| h["path"] == "/nope" || h["path"] == "/missing"),
             "404s must be filtered: {hits:?}"
         );
-        // The soft-404 filter must not report the bogus probe itself.
+        
         assert!(!hits.iter().any(|h| {
             h["path"]
                 .as_str()

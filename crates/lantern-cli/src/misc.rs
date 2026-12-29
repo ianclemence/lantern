@@ -1,4 +1,4 @@
-//! `lantern flows`, `report`, `tools` and `gc`.
+
 
 use lantern_core::config::Config;
 use lantern_core::retention;
@@ -34,21 +34,6 @@ pub fn flows(config: &Config, limit: i64) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Remove a flow and everything it owns: every database row across every
-/// table (`Db::delete_flow`, one transaction), the flow's own artifact
-/// files, its per-flow working directory, and its rendered report. Asks for
-/// `yes` to actually happen unless the caller already confirmed - this is
-/// the one command in this CLI that destroys data with no retention window
-/// behind it (`gc` ages things out on a schedule the operator already set;
-/// this is immediate, and the point of giving it a name of its own, `rm`
-/// aside, is that it should never be the thing a tab-completion accident
-/// runs).
-///
-/// Returns the result message rather than printing it: `chat` is a managed
-/// inline-viewport TUI, and a raw `println!` from here mid-session would
-/// land outside that viewport's own redraw and corrupt the display until
-/// the next full redraw happened to paper over it. The CLI entry point
-/// prints the string itself; `chat` hands it to `say()`.
 pub fn delete_flow(config: &Config, flow_id: &str, yes: bool) -> anyhow::Result<String> {
     let db = Db::open(&config.paths.db())?;
     let Some(flow) = db.get_flow(flow_id)? else {
@@ -81,14 +66,12 @@ pub fn delete_flow(config: &Config, flow_id: &str, yes: bool) -> anyhow::Result<
     if workdir.is_dir() {
         let _ = std::fs::remove_dir_all(&workdir);
     }
-    // Remove the published report (per-target folder) and, for older flows,
-    // the original `<data root>/reports/<flow>.md` location.
+
     let published = config
         .paths
         .report_path(&flow.target, flow.created_at, flow_id);
     let legacy = config.paths.reports().join(format!("{flow_id}.md"));
-    // Remove both locations. `.any()` short-circuits, so a flow that had a
-    // published report and an old legacy copy kept the legacy file forever.
+
     let mut report_removed = false;
     for path in [&published, &legacy] {
         if path.is_file() && std::fs::remove_file(path).is_ok() {
@@ -112,8 +95,6 @@ pub fn delete_flow(config: &Config, flow_id: &str, yes: bool) -> anyhow::Result<
     ))
 }
 
-/// Published report files, newest first: the per-target folders are walked
-/// one level deep, plus any top-level `.md` for hand-placed reports.
 fn published_files(config: &Config) -> Vec<(PathBuf, std::time::SystemTime)> {
     let dir = config.paths.reports_public();
     let mut out = Vec::new();
@@ -143,8 +124,6 @@ fn published_files(config: &Config) -> Vec<(PathBuf, std::time::SystemTime)> {
     out
 }
 
-/// A transcript-safe listing (no direct stdout): chat renders this inside its
-/// own viewport, the CLI prints it verbatim.
 pub fn reports_text(config: &Config, limit: usize) -> anyhow::Result<String> {
     let dir = config.paths.reports_public();
     let files = published_files(config);
@@ -317,8 +296,6 @@ pub fn evidence(config: &Config, flow_id: &str, id: Option<i64>) -> anyhow::Resu
     Ok(())
 }
 
-/// Append the gate once. The description sometimes already names
-/// `--offensive`; printing it again was the 0.1.14 duplicate.
 fn offensive_badge(requires_offensive: bool, description: &str) -> &'static str {
     if requires_offensive && !description.contains("--offensive") {
         " [requires --offensive]"
@@ -404,8 +381,6 @@ mod tests {
         assert!(!clip("a\nb", 10).contains('\n'));
     }
 
-    /// 0.1.17: deleting a flow removes the report from both the published
-    /// location and the legacy per-flow location, not only the database row.
     #[test]
     fn delete_flow_removes_the_published_and_legacy_reports() {
         let root = std::env::temp_dir().join(format!(

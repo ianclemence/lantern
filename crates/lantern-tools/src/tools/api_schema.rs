@@ -1,10 +1,4 @@
-//! OpenAPI/Swagger-schema-aware API surface mapping.
-//!
-//! Fetches a published OpenAPI/Swagger JSON document (never YAML - this stays
-//! dependency-free rather than pulling in a YAML parser for one tool) and
-//! reports the real attack surface it describes: every path/method pair, and
-//! which of them declare no authentication requirement at all. Passive: it
-//! only reads a document the target already serves, never calls an endpoint.
+
 
 use crate::ctx::ToolCtx;
 use crate::registry::{Tool, ToolOutput};
@@ -12,19 +6,12 @@ use serde_json::{json, Value};
 
 pub struct ApiSchemaScan;
 
-/// One path+method the document describes.
 struct Endpoint {
     method: String,
     path: String,
     authenticated: bool,
 }
 
-/// Walk an OpenAPI 3.x / Swagger 2.0 document's `paths` object. Both
-/// generations use the same shape for this: `paths.<path>.<method>`, and an
-/// operation-level `security: []` always means "no auth", overriding any
-/// document-level default - that override is the one subtlety this has to
-/// get right, since a document can declare a global scheme and then punch a
-/// hole in it for one endpoint.
 fn walk_paths(doc: &Value) -> Vec<Endpoint> {
     const METHODS: &[&str] = &[
         "get", "put", "post", "delete", "options", "head", "patch", "trace",
@@ -48,11 +35,9 @@ fn walk_paths(doc: &Value) -> Vec<Endpoint> {
                 continue;
             };
             let authenticated = match op.get("security").and_then(|v| v.as_array()) {
-                // Operation explicitly overrides: empty list means "no auth
-                // required", a non-empty list means at least one scheme applies.
+
                 Some(sec) => !sec.is_empty(),
-                // No operation-level override: fall back to whatever the
-                // document declares globally.
+
                 None => has_global_security,
             };
             out.push(Endpoint {

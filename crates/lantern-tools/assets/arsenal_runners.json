@@ -1,0 +1,3207 @@
+{
+ "_comment": "Verified invocation specs for catalogue_run: one entry per catalogue tool whose upstream CLI is documented and argv-shaped. 'args' is a fixed argv template; {target} is the only substituted value and is validated for kind url|host|file|bucket. Adding a spec requires a verified upstream doc link in 'verified'. Tools without a spec stay unverified (operator-run).",
+ "S3Scanner": {
+  "binary": "s3scanner",
+  "args": [
+   "-bucket",
+   "{target}"
+  ],
+  "target": "bucket",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/sa7mon/S3Scanner#usage"
+ },
+ "linux-exploit-suggester": {
+  "binary": "linux-exploit-suggester.sh",
+  "args": [],
+  "target": "none",
+  "offensive": false,
+  "timeout": 120,
+  "verified": "https://raw.githubusercontent.com/mzet-/linux-exploit-suggester/master/linux-exploit-suggester.sh (usage: ./linux-exploit-suggester.sh; local host check)"
+ },
+ "whichCDN": {
+  "binary": "whichCDN",
+  "args": [
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 120,
+  "verified": "https://github.com/Nitr4x/whichCDN (usage: whichCDN <url-or-domain>)"
+ },
+ "h2spec": {
+  "binary": "h2spec",
+  "args": [
+   "-h",
+   "{target}",
+   "-t",
+   "-o",
+   "5"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/summerwind/h2spec#usage (h2spec -h <host> -t; HTTP/2 conformance)"
+ },
+ "hashID": {
+  "binary": "hashid",
+  "args": [
+   "-mj",
+   "{target}"
+  ],
+  "target": "token",
+  "offensive": false,
+  "timeout": 60,
+  "verified": "https://github.com/psypanda/hashID (README.rst: ./hashid.py -mj INPUT; INPUT is a hash string or file)"
+ },
+ "js-beautify": {
+  "binary": "js-beautify",
+  "args": [
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 60,
+  "verified": "https://github.com/beautifier/js-beautify#usage (js-beautify foo.js, output to stdout)"
+ },
+ "brutespray": {
+  "binary": "brutespray",
+  "args": [
+   "-H",
+   "ssh://{target}:22",
+   "-u",
+   "admin",
+   "-p",
+   "passlist.txt"
+  ],
+  "target": "host",
+  "offensive": true,
+  "timeout": 600,
+  "verified": "https://github.com/x90skysn3k/brutespray#quick-start (brutespray -H ssh://host:22 -u admin -p passlist.txt)"
+ },
+ "PANhunt": {
+  "binary": "panhunt",
+  "args": [
+   "-s",
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 600,
+  "verified": "https://github.com/Dionach/PANhunt#usage (panhunt -s <base directory>)"
+ },
+ "nullinux": {
+  "binary": "nullinux",
+  "args": [
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/m8r0wn/nullinux#usage (nullinux <target>; SMB enumeration via smbclient/rpcclient)"
+ },
+ "davscan": {
+  "binary": "davscan",
+  "args": [
+   "-d",
+   "-m",
+   "{target}"
+  ],
+  "target": "url",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/Graph-X/davscan#usage (davscan.py URL; -d no-dos, -m no-msf)"
+ },
+ "changeme": {
+  "binary": "changeme",
+  "args": [
+   "--protocols",
+   "ssh",
+   "--threads",
+   "4",
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": true,
+  "timeout": 600,
+  "verified": "https://github.com/ztgrace/changeme#usage-examples (changeme.py 192.168.59.100; default-credential scanner)"
+ },
+ "Hash-Buster": {
+  "binary": "buster",
+  "args": [
+   "-s",
+   "{target}"
+  ],
+  "target": "token",
+  "offensive": false,
+  "timeout": 180,
+  "verified": "https://github.com/UltimateHackers/Hash-Buster#usage (buster -s <hash>; online hash lookup, no cracking)"
+ },
+ "c-jwt-cracker": {
+  "binary": "jwtcrack",
+  "args": [
+   "{target}"
+  ],
+  "target": "token",
+  "offensive": false,
+  "timeout": 600,
+  "verified": "https://github.com/brendan-rius/c-jwt-cracker#run (./jwtcrack <jwt>)"
+ },
+ "magescan": {
+  "binary": "magescan.phar",
+  "args": [
+   "scan:all",
+   "--format=json",
+   "{target}"
+  ],
+  "target": "url",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/steverobbins/magescan#usage (magescan.phar scan:all [--format=json] <url>)"
+ },
+ "VHostScan": {
+  "binary": "VHostScan",
+  "args": [
+   "-t",
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/codingo/VHostScan#usage (VHostScan -t example.com)"
+ },
+ "StrutScan": {
+  "binary": "StructScan.pl",
+  "args": [
+   "-u",
+   "{target}"
+  ],
+  "target": "url",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/riusksk/StrutScan (Usage: perl StructScan.pl -u <url>)"
+ },
+ "Wordpresscan": {
+  "binary": "wordpresscan.py",
+  "args": [
+   "-u",
+   "{target}"
+  ],
+  "target": "url",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/swisskyrepo/Wordpresscan#examples (python wordpresscan.py -u \"<url>\"; no brute/fuzz flags)"
+ },
+ "WAFNinja": {
+  "binary": "wafninja.py",
+  "args": [
+   "fuzz",
+   "-u",
+   "{target}",
+   "-t",
+   "xss"
+  ],
+  "target": "url",
+  "offensive": true,
+  "timeout": 300,
+  "verified": "https://github.com/khalilbijjou/WAFNinja#usage (wafninja.py fuzz -u \"<url with FUZZ>\" -t xss)"
+ },
+ "scanless": {
+  "binary": "scanless",
+  "args": [
+   "-t",
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 120,
+  "verified": "https://github.com/vesche/scanless#cli-usage (scanless -t <ip-or-domain>)"
+ },
+ "Reconnoitre": {
+  "binary": "reconnoitre",
+  "args": [
+   "-t",
+   "{target}",
+   "-o",
+   "recon-out",
+   "--services",
+   "--quick"
+  ],
+  "target": "host",
+  "offensive": true,
+  "timeout": 900,
+  "verified": "https://github.com/codingo/Reconnoitre#usage (reconnoitre -t <host> -o <dir> --services --quick; runs nmap/nbtscan)"
+ },
+ "Typo-Enumerator": {
+  "binary": "typo3scan.py",
+  "args": [
+   "-d",
+   "{target}",
+   "--vuln"
+  ],
+  "target": "url",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/whoot/Typo3Scan#usage (python3 typo3scan.py -d <url> --vuln); UNSUPPORTED upstream beyond v1.2"
+ },
+ "osueta": {
+  "binary": "osueta.py",
+  "args": [
+   "-H",
+   "{target}",
+   "-p",
+   "22",
+   "-U",
+   "root",
+   "-d",
+   "30",
+   "-v",
+   "yes"
+  ],
+  "target": "host",
+  "offensive": true,
+  "timeout": 300,
+  "verified": "https://github.com/c0r3dump3d/osueta#usage (osueta.py -H <host> -p 22 -U root -d 30 -v yes; --dos not exposed)"
+ },
+ "PassHunt": {
+  "binary": "passhunt",
+  "args": [
+   "-s",
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 600,
+  "verified": "https://github.com/Dionach/PassHunt#usage (passhunt -s SEARCH base directory)"
+ },
+ "SNMP-Brute": {
+  "binary": "snmp-brute.py",
+  "args": [
+   "-t",
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": true,
+  "timeout": 300,
+  "verified": "https://github.com/SECFORCE/SNMP-Brute#usage (python snmp-brute.py -t [IP])"
+ },
+ "fbid": {
+  "binary": "fbid.py",
+  "args": [
+   "{target}"
+  ],
+  "target": "token",
+  "offensive": false,
+  "timeout": 60,
+  "verified": "https://github.com/guelfoweb/fbid (Usage: fbid.py [photo url or photo name])"
+ },
+ "server-status_PWN": {
+  "binary": "server-status_PWN.py",
+  "args": [
+   "--url",
+   "{target}"
+  ],
+  "target": "url",
+  "offensive": false,
+  "timeout": 120,
+  "verified": "https://github.com/mazen160/server-status_PWN#usage (python server-status_PWN.py --url '<url>/server-status')"
+ },
+ "yasuo": {
+  "binary": "yasuo",
+  "args": [
+   "-r",
+   "{target}",
+   "-p",
+   "80,8080,443,8443"
+  ],
+  "target": "host",
+  "offensive": true,
+  "timeout": 600,
+  "verified": "https://github.com/0xsauby/yasuo#examples (./yasuo -r 127.0.0.1 -p 80,8080,443,8443; port scan + vuln app enumeration)"
+ },
+ "sqlivulscan": {
+  "binary": "sqliv.py",
+  "args": [
+   "-t",
+   "{target}"
+  ],
+  "target": "url",
+  "offensive": true,
+  "timeout": 300,
+  "verified": "https://github.com/Hadesy2k/sqlivulscan#quick-tutorial (python sqliv.py -t <URL>)"
+ },
+ "Kadimus": {
+  "binary": "kadimus",
+  "args": [
+   "-u",
+   "{target}"
+  ],
+  "target": "url",
+  "offensive": true,
+  "timeout": 300,
+  "verified": "https://github.com/P0cL4bs/Kadimus#examples (./kadimus -u <url> scanning; RCE opts not exposed)"
+ },
+ "xsscrapy": {
+  "binary": "xsscrapy.py",
+  "args": [
+   "-u",
+   "{target}"
+  ],
+  "target": "url",
+  "offensive": true,
+  "timeout": 600,
+  "verified": "https://github.com/DanMcInerney/xsscrapy#run-a-scan (python xsscrapy.py -u \"<url>\")"
+ },
+ "CMSeeK": {
+  "binary": "cmseek.py",
+  "args": [
+   "-u",
+   "{target}",
+   "--batch"
+  ],
+  "target": "url",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/Tuhinshubhra/CMSeeK#installation-and-usage (python3 cmseek.py -u <target_url>)"
+ },
+ "joomlavs": {
+  "binary": "joomlavs.rb",
+  "args": [
+   "-u",
+   "{target}",
+   "--scan-all"
+  ],
+  "target": "url",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/rastating/joomlavs#how-to-use (ruby joomlavs.rb -u <url> --scan-all)"
+ },
+ "hsecscan": {
+  "binary": "hsecscan",
+  "args": [
+   "-i",
+   "-u",
+   "{target}"
+  ],
+  "target": "url",
+  "offensive": false,
+  "timeout": 120,
+  "verified": "https://github.com/riramar/hsecscan#usage (hsecscan -i -u <URL>; Python 2)"
+ },
+ "Crawlic": {
+  "binary": "crawlic.py",
+  "args": [
+   "-u",
+   "{target}",
+   "-t",
+   "rtf"
+  ],
+  "target": "url",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/Ganapati/Crawlic (./crawlic.py -u http://site.tld/ -t rtf; robots/temp files/folders only)"
+ },
+ "golismero": {
+  "binary": "golismero",
+  "args": [
+   "scan",
+   "{target}"
+  ],
+  "target": "url",
+  "offensive": false,
+  "timeout": 600,
+  "verified": "https://github.com/golismero/golismero#basic-usage (golismero scan <target>)"
+ },
+ "XssPy": {
+  "binary": "XssPy.py",
+  "args": [
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": true,
+  "timeout": 600,
+  "verified": "https://github.com/faizann24/XssPy#usage (python XssPy.py website.com - bare domain, no scheme)"
+ },
+ "XSSTracer": {
+  "binary": "xsstracer",
+  "args": [
+   "{target}",
+   "80"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 120,
+  "verified": "https://github.com/1N3/XSSTracer (Usage: ./xsstracer <host> <port>; port 80 passed)"
+ },
+ "s3-fuzzer": {
+  "binary": "s3-fuzzer",
+  "args": [
+   "-n",
+   "{target}"
+  ],
+  "target": "bucket",
+  "offensive": false,
+  "timeout": 180,
+  "verified": "https://github.com/petermbenjamin/s3-fuzzer#usage (s3-fuzzer -n NAME)"
+ },
+ "gOSINT": {
+  "binary": "gOSINT",
+  "args": [
+   "-m",
+   "shodan",
+   "-t",
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 120,
+  "verified": "https://github.com/Nhoya/gOSINT#examples (gOSINT -m shodan -t [HOST IP])"
+ },
+ "xsssniper": {
+  "binary": "xsssniper.py",
+  "args": [
+   "-u",
+   "{target}",
+   "--crawl"
+  ],
+  "target": "url",
+  "offensive": true,
+  "timeout": 600,
+  "verified": "https://github.com/gbrindisi/xsssniper#usage (python xsssniper.py -u \"<url>\" --crawl)"
+ },
+ "Parsero": {
+  "binary": "parsero",
+  "args": [
+   "-u",
+   "{target}",
+   "-o"
+  ],
+  "target": "url",
+  "offensive": false,
+  "timeout": 120,
+  "verified": "https://github.com/behindthefirewalls/Parsero#usage (pars ero -u URL -o to show only HTTP 200)"
+ },
+ "OpenDoor": {
+  "binary": "opendoor",
+  "args": [
+   "--host",
+   "{target}",
+   "--method",
+   "GET",
+   "--auto-calibrate"
+  ],
+  "target": "url",
+  "offensive": false,
+  "timeout": 600,
+  "verified": "https://github.com/stanislav-web/OpenDoor#quick-usage (opendoor --host https://example.com --method GET --auto-calibrate)"
+ },
+ "fi6s": {
+  "binary": "fi6s",
+  "args": [
+   "-p",
+   "22",
+   "--banners",
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": true,
+  "timeout": 300,
+  "verified": "https://github.com/sfan5/fi6s#usage (./fi6s -p 22 --banners 2001:db8::xx)"
+ },
+ "DSXS": {
+  "binary": "dsxs.py",
+  "args": [
+   "-u",
+   "{target}"
+  ],
+  "target": "url",
+  "offensive": true,
+  "timeout": 300,
+  "verified": "https://github.com/stamparm/DSXS#sample-runs (python3 dsxs.py -u URL)"
+ },
+ "DSFS": {
+  "binary": "dsfs.py",
+  "args": [
+   "-u",
+   "{target}"
+  ],
+  "target": "url",
+  "offensive": true,
+  "timeout": 300,
+  "verified": "https://github.com/stamparm/DSFS#sample-runs (python dsfs.py -u URL)"
+ },
+ "drupal-module-enumeration": {
+  "binary": "scanner.py",
+  "args": [
+   "{target}"
+  ],
+  "target": "url",
+  "offensive": false,
+  "timeout": 180,
+  "verified": "https://github.com/Tethik/drupal-module-enumeration#readme (USAGE: scanner.py <url>)"
+ },
+ "hoper": {
+  "binary": "hoper",
+  "args": [
+   "{target}"
+  ],
+  "target": "url",
+  "offensive": false,
+  "timeout": 120,
+  "verified": "https://github.com/gabamnml/hoper#usage (hoper [options] URL)"
+ },
+ "gasmask": {
+  "binary": "gasmask.py",
+  "args": [
+   "-d",
+   "{target}",
+   "-i",
+   "basic"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/twelvesec/gasmask#usage-examples (python gasmask.py -d example.com -i basic)"
+ },
+ "HatCloud": {
+  "binary": "hatcloud.rb",
+  "args": [
+   "-b",
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 120,
+  "verified": "https://github.com/HatBashBR/HatCloud (ruby hatcloud.rb -b your site; repo marked discontinued)"
+ },
+ "IIS_shortname_Scanner": {
+  "binary": "iis_shortname_Scan.py",
+  "args": [
+   "{target}"
+  ],
+  "target": "url",
+  "offensive": false,
+  "timeout": 180,
+  "verified": "https://github.com/lijiejie/IIS_shortname_Scanner#usage (iis_shortname_Scan.py target)"
+ },
+ "knxmap": {
+  "binary": "knxmap",
+  "args": [
+   "scan",
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 180,
+  "verified": "https://github.com/ernw/knxmap (knxmap -v scan 192.168.178.20 1.1.0-1.1.6 --bus-info)"
+ },
+ "LiMEaide": {
+  "binary": "limeaide.py",
+  "args": [
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": true,
+  "timeout": 600,
+  "verified": "https://github.com/kd8bny/LiMEaide#tl-dr (python3 limeaide.py <IP>)"
+ },
+ "nextnet": {
+  "binary": "nextnet",
+  "args": [
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/hdm/nextnet#usage (Usage: ./nextnet [options] <cidr or ip address>)"
+ },
+ "nsec3map": {
+  "binary": "n3map",
+  "args": [
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/anonion0/nsec3map (n3map -v -o example.com.zone example.com)"
+ },
+ "omnihash": {
+  "binary": "omnihash",
+  "args": [
+   "{target}"
+  ],
+  "target": "url",
+  "offensive": false,
+  "timeout": 120,
+  "verified": "https://github.com/Miserlou/omnihash#usage (omnihash https://cryptome.org hashes URL content)"
+ },
+ "plecost": {
+  "binary": "plecost",
+  "args": [
+   "scan",
+   "{target}"
+  ],
+  "target": "url",
+  "offensive": false,
+  "timeout": 600,
+  "verified": "https://github.com/Plecost/plecost#first-scan-in-one-minute (plecost scan https://target.example)"
+ },
+ "Panoptic": {
+  "binary": "panoptic",
+  "args": [
+   "--url",
+   "{target}"
+  ],
+  "target": "url",
+  "offensive": true,
+  "timeout": 300,
+  "verified": "https://github.com/lightos/Panoptic#usage (panoptic --url \"http://target/include.php?file=test.txt\")"
+ },
+ "Sn1per": {
+  "binary": "sniper",
+  "args": [
+   "-t",
+   "{target}",
+   "-m",
+   "normal"
+  ],
+  "target": "host",
+  "offensive": true,
+  "timeout": 900,
+  "verified": "https://github.com/1N3/Sn1per#quick-start (sniper -t example.com -m normal)"
+ },
+ "ridenum": {
+  "binary": "ridenum.py",
+  "args": [
+   "{target}",
+   "500",
+   "50000"
+  ],
+  "target": "host",
+  "offensive": true,
+  "timeout": 600,
+  "verified": "https://github.com/trustedsec/ridenum (Usage: ./ridenum.py <server_ip> <start_rid> <end_rid>)"
+ },
+ "datasploit": {
+  "binary": "datasploit.py",
+  "args": [
+   "-i",
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 600,
+  "verified": "https://github.com/upgoingstar/datasploit#basic-usage (datasploit.py -i INPUT: domain/email/ip/username)"
+ },
+ "vbscan": {
+  "binary": "vbscan.pl",
+  "args": [
+   "{target}"
+  ],
+  "target": "url",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/rezasp/vbscan#usage (./vbscan.pl <target>)"
+ },
+ "XSStrike": {
+  "binary": "xsstrike.py",
+  "args": [
+   "-u",
+   "{target}",
+   "--skip"
+  ],
+  "target": "url",
+  "offensive": true,
+  "timeout": 600,
+  "verified": "https://github.com/s0md3v/XSStrike (argparse: -u/--url; --skip suppresses the continue prompt)"
+ },
+ "CloudFail": {
+  "binary": "cloudfail.py",
+  "args": [
+   "--target",
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/m0rtem/CloudFail#usage (python3 cloudfail.py --target seo.com)"
+ },
+ "cipherscan": {
+  "binary": "cipherscan",
+  "args": [
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 180,
+  "verified": "https://github.com/jvehent/cipherscan#examples (./cipherscan google.com)"
+ },
+ "CyberScan": {
+  "binary": "cyberscan",
+  "args": [
+   "-s",
+   "{target}",
+   "-p",
+   "scan"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/medbenali/CyberScan#network-scanning (cyberscan -s 8.8.8.8 -p scan)"
+ },
+ "CyberCrowl": {
+  "binary": "cybercrowl.py",
+  "args": [
+   "-u",
+   "{target}"
+  ],
+  "target": "url",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/chamli/CyberCrowl#usage (cybercrowl -u www.domain.com)"
+ },
+ "c5scan": {
+  "binary": "c5scan.py",
+  "args": [
+   "-u",
+   "{target}"
+  ],
+  "target": "url",
+  "offensive": false,
+  "timeout": 180,
+  "verified": "https://github.com/auraltension/c5scan (python c5scan.py -u <url>)"
+ },
+ "DSSS": {
+  "binary": "dsss.py",
+  "args": [
+   "-u",
+   "{target}"
+  ],
+  "target": "url",
+  "offensive": true,
+  "timeout": 300,
+  "verified": "https://github.com/stamparm/DSSS#sample-runs (python3 dsss.py -u URL)"
+ },
+ "DSJS": {
+  "binary": "dsjs.py",
+  "args": [
+   "-u",
+   "{target}"
+  ],
+  "target": "url",
+  "offensive": false,
+  "timeout": 180,
+  "verified": "https://github.com/stamparm/DSJS#sample-runs (python3 dsjs.py -u \"www.microsoft.com\")"
+ },
+ "dcrawl": {
+  "binary": "dcrawl",
+  "args": [
+   "-url",
+   "{target}"
+  ],
+  "target": "url",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/kgretzky/dcrawl#how-to-run (./dcrawl -url http://wired.com -out ...)"
+ },
+ "FlashScanner": {
+  "binary": "FlashScanner.pl",
+  "args": [
+   "-u",
+   "{target}"
+  ],
+  "target": "url",
+  "offensive": false,
+  "timeout": 180,
+  "verified": "https://github.com/riusksk/FlashScanner (perl FlashScanner.pl -u <url>)"
+ },
+ "gatecrasher": {
+  "binary": "gatecrasher.py",
+  "args": [
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/michaeltelford/gatecrasher#usage (sudo python gatecrasher.py 192.168.1)"
+ },
+ "ip-https-tools": {
+  "binary": "ip-https-test.py",
+  "args": [
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 60,
+  "verified": "https://github.com/takeshixx/ip-https-tools (ip-https-test.py HOST/IP)"
+ },
+ "IPMIPWN": {
+  "binary": "ipmipwn.py",
+  "args": [
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": true,
+  "timeout": 180,
+  "verified": "https://github.com/AnarchyAngel/IPMIPWN (USAGE: python ipmipwn.py <IP>)"
+ },
+ "mdns_recon": {
+  "binary": "mdns_recon.py",
+  "args": [
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 120,
+  "verified": "https://github.com/chadillac/mdns_recon (mdns_recon.py [target])"
+ },
+ "mwebfp": {
+  "binary": "mwebfp",
+  "args": [
+   "-n",
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 600,
+  "verified": "https://github.com/falcon-lnhg/mwebfp#parameters (mwebfp.py [-n SERVER_NAME]; -i INPUT_RANGE / -f file)"
+ },
+ "mr.sip": {
+  "binary": "mr.sip.py",
+  "args": [
+   "--nes",
+   "--tn={target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 180,
+  "verified": "https://github.com/meliht/mr.sip#quick-start (python3 mr.sip.py --nes --tn=<target_IP> --mt=options --from=<ext> --to=<ext>)"
+ },
+ "OSINT-SPY": {
+  "binary": "osint-spy.py",
+  "args": [
+   "--domain",
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/SharadKumar97/OSINT-SPY (argparse: --domain <domain>)"
+ },
+ "Striker": {
+  "binary": "striker.py",
+  "args": [
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": true,
+  "timeout": 600,
+  "verified": "https://github.com/UltimateHackers/Striker (Usage: python3 striker.py example.com)"
+ },
+ "snallygaster": {
+  "binary": "snallygaster",
+  "args": [
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/hannob/snallygaster (argparse: positional hosts hostname to scan)"
+ },
+ "shocker": {
+  "binary": "shocker.py",
+  "args": [
+   "-H",
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": true,
+  "timeout": 180,
+  "verified": "https://github.com/nccgroup/shocker (--Host HOST / -H HOST)"
+ },
+ "tls_prober": {
+  "binary": "prober.py",
+  "args": [
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 180,
+  "verified": "https://github.com/WestpointLtd/tls_prober#basic-usage (./prober.py www.google.com)"
+ },
+ "vane": {
+  "binary": "vane.rb",
+  "args": [
+   "--url",
+   "{target}"
+  ],
+  "target": "url",
+  "offensive": false,
+  "timeout": 600,
+  "verified": "https://github.com/delvelabs/vane (ruby vane.rb --url www.example.com)"
+ },
+ "shareenum": {
+  "binary": "shareenum",
+  "args": [
+   "-o",
+   "shareenum.csv",
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 180,
+  "verified": "https://github.com/emperorcow/shareenum (Usage: shareenum -o FILE TARGET)"
+ },
+ "spfmap": {
+  "binary": "spfmap",
+  "args": [
+   "-target",
+   "{target}",
+   "-all"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 120,
+  "verified": "https://github.com/BishopFox/spfmap (spfmap.go flags: -target <domain>, -all scan SPF+DMARC)"
+ },
+ "cloudget": {
+  "binary": "cloudget.py",
+  "args": [
+   "-u",
+   "{target}"
+  ],
+  "target": "url",
+  "offensive": false,
+  "timeout": 120,
+  "verified": "https://github.com/eudemonics/cloudget#usage (python cloudget.py -u <url behind cloudflare>)"
+ },
+ "SPIPScan": {
+  "binary": "spipscan.py",
+  "args": [
+   "--website={target}",
+   "--scan"
+  ],
+  "target": "url",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/PaulSec/SPIPScan#usage (spipscan.py --website=WEBSITE --scan; -S Like -Vtps)"
+ },
+ "sippts": {
+  "binary": "sippts",
+  "args": [
+   "scan",
+   "-i",
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/Pepelux/sippts#usage (sippts scan -i IP|HOST)"
+ },
+ "jexboss": {
+  "binary": "jexboss.py",
+  "args": [
+   "-u",
+   "{target}"
+  ],
+  "target": "url",
+  "offensive": true,
+  "timeout": 300,
+  "verified": "https://github.com/joaomatosf/jexboss#usage-examples (python jexboss.py -u http://192.168.0.26:8080)"
+ },
+ "TrustTrees": {
+  "binary": "trusttrees",
+  "args": [
+   "--target",
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/mandatoryprogrammer/TrustTrees#example-usage (trusttrees --target example.com --open)"
+ },
+ "tachyon": {
+  "binary": "tachyon",
+  "args": [
+   "{target}"
+  ],
+  "target": "url",
+  "offensive": false,
+  "timeout": 600,
+  "verified": "https://github.com/delvelabs/tachyon#getting-started (tachyon http://example.com/)"
+ },
+ "sawef": {
+  "binary": "sawef.py",
+  "args": [
+   "--url",
+   "{target}"
+  ],
+  "target": "url",
+  "offensive": false,
+  "timeout": 120,
+  "verified": "https://github.com/danilovazb/sawef#help (sawef.py --url http://url.com/ --response links)"
+ },
+ "tilt": {
+  "binary": "tilt.py",
+  "args": [
+   "-t",
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 120,
+  "verified": "https://github.com/AeonDave/tilt#usage (python tilt.py -t google.com -r)"
+ },
+ "xpire-crossdomain-scanner": {
+  "binary": "crossdomain-scan.py",
+  "args": [
+   "-d",
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 120,
+  "verified": "https://github.com/mandatoryprogrammer/xpire-crossdomain-scanner (crossdomain-scan.py -d <domains>)"
+ },
+ "whitewidow": {
+  "binary": "whitewidow.rb",
+  "args": [
+   "-s",
+   "{target}"
+  ],
+  "target": "url",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/Ekultek/whitewidow (whitewidow.rb -s URL/--spider URL)"
+ },
+ "sipshock": {
+  "binary": "sipshock",
+  "args": [
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": true,
+  "timeout": 120,
+  "verified": "https://github.com/zaf/sipshock (sipshock [ IP Addresses ]; flag.Args() positional)"
+ },
+ "snoopbrute": {
+  "binary": "snoopboot.py",
+  "args": [
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/m57/snoopbrute (snoopboot.py [target_DNS] [wordlist])"
+ },
+ "climber": {
+  "binary": "climber.py",
+  "args": [
+   "--host",
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/raffaele-forte/climber (climber.py --host HOST --ssh/--telnet ...)"
+ },
+ "WebXploiter": {
+  "binary": "WebXploiter.py",
+  "args": [
+   "-u",
+   "{target}"
+  ],
+  "target": "url",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/xionsec/WebXploiter (WebXploiter.py -u URL)"
+ },
+ "webborer": {
+  "binary": "webborer",
+  "args": [
+   "{target}"
+  ],
+  "target": "url",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/Matir/webborer (settings.go ParseFlags: positional BaseURLs; built-in wordlist default)"
+ },
+ "ciphertest": {
+  "binary": "cipherTest.sh",
+  "args": [
+   "{target}",
+   "443"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 180,
+  "verified": "https://github.com/OpenSecurityResearch/ciphertest README: cipherTest www.host.com 443"
+ },
+ "tomcatWarDeployer": {
+  "binary": "tomcatWarDeployer.py",
+  "args": [
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": true,
+  "timeout": 300,
+  "verified": "https://github.com/mgeeky/tomcatWarDeployer (usage: %prog [options] server)"
+ },
+ "plown": {
+  "binary": "plown.py",
+  "args": [
+   "{target}"
+  ],
+  "target": "url",
+  "offensive": false,
+  "timeout": 180,
+  "verified": "https://github.com/unweb/plown plown.py usage: plown.py http://localhost (positional target)"
+ },
+ "spiga.py (in getdual/scripts-n-tools)": {
+  "binary": "spiga.py",
+  "args": [
+   "{target}"
+  ],
+  "target": "url",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/getdual/scripts-n-tools spiga.py argparse TARGET positional (web resource scanner; reads spiga.conf)"
+ },
+ "onioff": {
+  "binary": "onioff.py",
+  "args": [
+   "{target}"
+  ],
+  "target": "url",
+  "offensive": false,
+  "timeout": 180,
+  "verified": "https://github.com/k4m4/onioff readme: python3 onioff.py {onion} [options]"
+ },
+ "waldo": {
+  "binary": "waldo.py",
+  "args": [
+   "-m",
+   "d",
+   "-d",
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/red-team-labs/waldo argparse: -m required (s|d), -d domain"
+ },
+ "nasnum": {
+  "binary": "nasnum.sh",
+  "args": [
+   "{target}",
+   "nasnum.html",
+   "-s"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/tcstool/nasnum nasnum.sh <ip> <output file path> <options>"
+ },
+ "Scrape-DNS": {
+  "binary": "scrape.sh",
+  "args": [
+   "-t",
+   "{target}",
+   "-a"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 180,
+  "verified": "https://github.com/304GEEK/Scrape-DNS scrape.sh -t Target DNS Server -a All"
+ },
+ "lfimap": {
+  "binary": "lfimap.py",
+  "args": [
+   "-t",
+   "{target}"
+  ],
+  "target": "url",
+  "offensive": true,
+  "timeout": 300,
+  "verified": "https://github.com/aepereyra/lfimap README: lfimap.py -t <target>"
+ },
+ "jboss-autopwn": {
+  "binary": "e.sh",
+  "args": [
+   "{target}",
+   "8080"
+  ],
+  "target": "host",
+  "offensive": true,
+  "timeout": 300,
+  "verified": "https://github.com/SpiderLabs/jboss-autopwn e.sh: Usage: /bin/bash server port"
+ },
+ "webrute": {
+  "binary": "webrute.pl",
+  "args": [
+   "--target",
+   "{target}"
+  ],
+  "target": "url",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/BlackArch/webrute webrute.pl GetOptions target=s"
+ },
+ "lbmap": {
+  "binary": "lbmap",
+  "args": [
+   "{target}"
+  ],
+  "target": "url",
+  "offensive": false,
+  "timeout": 180,
+  "verified": "https://github.com/wireghoul/lbmap README: lbmap [options] url (positional ARGV[0])"
+ },
+ "punter": {
+  "binary": "main.py",
+  "args": [
+   "-t",
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 600,
+  "verified": "https://github.com/nethunteros/punter README: python2 main.py -t google.com"
+ },
+ "webfixy": {
+  "binary": "webfixy.py",
+  "args": [
+   "--target",
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 120,
+  "verified": "https://github.com/takeshixx/webfixy#usage (python webfixy.py --target 192.168.0.1; starts proxy on localhost:8080)"
+ },
+ "wafpass": {
+  "binary": "wafpass.py",
+  "args": [
+   "-u",
+   "{target}"
+  ],
+  "target": "url",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/wafpassproject/wafpass (argparse: -u/--url required; payloads bundled)"
+ },
+ "reGeorg": {
+  "binary": "reGeorgSocksProxy.py",
+  "args": [
+   "-u",
+   "{target}"
+  ],
+  "target": "url",
+  "offensive": false,
+  "timeout": 120,
+  "verified": "https://github.com/sensepost/reGeorg (argparse: -u/--url required, socks tunnel URL)"
+ },
+ "domi-owned": {
+  "binary": "domi-owned.py",
+  "args": [
+   "fingerprint",
+   "{target}"
+  ],
+  "target": "url",
+  "offensive": false,
+  "timeout": 120,
+  "verified": "https://github.com/coldfusion39/domi-owned (argparse: fingerprint <url> positional; username/password optional)"
+ },
+ "catnthecanary": {
+  "binary": "catnthecanary.py",
+  "args": [
+   "-w",
+   "{target}"
+  ],
+  "target": "url",
+  "offensive": false,
+  "timeout": 120,
+  "verified": "https://github.com/packetassailant/catnthecanary README: -w or --http Url address (Required)"
+ },
+ "pasv-agrsv": {
+  "binary": "pasv-agrsv.py",
+  "args": [
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 600,
+  "verified": "https://github.com/isaudits/pasv-agrsv (argparse: positional domain, e.g. pasv-agrsv.py example.com)"
+ },
+ "mptcp-abuse": {
+  "binary": "mptcp_scanner.py",
+  "args": [
+   "{target}",
+   "22"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 120,
+  "verified": "https://github.com/Neohapsis/mptcp-abuse README: mptcp_scanner.py host port (positional host + port)"
+ },
+ "TekDefense-Automater": {
+  "binary": "Automater.py",
+  "args": [
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/1aN0rmus/TekDefense-Automater (argparse: positional target = IP/CIDR/URL/hash)"
+ },
+ "device-pharmer": {
+  "binary": "device-pharmer.py",
+  "args": [
+   "-t",
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/DanMcInerney/device-pharmer (argparse: -t/--targets = IP, domain, or IP range; -t path needs no Shodan key)"
+ },
+ "dns-parallel-prober": {
+  "binary": "dns-queue.py",
+  "args": [
+   "{target}",
+   "100",
+   "out.txt"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/lorenzog/dns-parallel-prober README: ./dns-queue.py example.com 100 out.txt"
+ },
+ "laf": {
+  "binary": "laf.py",
+  "args": [
+   "-d",
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 180,
+  "verified": "https://github.com/takeshixx/laf (argparse: -d host to scan; admin/login panel finder)"
+ },
+ "lunar": {
+  "binary": "lunar.sh",
+  "args": [
+   "-a",
+   "-e",
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/lateralblast/lunar lunar.sh: -e/--host external host audit mode (ssh), -a audit"
+ },
+ "Goohak": {
+  "binary": "goohak",
+  "args": [
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 60,
+  "verified": "https://github.com/1N3/Goohak (goohak <domain>; launches google-dork queries in browser)"
+ },
+ "xrdp": {
+  "binary": "xrdp.py",
+  "args": [
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": true,
+  "timeout": 120,
+  "verified": "https://github.com/sensepost/xrdp (xrdp.py <host>:<display>, e.g. 10.0.0.10:0)"
+ },
+ "PRET": {
+  "binary": "pret.py",
+  "args": [
+   "{target}",
+   "pjl"
+  ],
+  "target": "host",
+  "offensive": true,
+  "timeout": 180,
+  "verified": "https://github.com/RUB-NDS/PRET (argparse: positional target printer device or hostname + mode ps|pjl|pcl)"
+ },
+ "clusterd": {
+  "binary": "clusterd.py",
+  "args": [
+   "-i",
+   "{target}",
+   "--fingerprint"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/hatRiot/clusterd README usage: -i [ip address] + --fingerprint Fingerprint the remote system"
+ },
+ "Blue-Sky-Information-Security": {
+  "binary": "DPScan.py",
+  "args": [
+   "{target}"
+  ],
+  "target": "url",
+  "offensive": false,
+  "timeout": 120,
+  "verified": "https://github.com/insaneisnotfree/Blue-Sky-Information-Security DPScan.py <URL> (single url positional; Drupal modules enumerator)"
+ },
+ "Unibrute": {
+  "binary": "unibrute.py",
+  "args": [
+   "{target}"
+  ],
+  "target": "url",
+  "offensive": true,
+  "timeout": 300,
+  "verified": "https://github.com/GDSSecurity/Unibrute unibrute.py usage: [options] url (positional target URL, getopt.gnu_getopt)"
+ },
+ "doork": {
+  "binary": "doork.py",
+  "args": [
+   "-t",
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 180,
+  "verified": "https://github.com/AeonDave/doork doork.py -t/--target <target> (required; Google-dork passive auditor; optional -w wordlist)"
+ },
+ "sharesniffer": {
+  "binary": "sharesniffer.py",
+  "args": [
+   "--hosts",
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/shirosaidev/sharesniffer README: sharesniffer.py --hosts 192.168.56.0/24 (nmap-based SMB/NFS share sniffer)"
+ },
+ "smtp-test": {
+  "binary": "smtp-test.py",
+  "args": [
+   "{target}",
+   "--no-spoof"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/isaudits/smtp-test (argparse: positional server; --no-spoof disables relay spoof test)"
+ },
+ "sticky_keys_hunter": {
+  "binary": "stickyKeysHunter.sh",
+  "args": [
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": true,
+  "timeout": 180,
+  "verified": "https://github.com/ztgrace/sticky_keys_hunter README: ./stickyKeysHunter.sh 192.168.1.10 (single host positional; rdesktop+xdotool RDP backdoor check)"
+ },
+ "Decodify": {
+  "binary": "dcode",
+  "args": [
+   "{target}"
+  ],
+  "target": "token",
+  "offensive": false,
+  "timeout": 60,
+  "verified": "https://github.com/UltimateHackers/Decodify#usage (README: run decodify by entering `dcode <string to decode>`; recursive string decoder, offline)"
+ },
+ "truehunter": {
+  "binary": "truehunter.py",
+  "args": [
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/adoreste/truehunter (README usage: truehunter.py [-h] [-D HEADERSFILE] [-m MINSIZE] [-M MAXSIZE] [-R MAXHEADER] [-f] [-o OUTPUTFILE] LOCATION; offline filesystem encrypted-container scan)"
+ },
+ "ciphr": {
+  "binary": "ciphr",
+  "args": [
+   "{target}"
+  ],
+  "target": "token",
+  "offensive": false,
+  "timeout": 60,
+  "verified": "https://github.com/frohoff/ciphr (README examples: ciphr '\"abc\"' hex; CLI crypto/encoding swiss-army knife, offline)"
+ },
+ "rtfm": {
+  "binary": "rtfm.py",
+  "args": [
+   "-e",
+   "{target}"
+  ],
+  "target": "token",
+  "offensive": false,
+  "timeout": 60,
+  "verified": "https://github.com/leostat/rtfm (README usage: rtfm.py -e SA / -c CMD; local command-cheatsheet DB search, no network target)"
+ },
+ "untwister": {
+  "binary": "untwister",
+  "args": [
+   "-i",
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/altf4/untwister (README usage: Untwister -i <input_file> [-d depth] [-r rng_alg]; offline PRNG seed recovery)"
+ },
+ "metame": {
+  "binary": "metame",
+  "args": [
+   "-i",
+   "{target}",
+   "-q"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/a0rtega/metame (README usage: metame -i original.exe -o mutation.exe; offline metamorphic engine, needs radare2)"
+ },
+ "elfparser": {
+  "binary": "elfparser-cli",
+  "args": [
+   "-f",
+   "{target}",
+   "-r",
+   "-c"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 120,
+  "verified": "https://github.com/jacob-baines/elfparser (README usage: ./elfparser-cli -f ~/Desktop/malwr.BillGates -r -c)"
+ },
+ "marc4dasm": {
+  "binary": "marc4dasm.py",
+  "args": [
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 120,
+  "verified": "https://github.com/ApertureLabsLtd/marc4dasm (README usage: )"
+ },
+ "objdump2shellcode": {
+  "binary": "sickle.py",
+  "args": [
+   "-p",
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 120,
+  "verified": "https://github.com/wetw0rk/objdump2shellcode (README usage: $ sickle-pdk -p windows/x64/egghunter -i)"
+ },
+ "pfff": {
+  "binary": "pfff",
+  "args": [
+   "-parse_php",
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/facebook/pfff (README usage: $ ./pfff -parse_php demos/foo.php)"
+ },
+ "pgdbf": {
+  "binary": "pgdbf",
+  "args": [
+   "[-m",
+   "memofile]",
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 120,
+  "verified": "https://github.com/kstrauser/pgdbf (README usage: The \"-h\" flag prints this usage information and then exits. (pgdbf <dbf-file> | psql ...))"
+ },
+ "pintool": {
+  "binary": "pintool.py",
+  "args": [
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 1800,
+  "verified": "https://github.com/wagiro/pintool (README usage: usage: pintool.py [-h] [-e] [-l LEN] [-c NUMBER] [-b CHARACTER] [-a ARCH])"
+ },
+ "pintool2": {
+  "binary": "pintool2.py",
+  "args": [
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 1800,
+  "verified": "https://github.com/sebastiendamaye/pintool2 (README usage: ./pintool2.py -l 30 -c 1,2,3 -b _{} -s - baleful)"
+ },
+ "Ropper": {
+  "binary": "ropper",
+  "args": [
+   "--file",
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/sashs/Ropper (README usage: $ ropper)"
+ },
+ "rp": {
+  "binary": "rp++",
+  "args": [
+   "--file",
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/0vercl0k/rp (README usage: )"
+ },
+ "RsaCtfTool": {
+  "binary": "RsaCtfTool",
+  "args": [
+   "--publickey",
+   "{target}",
+   "--private"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 1800,
+  "verified": "https://github.com/Ganapati/RsaCtfTool (README usage: For complete usage, run: `RsaCtfTool --help`)"
+ },
+ "sc-make": {
+  "binary": "sc-make",
+  "args": [
+   "-o",
+   "{format}",
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 120,
+  "verified": "https://github.com/t00sh/sc-make (README usage: sc-make -o python shellcode.asm  # Print shellcode in Python format)"
+ },
+ "sha1collisiondetection": {
+  "binary": "sha1dcsum",
+  "args": [
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/cr-marcstevens/sha1collisiondetection (README usage: bin/sha1dcsum test/sha1_reducedsha_coll.bin test/shattered-1.pdf)"
+ },
+ "smali": {
+  "binary": "baksmali",
+  "args": [
+   "d",
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/JesusFreke/smali (README usage: )"
+ },
+ "Smali-CFGs": {
+  "binary": "flow.py",
+  "args": [
+   "-c",
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/ch0psticks/Smali-CFGs (README usage: $ flow.py -c smali/android/system/CoreService.smali -m run Method CFG)"
+ },
+ "smalisca": {
+  "binary": "smalisca",
+  "args": [
+   "parser",
+   "-l",
+   "{target}",
+   "-s",
+   "java",
+   "-f",
+   "sqlite",
+   "-o",
+   "out.sqlite"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 600,
+  "verified": "https://github.com/dorneanu/smalisca (README usage: $ smalisca parser -l ~/tmp/FakeBanker2/dumped/smali -s java -f sqlite  -o fakebanker.sqlite)"
+ },
+ "unicorn": {
+  "binary": "unicorn.py",
+  "args": [
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": true,
+  "timeout": 300,
+  "verified": "https://github.com/trustedsec/unicorn (README usage: HTA Example SettingContent-ms: `python unicorn.py <path_to_shellcode.txt>: shellcode ms`)"
+ },
+ "wildpwn": {
+  "binary": "wildpwn.py",
+  "args": [
+   "--file",
+   "{target}",
+   "combined"
+  ],
+  "target": "file",
+  "offensive": true,
+  "timeout": 300,
+  "verified": "https://github.com/localh0t/wildpwn (README usage: usage: wildpwn.py [-h] [--file FILE] payload folder)"
+ },
+ "xortool": {
+  "binary": "xortool",
+  "args": [
+   "{target}",
+   "[-l",
+   "10]",
+   "[-c",
+   "00]"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 600,
+  "verified": "https://github.com/hellman/xortool (README usage: tests $ xortool binary_xored -l 10 -c 00)"
+ },
+ "chisel": {
+  "binary": "chisel",
+  "args": [
+   "client",
+   "{target}",
+   "3000"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/jpillora/chisel (README usage: Usage: chisel client [options] <server> <remote> [remote] [remote] ...)"
+ },
+ "cntlm": {
+  "binary": "cntlm",
+  "args": [
+   "-f",
+   "-c",
+   "cntlm.conf"
+  ],
+  "target": "none",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/bseb/cntlm (README usage: )"
+ },
+ "dns-reverse-proxy": {
+  "binary": "dns_reverse_proxy",
+  "args": [
+   "-default",
+   "{target}:53"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/StalkR/dns-reverse-proxy (README usage: $ go run dns_reverse_proxy.go -address :53 -default 8.8.8.8:53 -route .example.com.=8.8.4.4:53 -allow-transfer 1.2.3.4,::1)"
+ },
+ "dnsteal": {
+  "binary": "dnsteal.py",
+  "args": [
+   "127.0.0.1",
+   "-z",
+   "-v"
+  ],
+  "target": "none",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/m57/dnsteal (README usage: python dnsteal.py 127.0.0.1 -z -v)"
+ },
+ "elite-proxy-finder": {
+  "binary": "elite-proxy-finder.py",
+  "args": [
+   "-q"
+  ],
+  "target": "none",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/DanMcInerney/elite-proxy-finder (README usage: python elite-proxy-finder.py)"
+ },
+ "fernmelder": {
+  "binary": "fernmelder",
+  "args": [
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/stealth/fernmelder (README usage: )"
+ },
+ "flowinspect": {
+  "binary": "flowinspect.py",
+  "args": [
+   "-p",
+   "{target}",
+   "-s",
+   "'.*'",
+   "-b32"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/7h3rAm/flowinspect (README usage: usage: flowinspect.py [-h] (-p --pcap | -d --device) [-c --cregex] ...)"
+ },
+ "ofp_sniffer": {
+  "binary": "ofp_sniffer.py",
+  "args": [
+   "-r",
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/amlight/ofp_sniffer (README usage: ./ofp_sniffer.py [-p min|full] [-f pcap_filter] [-F filter_file] [-i dev] [-r pcap_file])"
+ },
+ "proxychains": {
+  "binary": "proxychains4",
+  "args": [
+   "-f",
+   "proxychains.conf",
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/rofl0r/proxychains (README usage: $ proxychains telnet targethost.com)"
+ },
+ "sniffles": {
+  "binary": "sniffles",
+  "args": [
+   "-c",
+   "10",
+   "-f",
+   "{target}",
+   "-m",
+   "-o",
+   "out.pcap"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/petabi/sniffles (README usage: sniffles -c 10 -f myrules.rules -m)"
+ },
+ "cisco-snmp-slap": {
+  "binary": "slap.py",
+  "args": [
+   "single",
+   "{community}",
+   "{tftp_ip}",
+   "{spoof_ip}",
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": true,
+  "timeout": 300,
+  "verified": "https://github.com/nccgroup/cisco-snmp-slap (README usage: ./slap.py single cisco 10.0.0.2 10.100.100.100 10.0.0.1)"
+ },
+ "D-Scanner": {
+  "binary": "dscanner",
+  "args": [
+   "lint",
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/dlang-community/D-Scanner (README usage: dscanner lint source/)"
+ },
+ "dbusmap": {
+  "binary": "dbus-map",
+  "args": [
+   "--dump-methods"
+  ],
+  "target": "none",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/taviso/dbusmap (README usage: $ dbus-map --dump-methods)"
+ },
+ "dnsfilexfer": {
+  "binary": "dns_send.py",
+  "args": [
+   "--server",
+   "{target}",
+   "--file",
+   "{file}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/leonjza/dnsfilexfer (README usage: python dns_send.py --server 192.168.10.1 --file /tmp/message --indentifier dns_message_test --secret)"
+ },
+ "enum_shares": {
+  "binary": "enum_shares.py",
+  "args": [
+   "-t",
+   "{target}",
+   "-u",
+   "{user}",
+   "-p",
+   "{pass}",
+   "-w",
+   "-o",
+   "out.txt"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/dejanlevaja/enum_shares (README usage: enum_shares.py -t 10.10.10.0/24 -u mydomain\\\\myuser -p Password -w -o logfile.txt)"
+ },
+ "fpdns": {
+  "binary": "fpdns",
+  "args": [
+   "-D",
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/kirei/fpdns (README usage: )"
+ },
+ "htcap": {
+  "binary": "htcap.py",
+  "args": [
+   "crawl",
+   "{target}"
+  ],
+  "target": "url",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/segment-srl/htcap (README usage: htcap is a web application scanner able to crawl single page application (SPA) recursively by intercepting ajax calls and DOM changes.)"
+ },
+ "JWScan": {
+  "binary": "jwscan.jar",
+  "args": [
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/katjahahn/JWScan (README usage: java -jar jwscan.jar [-d <hexoffset>] <PEfile>)"
+ },
+ "LetMeFuckIt-Scanner": {
+  "binary": "letmefuckit.py",
+  "args": [
+   "--dork",
+   "{dork}",
+   "--pages",
+   "{pages}",
+   "--user",
+   "{user}",
+   "--pwd",
+   "{pass}"
+  ],
+  "target": "none",
+  "offensive": true,
+  "timeout": 300,
+  "verified": "https://github.com/onthefrontline/LetMeFuckIt-Scanner (README usage: letmefuckit.py --dork <dork> --pages <number> --user <user> --pwd <pass>)"
+ },
+ "MotS": {
+  "binary": "quantumdetect.py",
+  "args": [
+   "-r",
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/kevinkoo001/MotS (README usage: Usage: quantumdetect.py -i <interface> -r <file> -b <bpf> (Use -h for help))"
+ },
+ "multiscanner": {
+  "binary": "multiscanner",
+  "args": [
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/mitre/multiscanner (README usage: Now you can scan a file (substituting the actual file you want to scan for `<file>`))"
+ },
+ "PacketQ": {
+  "binary": "packetq",
+  "args": [
+   "-s",
+   "'select * from dns limit 10'",
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/DNS-OARC/PacketQ (README usage: packetq -s \"select * from dns limit 10\" sample.pcap)"
+ },
+ "pyfiscan": {
+  "binary": "pyfiscan",
+  "args": [
+   "--directory",
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/fgeek/pyfiscan (README usage: Pyfiscan is free web-application vulnerability and version scanner and can be used to locate out-dated versions of common web-applications in Linux-servers.)"
+ },
+ "ReconScan": {
+  "binary": "recon.py",
+  "args": [
+   "{target}",
+   "[port]",
+   "[service]"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/RoliSoft/ReconScan (README usage: usage: recon.py [-h] [-b] [-n] [-p] [-v] [-o OUTPUT] [--nmap NMAP] [--hydra HYDRA] address [port] [service])"
+ },
+ "scannerl": {
+  "binary": "scannerl",
+  "args": [
+   "-m",
+   "{module}",
+   "-f",
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/kudelskisecurity/scannerl (README usage: USAGE\n  scannerl MODULE TARGETS [NODES] [OPTIONS])"
+ },
+ "SIPffer": {
+  "binary": "SIPffer",
+  "args": [
+   "-r",
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/xenomuta/SIPffer (README usage: SIPffer is an easy to use command line tool for troubleshooting issues with SIP traffic)"
+ },
+ "SMBCrunch": {
+  "binary": "SMBHunt.pl",
+  "args": [
+   "-i",
+   "{target}",
+   "-o",
+   "shares_found.txt"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/Raikia/SMBCrunch (README usage: ./SMBHunt.pl -a 'testdomain\\john:hunter2' -i portscan445.gnmap -o shares_found.txt)"
+ },
+ "tcpdstat": {
+  "binary": "tcpdstat",
+  "args": [
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/netik/tcpdstat (README usage: This is Twitter's / My fork of tcpdstat-uw with some protocol additions for kestrel, memcache, and Twitter's internal httpd services.)"
+ },
+ "ubiquiti-probing": {
+  "binary": "scan.rb",
+  "args": [
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/headlesszeke/ubiquiti-probing (README usage: $ ./scan.rb)"
+ },
+ "vcsmap": {
+  "binary": "vcsmap",
+  "args": [
+   "run",
+   "{plugin}",
+   "{pages}"
+  ],
+  "target": "none",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/melvinsh/vcsmap (README usage: $ vcsmap run {plugin_name} {pages} {--no-ascii})"
+ },
+ "zgrab": {
+  "binary": "zgrab",
+  "args": [
+   "-p",
+   "80",
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/zmap/zgrab (README usage: Usage of ./zgrab:)"
+ },
+ "chapcrack": {
+  "binary": "chapcrack.py",
+  "args": [
+   "parse",
+   "-i",
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/moxie0/chapcrack (README usage: 1.\tFor a PPTP handshake, run: `chapcrack.py parse -i /path/to/capture.cap`)"
+ },
+ "cisco7crack": {
+  "binary": "cisco7crack",
+  "args": [
+   "{target}"
+  ],
+  "target": "token",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/madrisan/cisco7crack (README usage: crypt and decrypt the cisco enable 7 passwords)"
+ },
+ "hash_extender": {
+  "binary": "hash_extender",
+  "args": [
+   "--signature",
+   "{target}",
+   "--data",
+   "--append",
+   "--secret-len",
+   "--format"
+  ],
+  "target": "token",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/iagox86/hash_extender (README usage: Usage: ./hash_extender <--data=<data>|--file=<file>> --signature=<signature> --format=<format> [options])"
+ },
+ "hashcat-utils": {
+  "binary": "cap2hccapx",
+  "args": [
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/hashcat/hashcat-utils (README usage: They all are packed into multiple stand-alone binaries.\n\nAll of these utils are designed to execute only one specific function.\n\nSince they all work with STDIN and STDOUT you can group them into chain)"
+ },
+ "pemcrack": {
+  "binary": "pemcrack",
+  "args": [
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/robertdavidgraham/pemcrack (README usage: Usage:\n pemcrack <pem> <dict>)"
+ },
+ "princeprocessor": {
+  "binary": "pp64",
+  "args": [
+   "<",
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/jsteube/princeprocessor (README usage: The princeprocessor is a password candidate generator ... princeprocessor only has one input wordlist and builds \"chains\" of combined words.)"
+ },
+ "pydictor": {
+  "binary": "pydictor.py",
+  "args": [
+   "-base",
+   "dLc",
+   "--len",
+   "1",
+   "6",
+   "-o",
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/LandGrey/pydictor (README usage: python pydictor.py -base dLc --len 1 3 -o /awesome/pwd)"
+ },
+ "sipbrute": {
+  "binary": "sipbrute",
+  "args": [
+   "-path",
+   "{target}",
+   "-dict"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/packetassailant/sipbrute (README usage: Usage of ./sipbrute:\n  -dict string\n    \tthe dictionary wordlist\n  -path string\n    \tthe SIP register UAC response file)"
+ },
+ "findsploit": {
+  "binary": "findsploit",
+  "args": [],
+  "target": "none",
+  "offensive": false,
+  "timeout": 120,
+  "verified": "https://github.com/1N3/findsploit (README usage: Search for all exploits and modules using a single search term:\n*  findsploit <search_term_1> (ie. findsploit apache))"
+ },
+ "getsploit": {
+  "binary": "getsploit",
+  "args": [
+   "--count",
+   "25"
+  ],
+  "target": "none",
+  "offensive": false,
+  "timeout": 120,
+  "verified": "https://github.com/vulnersCom/getsploit (README usage: $ getsploit CVE-2024-3094\n$ getsploit \"wordpress 4.7 remote code execution\" --count 25)"
+ },
+ "hackredis": {
+  "binary": "hackredis.py",
+  "args": [
+   "-l",
+   "{target}",
+   "-p",
+   "6379",
+   "-r",
+   "/tmp/id_rsa.pub",
+   "-sp",
+   "22",
+   "-pk",
+   "/tmp/id_rsa"
+  ],
+  "target": "file",
+  "offensive": true,
+  "timeout": 300,
+  "verified": "https://github.com/Ridter/hackredis (README usage: python hackredis.py -l ip.txt -p 6379 -r foo.txt -sp 22 -pk /tmp/key)"
+ },
+ "HQLmap": {
+  "binary": "HQLmap.py",
+  "args": [
+   "--url={target}",
+   "--param=q",
+   "--check"
+  ],
+  "target": "url",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/PaulSec/HQLmap (README usage: python HQLmap.py --url=\"http://localhost:9110/ropeytasks/task/search?q=test&search=Search\" --param=q --cookie=\"JSESSIONID=D50C4AD5BA0F05FA426CF660D9E069B7\" --check)"
+ },
+ "Ob3vil1on": {
+  "binary": "Obevilion.py",
+  "args": [
+   "--cli",
+   "-b",
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 600,
+  "verified": "https://github.com/BL4CKvGHOST/Ob3vil1on (README usage: for bruteforce attack run this command\n\n`python Obevilion.py --cli -b /path/to/archive.zip`)"
+ },
+ "Pompem": {
+  "binary": "pompem.py",
+  "args": [
+   "-s",
+   "--txt"
+  ],
+  "target": "none",
+  "offensive": false,
+  "timeout": 120,
+  "verified": "https://github.com/rfunix/Pompem (README usage: $ python3.5 pompem.py -s Wordpress\n$ python3.5 pompem.py -s Joomla --html)"
+ },
+ "pwnloris": {
+  "binary": "pwnloris.py",
+  "args": [
+   "{target}",
+   "-n",
+   "8",
+   "-k",
+   "90",
+   "-i",
+   "5"
+  ],
+  "target": "host",
+  "offensive": true,
+  "timeout": 180,
+  "verified": "https://github.com/h0ussni/pwnloris (README usage: $ ./pwnloris.py example.com\n$ ./pwnloris.py 192.168.2.42:443)"
+ },
+ "sploitctl": {
+  "binary": "sploitctl",
+  "args": [
+   "-s"
+  ],
+  "target": "none",
+  "offensive": false,
+  "timeout": 120,
+  "verified": "https://github.com/BlackArch/sploitctl (README usage:   -s <regex> - exploits to search using <regex> in base directory)"
+ },
+ "WebExploitationTool": {
+  "binary": "st.py",
+  "args": [
+   "lfi",
+   "{target}"
+  ],
+  "target": "url",
+  "offensive": true,
+  "timeout": 300,
+  "verified": "https://github.com/AutoSecTools/WebExploitationTool (README usage: ## Command Line Arguments\npython st.py [exploitation strategy] [url] [inputs]\n\npython st.py lfi http://localhost/lfiTest.php?theme=$lfi)"
+ },
+ "xcat": {
+  "binary": "xcat",
+  "args": [
+   "run",
+   "{target}",
+   "query",
+   "query=Rogue",
+   "--true-string=Lawyer",
+   "--fast"
+  ],
+  "target": "url",
+  "offensive": true,
+  "timeout": 300,
+  "verified": "https://github.com/orf/xcat (README usage: `xcat run http://localhost:4567/ query query=Rogue --true-string=Lawyer`)"
+ },
+ "XPL-SEARCH": {
+  "binary": "xpl_search.php",
+  "args": [
+   "--search"
+  ],
+  "target": "none",
+  "offensive": false,
+  "timeout": 180,
+  "verified": "https://github.com/CoderPirata/XPL-SEARCH (README usage: Simple use: php xpl_search.php [command] [term]\n        Ex: php xpl_search.php --search WordPress)"
+ },
+ "bypass_waf": {
+  "binary": "xwaf.py",
+  "args": [
+   "-u",
+   "{target}"
+  ],
+  "target": "url",
+  "offensive": true,
+  "timeout": 300,
+  "verified": "https://github.com/3xp10it/bypass_waf (README usage: 1.python3 xwaf.py -u \"http://www.baidu.com/1.php?id=1\"\n2.python3 xwaf.py -u \"http://www.baidu.com/1.php\" --data=\"postdata\" -p xxx\n3.python3 xwaf.py -r /tmp/headerfile -p xxx --risk 3 --level 5)"
+ },
+ "cansina": {
+  "binary": "cansina",
+  "args": [
+   "-u",
+   "{target}",
+   "-p",
+   "payloads"
+  ],
+  "target": "url",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/deibit/cansina (README usage: cansina -u <site_url> -p <payload_file>)"
+ },
+ "sitediff": {
+  "binary": "sitediff",
+  "args": [
+   "--path",
+   "/local/app_files",
+   "--url",
+   "{target}"
+  ],
+  "target": "url",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/digininja/sitediff (README usage: calling Sitediff passing in the local paths to test (--path app_1.0 then app_1.1) and the URL (--url http://sitediff.dev))"
+ },
+ "wpbrute-rpc": {
+  "binary": "wpbrute-rpc.rb",
+  "args": [
+   "--url={target}",
+   "--user=admin",
+   "--count=500"
+  ],
+  "target": "url",
+  "offensive": true,
+  "timeout": 300,
+  "verified": "https://github.com/zendoctor/wpbrute-rpc (README usage: ruby ./wpbrute-rpc.rb --url=[...] --user=[...] --count=[...] --list=[...]\n   --url     The wordpress RPC endpoint.\n   --user    The username you would like to bruteforce.)"
+ },
+ "wreckuests": {
+  "binary": "wreckuests.py",
+  "args": [
+   "-v",
+   "{target}",
+   "-t",
+   "10"
+  ],
+  "target": "url",
+  "offensive": true,
+  "timeout": 300,
+  "verified": "https://github.com/JamesJGoodwin/wreckuests (README usage: `python3 wreckuests.py -v <target url> -a <login:pass> -t <timeout>`)"
+ },
+ "chopshop": {
+  "binary": "chopshop",
+  "args": [
+   "-f",
+   "{target}",
+   "-m"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/MITRECND/chopshop (README usage: -f, --file ... type=\"string\", help=\"input pcap file\")"
+ },
+ "Detect-It-Easy": {
+  "binary": "diec",
+  "args": [
+   "diec",
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 60,
+  "verified": "https://github.com/horsicq/Detect-It-Easy (README usage: die [FileName] or diec [FileName] or diel [FileName])"
+ },
+ "Exe2Image": {
+  "binary": "exe2image",
+  "args": [
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 30,
+  "verified": "https://github.com/OsandaMalith/Exe2Image (README usage: A simple utility to convert EXE files to PNG images and vice versa.)"
+ },
+ "Exescan": {
+  "binary": "Exescan.exe",
+  "args": [
+   "Exescan.exe",
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 60,
+  "verified": "https://github.com/cysinfo/Exescan (README usage: ExeScan is the FREE console based tool to detect anomalies in PE (Portable Executable) files. It quickly scans given executable file and detect all kind of anomalies in its PE header fields)"
+ },
+ "flare-floss": {
+  "binary": "floss",
+  "args": [
+   "floss",
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/fireeye/flare-floss (README usage: $ floss sample.exe\n$ floss sample.exe -j)"
+ },
+ "imagegrep-bash": {
+  "binary": "imagegrep",
+  "args": [
+   "./imagegrep",
+   "{target}",
+   "eng"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 120,
+  "verified": "https://github.com/coderofsalvation/imagegrep-bash (README usage: ./imagegrep foo.pdf invoice eng && echo \"grab your wallet!\")"
+ },
+ "imagejs": {
+  "binary": "imagejs",
+  "args": [
+   "bmp",
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 30,
+  "verified": "https://github.com/jklmnn/imagejs (README usage: Run `imagejs option jsfile.js`.)"
+ },
+ "lorg": {
+  "binary": "lorg",
+  "args": [
+   "./lorg",
+   "-d",
+   "phpids",
+   "-u",
+   "-g",
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/jensvoid/lorg (README usage: $ ./lorg -d phpids -u -g /path/to/access_log)"
+ },
+ "MalScan": {
+  "binary": "malscan.py",
+  "args": [
+   "python",
+   "malscan.py",
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 60,
+  "verified": "https://github.com/Ice3man543/MalScan (README usage: Simply run with the name of file you want to check.)"
+ },
+ "Matroschka": {
+  "binary": "matroschka.py",
+  "args": [
+   "python",
+   "matroschka.py",
+   "-open",
+   "-m",
+   "-k",
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 60,
+  "verified": "https://github.com/fgrimme/Matroschka (README usage: python matroschka.py -open -m <mac-password> -k <password> <image>)"
+ },
+ "pcapfex": {
+  "binary": "pcapfex.py",
+  "args": [
+   "pcapfex.py",
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/vikwin/pcapfex (README usage: To analyze a pcap-file ```samplefile.pcap``` just use\n```\npcapfex.py samplefile.pcap\n```)"
+ },
+ "pftriage": {
+  "binary": "pftriage",
+  "args": [
+   "-a",
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 60,
+  "verified": "https://github.com/idiom/pftriage (README usage: usage: pftriage [options]\n\nShow information about a file for triage.\n\npositional arguments:\n  file                  The file to triage.)"
+ },
+ "pixd": {
+  "binary": "pixd",
+  "args": [
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 30,
+  "verified": "https://github.com/FireyFly/pixd (README usage: pixd is a tool for visualizing binary data using a colour palette. It is in a lot of ways akin to a hexdump tool, except using coloured squares to represent each octet.)"
+ },
+ "pkt2flow": {
+  "binary": "pkt2flow",
+  "args": [
+   "-u",
+   "-o",
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/caesar0301/pkt2flow (README usage: ./pkt2flow [-huvx] [-o outdir] pcapfile)"
+ },
+ "quicksand_lite": {
+  "binary": "quicksand.out",
+  "args": [
+   "quicksand.out",
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 120,
+  "verified": "https://github.com/tylabs/quicksand_lite (README usage: - ./build.sh\n- ./quicksand.out -h\n- ./quicksand.out malware.doc)"
+ },
+ "RecuperaBit": {
+  "binary": "recuperabit",
+  "args": [
+   "-o",
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 600,
+  "verified": "https://github.com/Lazza/RecuperaBit (README usage: usage: recuperabit [-h] [-s SAVEFILE] [-w] [-o OUTPUTDIR] path\n\n    Reconstruct the directory structure of possibly damaged filesystems.)"
+ },
+ "ssdeep": {
+  "binary": "ssdeep",
+  "args": [
+   "-m",
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 60,
+  "verified": "https://ssdeep-project.github.io/ssdeep (README usage: ssdeep [-m <file>] [-k <file>] [-vdprgsblcxa] [-t val] [FILES])"
+ },
+ "StegoLeggo": {
+  "binary": "covertdata",
+  "args": [
+   "covertdata",
+   "decode",
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 30,
+  "verified": "https://github.com/razc411/StegoLeggo (README usage: covertdata decode \"filanem.bmp\" \"name_of_output\")"
+ },
+ "tcpflow": {
+  "binary": "tcpflow",
+  "args": [
+   "-a",
+   "-o",
+   "-Fk",
+   "-r",
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/simsong/tcpflow (README usage: tcpflow -a -o outdir -Fk -r packets.pcap)"
+ },
+ "virustotal": {
+  "binary": "vt.py",
+  "args": [
+   "python",
+   "vt.py",
+   "--key",
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 120,
+  "verified": "https://github.com/botherder/virustotal (README usage: python vt.py --key <api> downloads/)"
+ },
+ "volafox": {
+  "binary": "vol.py",
+  "args": [
+   "python",
+   "vol.py",
+   "-i",
+   "{target}",
+   "-o"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/n0fate/volafox (README usage: usage: python vol.py -i IMAGE [-o COMMAND [-vp PID][-x PID][-x KEXT_ID][-x TASKID][-x SYMFILENAME]])"
+ },
+ "whapa": {
+  "binary": "whapa.py",
+  "args": [
+   "python3",
+   "libs/whapa.py",
+   "{target}",
+   "-m",
+   "-a",
+   "-r",
+   "EN",
+   "-o"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 120,
+  "verified": "https://github.com/B16f00t/whapa (README usage: python3 libs/whapa.py msgstore.db -i 3)"
+ },
+ "winregfs": {
+  "binary": "fsck.winregfs",
+  "args": [
+   "fsck.winregfs",
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 120,
+  "verified": "https://github.com/jbruchon/winregfs (README usage: Also included is a tool called \"fsck.winregfs\" which will perform a basic check of the integrity of a registry hive... To use it, type \"fsck.winregfs [hivename]\")"
+ },
+ "cloudflare_enum": {
+  "binary": "cloudflare_enum.py",
+  "args": [
+   "cloudflare_enum.py",
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 120,
+  "verified": "https://github.com/mandatoryprogrammer/cloudflare_enum (README usage: `./cloudflare_enum.py thehackerblog@yopmail.com Testing1 disney.com` -> `[ STATUS ] Logging in to Cloudflare...`)"
+ },
+ "dockerscan": {
+  "binary": "dockerscan",
+  "args": [
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 600,
+  "verified": "https://github.com/cr0hn/dockerscan (README usage: `dockerscan nginx:latest` / `dockerscan --scanners cis,secrets ubuntu:22.04`)"
+ },
+ "jaidam": {
+  "binary": "jaidam",
+  "args": [
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 1800,
+  "verified": "https://github.com/stasinopoulos/jaidam (README usage: 'would take as input a list of domain names, scan them, determine if wordpress or joomla platform was used')"
+ },
+ "PyJFuzz": {
+  "binary": "pjf",
+  "args": [
+   "pjf",
+   "-f",
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 600,
+  "verified": "https://github.com/mseclab/PyJFuzz (README usage: 'Once installed PyJFuzz will create both a python library and a command-line utility called pjf')"
+ },
+ "sloth-fuzzer": {
+  "binary": "sloth",
+  "args": [
+   "sloth",
+   "-t",
+   "{target}",
+   "./app"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 600,
+  "verified": "https://github.com/mfontanini/sloth-fuzzer (README usage: `./sloth -t templates/mp3 mpg123 -2 {%}`)"
+ },
+ "socketfuzz": {
+  "binary": "socketfuzz.py",
+  "args": [
+   "socketfuzz.py",
+   "-i",
+   "{target}",
+   "-p",
+   "80",
+   "--growing-buffer"
+  ],
+  "target": "host",
+  "offensive": true,
+  "timeout": 600,
+  "verified": "https://github.com/landw1re/socketfuzz (README usage: `usage: socketfuzz.py [-h] [-i <ip address>] [-p <port>] ...` Simple socket fuzzer)"
+ },
+ "thefuzz": {
+  "binary": "fuzz_cli.py",
+  "args": [
+   "fuzz_cli.py",
+   "{target}",
+   "script.fuzz",
+   "-v"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 600,
+  "verified": "https://github.com/droberson/thefuzz (README usage: `$ ./fuzz_cli.py tests/getopt scripts/getopt.fuzz -v`)"
+ },
+ "detect_sniffer (in galkan/tools)": {
+  "binary": "detect_sniffer.py",
+  "args": [
+   "detect_sniffer.py",
+   "-i",
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 120,
+  "verified": "https://github.com/galkan/tools/tree/master/detect_sniffer (README usage: '### detect_sniffer' + blog link; detects packet sniffers on the local network)"
+ },
+ "DGA-Detection": {
+  "binary": "dga_detection.py",
+  "args": [
+   "dga_detection.py",
+   "-t",
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/philarkwright/DGA-Detection (README usage: 'create a textfile called test_domains.txt ... To test domains against the model after training has been complete')"
+ },
+ "maltrail": {
+  "binary": "maltrail-sensor",
+  "args": [
+   "maltrail-sensor",
+   "-r",
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 600,
+  "verified": "https://github.com/stamparm/maltrail (README usage: `sensor/target/release/maltrail-sensor -T      # check` / `sudo maltrail test`)"
+ },
+ "opensvp": {
+  "binary": "opensvp",
+  "args": [
+   "--attacker",
+   "-t",
+   "{target}",
+   "--helper",
+   "ftp",
+   "--port",
+   "23",
+   "-v",
+   "-i",
+   "eth0"
+  ],
+  "target": "host",
+  "offensive": true,
+  "timeout": 300,
+  "verified": "https://github.com/regit/opensvp (README usage: `opensvp --attacker -t 192.168.2.3 --helper ftp --port 23 -v -i eth0`)"
+ },
+ "pulledpork": {
+  "binary": "pulledpork.pl",
+  "args": [
+   "pulledpork.pl",
+   "-c",
+   "{target}",
+   "-o",
+   "/tmp/rules"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 600,
+  "verified": "https://github.com/shirkdog/pulledpork (README usage: `Usage: pulledpork.pl [-dEgklnRTPVvv? -help] -c <config filename> -o <rule output path>`)"
+ },
+ "stegdetect": {
+  "binary": "stegdetect",
+  "args": [
+   "-tF",
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 120,
+  "verified": "https://github.com/redNixon/stegdetect (README usage: `for img in `find /path/to/images/ -iname \"*jpg\"`; do ./stegdetect -tF $img; done`)"
+ },
+ "TCHunt-ng": {
+  "binary": "tchuntng",
+  "args": [
+   "tchuntng",
+   "-s",
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/antagon/TCHunt-ng (README usage: `Usage: ./tchuntng [options] <file> [file ...]` / `$ tchuntng ./test/samples/message.txt.asc`)"
+ },
+ "domain_stats": {
+  "binary": "domain_stats.py",
+  "args": [
+   "domain_stats.py",
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 120,
+  "verified": "https://github.com/MarkBaggett/domain_stats (README usage: 'domain_stats.py www.example.com' returns born-on/age info for a domain (old v1 usage; v2 runs as domain-stats daemon))"
+ },
+ "exrex": {
+  "binary": "exrex",
+  "args": [
+   "-m",
+   "100",
+   "{target}"
+  ],
+  "target": "token",
+  "offensive": false,
+  "timeout": 60,
+  "verified": "https://github.com/asciimoo/exrex (README usage: `usage: exrex.py [-h] [-o FILE] [-l] [-d DELIMITER] [-v] REGEX` / `$ exrex '[asdfg]'`)"
+ },
+ "fileintel": {
+  "binary": "fileintel.py",
+  "args": [
+   "fileintel.py",
+   "{target}",
+   "hashes.txt"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/keithjjones/fileintel (README usage: `usage: fileintel.py [-h] [-a] [-v] [-n] [-o] [-t] [-r] ConfigurationFile InputFile`)"
+ },
+ "gitem": {
+  "binary": "gitem",
+  "args": [
+   "organization",
+   "{target}"
+  ],
+  "target": "token",
+  "offensive": false,
+  "timeout": 600,
+  "verified": "https://github.com/mschwager/gitem (README usage: `$ gitem organization facebook` / `$ gitem repository facebook react`)"
+ },
+ "gitmails": {
+  "binary": "gitmails.py",
+  "args": [
+   "gitmails.py",
+   "-o",
+   "{target}"
+  ],
+  "target": "token",
+  "offensive": false,
+  "timeout": 600,
+  "verified": "https://github.com/giovanifss/gitmails (README usage: `python3 gitmails.py -u some_username`, `python3 gitmails.py -o some_org` or `python3 gitmails.py -r some_repo_url`)"
+ },
+ "GitMiner": {
+  "binary": "gitminer.py",
+  "args": [
+   "gitminer.py",
+   "-q",
+   "{target}",
+   "-a",
+   "commit",
+   "-m",
+   "author"
+  ],
+  "target": "token",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/danilovazb/GitMiner (README usage: `$ docker run -it gitminer -h` - 'Advanced search tool and automation in Github')"
+ },
+ "hoover": {
+  "binary": "hoover",
+  "args": [
+   "-i",
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 120,
+  "verified": "https://github.com/xme/hoover (README usage: Title: 'Wireless Probe Requests Sniffer')"
+ },
+ "httpscreenshot": {
+  "binary": "httpscreenshot.py",
+  "args": [
+   "httpscreenshot.py",
+   "-l",
+   "{target}",
+   "-p",
+   "-w",
+   "40",
+   "-a"
+  ],
+  "target": "url",
+  "offensive": false,
+  "timeout": 600,
+  "verified": "https://github.com/breenmachine/httpscreenshot (README usage: `./httpscreenshot.py -i <gnmapFile> -p -w 40 -a -vH` / '-l LIST, --list LIST  List of input URLs')"
+ },
+ "ID-entify": {
+  "binary": "id-entify",
+  "args": [
+   "-d",
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 1800,
+  "verified": "https://github.com/BillyV4/ID-entify (README usage: `id-entify -d google.com` / `id-entify -g google.com`)"
+ },
+ "interrogate": {
+  "binary": "interrogate",
+  "args": [
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/carmaa/interrogate (README usage: 'Run Interrogate against the memory dump' / `./interrogate -h`)"
+ },
+ "iptodomain": {
+  "binary": "iptodomain.py",
+  "args": [
+   "iptodomain.py",
+   "-i",
+   "{target}",
+   "-f",
+   "{target}",
+   "-o",
+   "out.txt",
+   "-v"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 600,
+  "verified": "https://github.com/Hackplayers/iptodomain (README usage: `python iptodomain.py -i 103.22.201.25 -f 103.22.201.255 -o 103.22.200.255.txt -v -r IPsCF.txt`)"
+ },
+ "machinae": {
+  "binary": "machinae",
+  "args": [
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 120,
+  "verified": "https://github.com/HurricaneLabs/machinae (README usage: `usage: machinae [-h] [-c CONFIG] [--nomerge] [-d DELAY] [-f FILE] [-i INFILE] [-v] [-o {D,J,N,S}] [-O {ipv4,ipv6,fqdn,email,sslfp,hash,url}] ...`)"
+ },
+ "silenteye": {
+  "binary": "silenteye",
+  "args": [
+   "--batch",
+   "decode",
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 120,
+  "verified": "https://github.com/achorein/silenteye (README usage: `./silenteye --batch encode ./myfile.png --message \"my secret message\"`)"
+ },
+ "SimplyEmail": {
+  "binary": "SimplyEmail.py",
+  "args": [
+   "SimplyEmail.py",
+   "-all",
+   "-e",
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 1800,
+  "verified": "https://github.com/killswitch-GUI/SimplyEmail (README usage: `(SE) root@kali:~/SimplyEmail# ./SimplyEmail.py` (email OSINT harvester run against a domain))"
+ },
+ "tweets_analyzer": {
+  "binary": "tweets_analyzer.py",
+  "args": [
+   "tweets_analyzer.py",
+   "-n",
+   "{target}"
+  ],
+  "target": "token",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/x0rz/tweets_analyzer (README usage: `usage: tweets_analyzer.py -n <screen_name> [options]`)"
+ },
+ "usernamer": {
+  "binary": "usernamer.py",
+  "args": [
+   "usernamer.py",
+   "-n",
+   "{target}",
+   "-l"
+  ],
+  "target": "token",
+  "offensive": false,
+  "timeout": 60,
+  "verified": "https://github.com/jseidl/usernamer (README usage: `usage: usernamer.py [ -f <file> ] [ -n <full name> ] [ -l ]`)"
+ },
+ "fraud-bridge": {
+  "binary": "fraud-bridge",
+  "args": [
+   "-k",
+   "{target}",
+   "-R",
+   "10.0.0.1",
+   "-i"
+  ],
+  "target": "token",
+  "offensive": false,
+  "timeout": 600,
+  "verified": "https://github.com/stealth/fraud-bridge (README usage: `Usage: fraud-bridge <-k key> [-R IP] [-L IP] [-pP port] [-iIuUnN] ...`)"
+ },
+ "Cr3dOv3r": {
+  "binary": "Cr3d0v3r.py",
+  "args": [
+   "Cr3d0v3r.py",
+   "{target}"
+  ],
+  "target": "token",
+  "offensive": false,
+  "timeout": 120,
+  "verified": "https://github.com/D4Vinci/Cr3dOv3r (README usage: `usage: Cr3d0v3r.py [-h] [-p] [-np] [-q] email`)"
+ },
+ "enumerid": {
+  "binary": "enumerid",
+  "args": [
+   "{target}",
+   "-r",
+   "515",
+   "-d"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/Gilks/enumerid (README usage: `./enumerid domain/username:password@<DC IP> -r 515 -d`)"
+ },
+ "LinEnum": {
+  "binary": "LinEnum.sh",
+  "args": [
+   "LinEnum.sh",
+   "-t"
+  ],
+  "target": "none",
+  "offensive": false,
+  "timeout": 600,
+  "verified": "https://github.com/rebootuser/LinEnum (README usage: `./LinEnum.sh -s -k keyword -r report -e /tmp/ -t`)"
+ },
+ "Linux_Exploit_Suggester": {
+  "binary": "Linux_Exploit_Suggester.pl",
+  "args": [
+   "Linux_Exploit_Suggester.pl",
+   "-k",
+   "{target}"
+  ],
+  "target": "host",
+  "offensive": false,
+  "timeout": 60,
+  "verified": "https://github.com/PenturaLabs/Linux_Exploit_Suggester (README usage: `$ perl ./Linux_Exploit_Suggester.pl -k 3.0.0`)"
+ },
+ "linux_plumber": {
+  "binary": "plumber.py",
+  "args": [
+   "python",
+   "plumber.py"
+  ],
+  "target": "none",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/cybereason/linux_plumber (README usage: 'Run as root (in order to access the trace pipe) - python plumber.py')"
+ },
+ "ntdsxtract": {
+  "binary": "dsusers.py",
+  "args": [
+   "dsusers.py",
+   "{target}",
+   "out/"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 300,
+  "verified": "https://github.com/csababarta/ntdsxtract (README usage: 'ntdsxtract - Active Directory forensic framework' (offline analysis of ntds.dit exports; detailed CLI docs live in the wiki, not the README))"
+ },
+ "crackle": {
+  "binary": "crackle",
+  "args": [
+   "-i",
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 120,
+  "verified": "https://github.com/mikeryan/crackle (README usage: `$ crackle -i input.pcap -o decrypted.pcap`)"
+ },
+ "OMEN": {
+  "binary": "createNG",
+  "args": [
+   "createNG",
+   "--iPwdList",
+   "{target}"
+  ],
+  "target": "file",
+  "offensive": false,
+  "timeout": 600,
+  "verified": "https://github.com/RUB-SysSec/OMEN (README usage: `$ ./createNG --iPwdList password-training-list.txt` (then `enumNG` enumerates candidates))"
+ }
+}

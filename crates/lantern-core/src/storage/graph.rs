@@ -1,9 +1,4 @@
-//! Asset graph, exploration graph, evidence capture and goal proofs.
-//!
-//! These methods are deliberately small and explicit. The autonomous engine
-//! reads the graph at every planning round, so the queries it needs most often
-//! (open intents, open goals, recent facts) have narrow indexes instead of
-//! scanning a JSON payload.
+
 
 use crate::error::Result;
 use crate::storage::models::{
@@ -92,9 +87,7 @@ fn traffic_from_row_offset(r: &Row<'_>, o: usize) -> rusqlite::Result<TrafficEvi
 }
 
 impl Db {
-    // ---------------------------------------------------------------- assets
 
-    /// Insert or refresh one asset. The unique key is (flow, kind, value).
     pub fn upsert_asset(
         &self,
         flow_id: &str,
@@ -152,7 +145,6 @@ impl Db {
         })
     }
 
-    /// The first `limit` assets, for a prompt brief that only quotes a few.
     pub fn assets_for_flow_limited(&self, flow_id: &str, limit: i64) -> Result<Vec<Asset>> {
         self.with(|c| {
             let mut st = c.prepare(
@@ -163,8 +155,6 @@ impl Db {
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
         })
     }
-
-    // ----------------------------------------------------------------- goals
 
     pub fn add_goal(&self, flow_id: &str, text: &str, priority: i64) -> Result<Goal> {
         let text = crate::text_clip(text.trim(), 500);
@@ -226,8 +216,6 @@ impl Db {
             )?)
         })
     }
-
-    // ------------------------------------------------------- exploration nodes
 
     #[allow(clippy::too_many_arguments)]
     pub fn add_node(
@@ -334,9 +322,6 @@ impl Db {
         })
     }
 
-    /// Atomically claim the highest-priority open intent. The database mutex
-    /// makes the select/update pair safe inside one process; WAL and the
-    /// transaction below make it safe across processes as well.
     pub fn claim_next_intent(
         &self,
         flow_id: &str,
@@ -433,8 +418,6 @@ impl Db {
         })
     }
 
-    // --------------------------------------------------------------- evidence
-
     pub fn add_traffic(&self, flow_id: &str, t: &NewTraffic) -> Result<TrafficEvidence> {
         let id = self.with(|c| {
             c.execute(
@@ -528,9 +511,6 @@ impl Db {
         })
     }
 
-    /// Every captured exchange bound to any finding in a flow, in binding
-    /// order. The report renders the whole flow at once; asking per finding
-    /// issued two queries for every row.
     pub fn traffic_for_flow_findings(&self, flow_id: &str) -> Result<Vec<(i64, TrafficEvidence)>> {
         self.with(|c| {
             let mut st = c.prepare(
@@ -570,7 +550,6 @@ impl Db {
         })
     }
 
-    /// Findings linked to one captured exchange, for the evidence browser.
     pub fn finding_evidence_for_traffic(&self, traffic_id: i64) -> Result<Vec<(i64, String)>> {
         self.with(|c| {
             let mut st = c.prepare(
@@ -617,7 +596,6 @@ impl Db {
         })
     }
 
-    /// Every retest for every finding in a flow, grouped by finding id.
     pub fn retests_for_flow(&self, flow_id: &str) -> Result<Vec<(i64, String, String, i64)>> {
         self.with(|c| {
             let mut st = c.prepare(
@@ -651,8 +629,6 @@ impl Db {
         })
     }
 
-    /// True when the finding has at least one bound exchange from a live
-    /// capture in this flow. An empty capture is not proof.
     pub fn finding_has_live_evidence(&self, finding: &Finding) -> Result<bool> {
         let linked = self.traffic_for_finding(finding.id)?;
         if linked.is_empty() {
@@ -667,9 +643,6 @@ impl Db {
             .any(|t| host_of(&t.url) == want || host_of(&t.url).ends_with(&format!(".{want}"))))
     }
 
-    /// Record a finding and its evidence in one transaction. A partial
-    /// finding is never visible: either the row, every traffic binding and
-    /// every asset anchor are written, or nothing is.
     pub fn record_finding_with_evidence(
         &self,
         flow_id: &str,
@@ -702,9 +675,7 @@ impl Db {
                 )?;
                 let id = c.last_insert_rowid();
                 for (position, (traffic_id, role, note)) in traffic_refs.iter().enumerate() {
-                    // The binding must name an exchange from this flow. An
-                    // id from another flow still satisfies the foreign key,
-                    // so the ownership check has to be explicit here.
+
                     c.execute(
                         "INSERT OR IGNORE INTO finding_traffic
                          (finding_id, traffic_id, role, note, position)
@@ -741,7 +712,6 @@ impl Db {
     }
 }
 
-/// Extract a comparable host from a URL or a bare host/IP.
 pub fn host_of(raw: &str) -> String {
     let s = raw.trim();
     let s = s.split("://").nth(1).unwrap_or(s);

@@ -1,9 +1,4 @@
-//! Passive exposure checks for two classic container/orchestration
-//! misconfigurations: an unauthenticated Docker daemon API (2375/2376) and a
-//! Kubelet API with anonymous auth left enabled (10250). Both checks make
-//! one unauthenticated read-only request - nothing here starts, stops, or
-//! execs into a container, or asks the Kubelet to do anything but list what
-//! is already running.
+
 
 use crate::ctx::ToolCtx;
 use crate::registry::{Tool, ToolOutput};
@@ -94,10 +89,7 @@ impl Tool for ContainerExposeCheck {
                 "kubelet" => {
                     let port = super::opt_u64(&input, "port", 10250).min(65_535) as u16;
                     let url = format!("https://{host}:{port}/pods");
-                    // Kubelet serves a self-signed (or cluster-internal CA)
-                    // cert by default: the check is for anonymous-auth, not
-                    // for certificate trust, exactly like `tls_inspect`'s own
-                    // deliberate accept-invalid posture.
+
                     let client = reqwest::Client::builder()
                         .danger_accept_invalid_certs(true)
                         .timeout(Duration::from_secs(10))

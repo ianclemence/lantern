@@ -1,16 +1,10 @@
-//! Deterministic engagement helpers adapted into Lantern's own vocabulary:
-//! hypothesis classification, surface ranking, snapshot diffing, the
-//! seven-question triage gate, and a focused `hunt` runner.
-//!
-//! Everything except `hunt` is a pure function over operator-supplied JSON, so
-//! it costs nothing and is testable without a network or a model.
+
 
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::Path;
 
-/// One classified surface entry.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Ranked {
     pub target: String,
@@ -19,7 +13,6 @@ pub struct Ranked {
     pub reasons: Vec<String>,
 }
 
-/// Map an asset/URL to the playbook classes worth testing.
 pub fn classify(asset: &str) -> Vec<String> {
     let s = asset.to_ascii_lowercase();
     let mut out = BTreeSet::new();
@@ -28,7 +21,7 @@ pub fn classify(asset: &str) -> Vec<String> {
             out.insert($c.to_string());
         };
     }
-    // Redirect/URL parameters are the classic SSRF/open-redirect pair.
+    
     if [
         "redirect",
         "next=",
@@ -244,7 +237,6 @@ pub fn classify(asset: &str) -> Vec<String> {
     out.into_iter().collect()
 }
 
-/// Which companion document a class lives in.
 pub fn class_file(class: &str) -> &'static str {
     match class {
         "sqli"
@@ -316,8 +308,6 @@ fn item_text(item: &Value, key: &str) -> String {
     }
 }
 
-/// Rank a surface inventory. Input: an array of strings or objects with
-/// `url`/`target` plus optional `tech`, `params`, `secrets`.
 pub fn rank(input: &Value) -> Result<Vec<Ranked>> {
     let items = input
         .get("assets")
@@ -467,8 +457,6 @@ pub fn print_rank(input: &Value) -> Result<()> {
     Ok(())
 }
 
-/// Compare two snapshots. Each may be an array of strings/objects or an object
-/// with an `assets` array.
 pub fn diff(old: &Value, new: &Value) -> Result<(Vec<String>, Vec<String>)> {
     let collect = |v: &Value| -> BTreeSet<String> {
         let items = v.get("assets").or_else(|| v.get("surface")).unwrap_or(v);
@@ -483,10 +471,6 @@ pub fn diff(old: &Value, new: &Value) -> Result<(Vec<String>, Vec<String>)> {
     let removed = before.difference(&after).cloned().collect();
     Ok((added, removed))
 }
-
-// ---------------------------------------------------------------------------
-// Seven-question triage gate
-// ---------------------------------------------------------------------------
 
 pub use lantern_skills::triage::triage;
 
@@ -528,11 +512,6 @@ pub fn run_triage(path: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Focused hunt runner
-// ---------------------------------------------------------------------------
-
-/// Run a focused assessment for one class, with the matching playbook loaded.
 pub async fn hunt(
     config: lantern_core::config::Config,
     class: &str,

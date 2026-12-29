@@ -1,8 +1,4 @@
-//! Analyze one JavaScript bundle or source map for routes, API calls, source
-//! maps, and credential-shaped strings.
-//!
-//! The analyzer is read-only and bounded. It captures the fetched artifact as
-//! evidence, so a finding can cite the exact bundle revision.
+
 
 use crate::ctx::ToolCtx;
 use crate::registry::{Tool, ToolOutput};
@@ -67,10 +63,7 @@ impl Tool for JsAnalyze {
             let host = parsed.host_str().unwrap_or("");
             ctx.check_scope(host)?;
             let max_body = super::opt_u64(&input, "max_body", 1024 * 1024).min(MAX_BODY) as usize;
-            // Default OFF: following `sourceMappingURL` doubles every JS
-            // fetch into a second request that, on most production
-            // targets, 404s slowly. The map URL is still reported in the
-            // output; follow it only when hunting exposed sources.
+
             let follow_map = input
                 .get("follow_source_map")
                 .and_then(Value::as_bool)
@@ -168,7 +161,7 @@ impl Tool for JsAnalyze {
                     }
                 }
             }
-            // A .map fetched directly is both the input and the source list.
+            
             if parsed.path().ends_with(".map") {
                 source_files.extend(source_map_sources(&body));
             }

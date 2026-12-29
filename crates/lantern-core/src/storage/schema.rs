@@ -1,10 +1,4 @@
-//! SQLite schema. Versioned with `PRAGMA user_version`.
-//!
-//! Design notes for this device:
-//! - WAL + `synchronous=NORMAL` + `temp_store=MEMORY`: fewer SD-card writes.
-//! - `auto_vacuum=INCREMENTAL` so we can reclaim space without a full rewrite.
-//! - Embeddings live as little-endian f32 BLOBs; similarity is computed in Rust.
-//! - FTS5 gives keyword search; it degrades to `LIKE` if unavailable.
+
 
 pub const SCHEMA_VERSION: i64 = 8;
 

@@ -1,4 +1,4 @@
-//! `lantern run` - the assessment flow.
+
 
 use lantern_agent::{run_flow, AgentCtx, FlowOptions, FlowOutcome, Footprint, RoleId};
 use lantern_core::budget::{dir_size, Budget};
@@ -8,7 +8,7 @@ use lantern_core::retention;
 pub struct Args {
     pub target: String,
     pub scope: String,
-    /// Continue an existing flow from its supervisor checkpoint.
+    
     pub resume_of: Option<String>,
     pub roles: Option<String>,
     pub offensive: bool,
@@ -27,13 +27,13 @@ pub struct Args {
     pub max_total_requests: u32,
     pub strict_evidence: bool,
     pub verify_findings: bool,
-    /// Stream ProgressEvents as JSON lines to stdout (reference JSON mode).
+    
     pub events: bool,
 }
 
 pub(crate) fn parse_roles(spec: Option<&str>) -> anyhow::Result<Vec<RoleId>> {
     let Some(spec) = spec else {
-        return Ok(Vec::new()); // default pipeline
+        return Ok(Vec::new()); 
     };
     let mut out = Vec::new();
     for raw in spec.split(',') {
@@ -59,8 +59,6 @@ pub(crate) fn parse_roles(spec: Option<&str>) -> anyhow::Result<Vec<RoleId>> {
     Ok(out)
 }
 
-/// One progress event as a JSON line (the reference's JSON event mode): the same event
-/// stream the TUI renders, for scripts and other harnesses.
 pub(crate) fn progress_json(ev: &lantern_agent::ProgressEvent) -> serde_json::Value {
     use lantern_agent::ProgressEvent as E;
     match ev {
@@ -203,18 +201,15 @@ pub async fn run(config: Config, args: Args) -> anyhow::Result<()> {
     print_outcome(&agent, &out)
 }
 
-/// Shared outcome block: `run` and `ask` report a finished flow identically.
 pub(crate) fn print_outcome(agent: &AgentCtx, out: &FlowOutcome) -> anyhow::Result<()> {
     println!("{}", format_outcome(agent, out)?);
     Ok(())
 }
 
-/// The same block as text, for surfaces that place it themselves (the
-/// terminal inserts it above its viewport; `print_outcome` prints it).
 pub(crate) fn format_outcome(agent: &AgentCtx, out: &FlowOutcome) -> anyhow::Result<String> {
     let mut s = String::new();
     use std::fmt::Write as _;
-    // --- outcome -----------------------------------------------------------
+    
     let status = agent
         .db
         .get_flow(&out.flow_id)?
@@ -283,8 +278,6 @@ fn short_flow_id(id: &str) -> String {
     }
 }
 
-/// Keep the report discoverable without spending half the row on an absolute
-/// path that wraps in a narrow terminal: `target/file.md`.
 fn report_label(path: &std::path::Path) -> String {
     let file = path
         .file_name()
@@ -296,8 +289,6 @@ fn report_label(path: &std::path::Path) -> String {
     }
 }
 
-/// Collapse repeated warnings while preserving first-seen order. A worker that
-/// hit its turn limit eight times is one warning with a count, not eight rows.
 fn group_warnings(warnings: &[String]) -> Vec<(String, usize)> {
     let mut order: Vec<String> = Vec::new();
     let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
@@ -327,11 +318,6 @@ pub(crate) fn one_line(text: &str, max: usize) -> String {
     }
 }
 
-/// What the run cost the model account.
-///
-/// Tokens are always printed: the endpoint reports them on every reply. Money
-/// is printed only when the operator has said what a token costs here, because
-/// a rate recalled from memory would be a fiction wearing a dollar sign.
 fn model_line(dry_run: bool, f: Footprint, rate: Option<(f64, f64)>) -> String {
     let (input, output) = (
         lantern_core::grouped(f.input_tokens),
@@ -355,9 +341,6 @@ fn model_line(dry_run: bool, f: Footprint, rate: Option<(f64, f64)>) -> String {
     }
 }
 
-/// How hard the context budget was pushed. A peak sitting at the cap, or any
-/// budget stop at all, is the signal that `LANTERN_TOKEN_BUDGET` cut a role
-/// short rather than letting it finish.
 fn context_line(f: Footprint, budget: usize) -> String {
     format!(
         "context : peak {} / {} tokens, {} summarization(s), {} budget stop(s)",
@@ -379,8 +362,6 @@ fn rate_from_env() -> Option<(f64, f64)> {
     )
 }
 
-/// USD per million tokens, both directions or neither: one rate alone would
-/// let the missing half be invented.
 fn parse_rate(input: Option<&str>, output: Option<&str>) -> Option<(f64, f64)> {
     let input: f64 = input?.trim().parse().ok()?;
     let output: f64 = output?.trim().parse().ok()?;
@@ -459,7 +440,7 @@ mod tests {
         assert!(!plain.contains('$'), "no price without a rate: {plain}");
 
         let priced = model_line(false, footprint(), Some((0.27, 1.10)));
-        // 41,208 * $0.27/M + 9,872 * $1.10/M
+        
         assert!(priced.contains("$0.0220"), "{priced}");
     }
 

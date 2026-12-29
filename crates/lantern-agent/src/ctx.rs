@@ -1,5 +1,4 @@
-//! Everything a flow needs, wired once: config, storage, budget, scope, tool
-//! registry, model provider and embeddings.
+
 
 use anyhow::Context as _;
 use lantern_core::budget::Budget;
@@ -18,27 +17,18 @@ use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// What a flow actually spent, read back when it finishes.
-///
-/// Every number is measured rather than modelled: tokens come from the
-/// endpoint's own usage block, the context high-water mark from the working set
-/// that was really rendered. Together they answer the two questions the
-/// defaults were guessed on - what a run costs and whether the token budget
-/// ever got in the way.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Footprint {
     pub input_tokens: u64,
     pub output_tokens: u64,
-    /// Largest working set any role reached before it was summarized.
+    
     pub peak_context: usize,
-    /// Times a working set was compressed to stay inside the budget.
+    
     pub summarizations: usize,
-    /// Times the budget ended a role before it said it was done.
+    
     pub budget_stops: usize,
 }
 
-/// Live counters for one flow. Every phase of the run writes to them, so they
-/// are atomic and the flow reads a snapshot once at the end.
 #[derive(Default)]
 pub struct Counters {
     input_tokens: AtomicU64,
@@ -56,7 +46,6 @@ impl Counters {
             .fetch_add(u.output_tokens, Ordering::Relaxed);
     }
 
-    /// Note the size of a working set on its way out; only the peak matters.
     pub fn context(&self, tokens: usize) {
         self.peak_context.fetch_max(tokens, Ordering::Relaxed);
     }
@@ -89,26 +78,22 @@ pub struct AgentCtx {
     pub provider: Arc<dyn ChatProvider>,
     pub embedder: Arc<dyn Embedder>,
     pub dry_run: bool,
-    /// Live reasoning effort: 0 means "provider default", otherwise the
-    /// index of the level in `Effort::ALL` plus one. `/effort` changes this
-    /// for the rest of the session without rebuilding the client.
+
     pub effort: Arc<AtomicU8>,
-    /// What the flow has spent so far. Counted, never estimated.
+    
     pub counters: Counters,
-    /// IPs observed resolving from in-scope hostnames, shared by every worker.
+    
     pub resolved_ips: Arc<Mutex<HashSet<IpAddr>>>,
-    /// Cheap model for decomposition/planning. `None` keeps the provider's
-    /// configured model.
+
     pub fast_model: Option<String>,
-    /// Strong model for tool work and validation. `None` keeps the default.
+    
     pub strong_model: Option<String>,
-    /// Retry policy for a single model call.
+    
     pub retry: crate::router::RetryPolicy,
 }
 
 impl AgentCtx {
-    /// Build a context. `scope_spec` is the operator's declaration for this run
-    /// and is what every tool will be checked against.
+
     pub fn new(config: Config, scope_spec: &str, dry_run: bool) -> anyhow::Result<Self> {
         config.init_dirs().context("creating the data root")?;
         let scope = Scope::parse(scope_spec).context("parsing scope")?;
@@ -121,8 +106,6 @@ impl AgentCtx {
         let budget = Arc::new(Budget::new(config.data_cap_bytes, existing));
         let registry = Registry::new(&config).context("building tool registry")?;
 
-        // One factory for the agent and the wizard, so both agree on when a
-        // configuration is runnable.
         let provider = crate::provider::provider_for(&config, dry_run)?;
 
         let embedder: Arc<dyn Embedder> = match config.embed.mode {
@@ -159,14 +142,11 @@ impl AgentCtx {
         })
     }
 
-    /// Override the retry policy (tests use `RetryPolicy::immediate`).
     pub fn with_retry_policy(mut self, retry: crate::router::RetryPolicy) -> Self {
         self.retry = retry;
         self
     }
 
-    /// Route a call by class: cheap for decomposition/planning, strong for
-    /// work/validation. A `None` route leaves the provider default in place.
     fn route(&self, class: crate::router::CallClass) -> Option<&str> {
         if class.is_cheap() {
             self.fast_model.as_deref()
@@ -175,7 +155,6 @@ impl AgentCtx {
         }
     }
 
-    /// One counted, retried model call with an explicit routing class.
     pub async fn chat_class(
         &self,
         class: crate::router::CallClass,
@@ -189,14 +168,12 @@ impl AgentCtx {
         self.chat(request).await
     }
 
-    /// Swap the model provider (tests, `--dry-run` with a fixed script).
     pub fn with_provider(mut self, provider: Arc<dyn ChatProvider>) -> Self {
         self.provider = provider;
         self.dry_run = true;
         self
     }
 
-    /// Per-flow execution context handed to every tool.
     pub fn tool_ctx(&self, flow_id: Option<&str>, offensive: bool) -> anyhow::Result<ToolCtx> {
         let mut ctx = ToolCtx::new(
             self.config.clone(),
@@ -210,27 +187,19 @@ impl AgentCtx {
         Ok(ctx)
     }
 
-    /// Memory namespace for a flow (its declared scope string).
     pub fn memory(&self, scope_key: &str) -> Memory {
         Memory::new(self.db.clone(), scope_key, self.embedder.clone())
     }
 
-    /// The live effort, or `None` for the provider default.
     pub fn effort(&self) -> Option<Effort> {
         effort_from_code(self.effort.load(Ordering::Relaxed))
     }
 
-    /// Change the effort for every later call in this session.
     pub fn set_effort(&self, effort: Option<Effort>) {
         self.effort
             .store(effort.map(effort_code).unwrap_or(0), Ordering::Relaxed);
     }
 
-    /// One model call, counted.
-    ///
-    /// Every phase reaches the provider through here, so what the flow reports
-    /// at the end is what the endpoint actually billed rather than a number
-    /// reconstructed afterwards from logs.
     pub async fn chat(&self, mut request: ChatRequest) -> anyhow::Result<ChatReply> {
         if request.effort.is_none() {
             request.effort = self.effort();
@@ -263,12 +232,6 @@ impl AgentCtx {
         }
     }
 
-    /// Streaming twin of `chat`: deltas go to `sink` as they arrive and the
-    /// complete reply is counted exactly once, on success. A failed attempt
-    /// is retried only when it emitted no delta yet — replaying a retry
-    /// after partial text reached the operator would duplicate output, the
-    /// same reason reference omits a failed attempt from the projection instead of
-    /// re-sending it.
     pub async fn chat_streaming(
         &self,
         mut request: ChatRequest,
@@ -319,7 +282,6 @@ impl AgentCtx {
         }
     }
 
-    /// `chat_streaming` with role-based model routing applied first.
     pub async fn chat_class_streaming(
         &self,
         class: crate::router::CallClass,
@@ -334,13 +296,6 @@ impl AgentCtx {
         self.chat_streaming(request, sink).await
     }
 
-    /// One-shot completion for the planning and reflection phases.
-    ///
-    /// A reasoning model spends the completion budget thinking before it
-    /// answers: asked for 500 tokens on this host, one returned 500 reasoning
-    /// tokens and an empty string, and the plan with it. So the ask carries
-    /// headroom, and a blank reply is asked for once more at double the
-    /// budget before the caller is told the model said nothing.
     pub async fn complete(&self, prompt: &str, max_tokens: u32) -> anyhow::Result<String> {
         let mut budget = max_tokens.saturating_mul(4).max(2_048);
         for attempt in 0..2u8 {
@@ -376,9 +331,6 @@ fn non_empty_env(key: &str) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
-/// Structured completion: ask for a JSON object, parse it, and retry once with
-/// a stricter instruction when the model wrapped it in prose. This replaces
-/// prose scraping at the pipeline boundaries.
 impl AgentCtx {
     pub async fn complete_json(
         &self,

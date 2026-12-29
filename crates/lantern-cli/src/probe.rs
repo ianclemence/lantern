@@ -1,11 +1,4 @@
-//! `lantern probe` - one audited, scope-gated tool invocation.
-//!
-//! The operator-facing problem this solves: quick checks used to leave Lantern
-//! and run as bare `curl`, `nmap`, or `openssl`, which bypasses scope
-//! enforcement and the evidence trail. Every `probe` here creates a flow, runs
-//! exactly one native tool through the same registry the agent uses, prints the
-//! structured result with its `traffic_id`, and closes the flow. Nothing is
-//! silent and nothing is out of scope.
+
 
 use lantern_core::budget::Budget;
 use lantern_core::canary::Canary;
@@ -302,9 +295,6 @@ pub async fn run(config: Config, args: Args) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Persist the stats a probe report quotes. Probe flows have no model steps,
-/// but the tool invocation is real; without this a one-probe finding reads
-/// "0 tool invocation(s)".
 pub fn finish_probe_flow(
     db: &Db,
     flow_id: &str,

@@ -1,8 +1,4 @@
-//! Sandboxed host execution: allowlist, cleared env, restricted PATH, fresh
-//! session, rlimits, timeout, output cap, audit log.
-//!
-//! There is no shell anywhere in this module — arguments are always passed as
-//! an array to `Command::new`.
+
 
 use crate::ctx::ToolCtx;
 use anyhow::{bail, Context};
@@ -15,24 +11,19 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 
 #[derive(Debug, Clone)]
 pub struct ExecRequest<'a> {
-    /// Logical tool name recorded in the audit log.
+    
     pub tool: &'a str,
-    /// Binary name (no path separators).
+    
     pub binary: &'a str,
     pub args: &'a [String],
     pub timeout: Duration,
     pub max_output_bytes: u64,
-    /// True for binaries that perform active attacks: refused unless the flow
-    /// was started with `--offensive`.
+
     pub offensive: bool,
-    /// DNS records resolved for the target immediately before this call, so
-    /// the audit row shows what address was actually reachable at execution
-    /// time rather than only the hostname declared in scope. Empty when the
-    /// target was already a literal IP/CIDR or resolution was not applicable.
+
     pub resolved_ips: &'a [String],
 }
 
-/// Boxed, `Send` future used by the tool trait (no `async-trait` dependency).
 pub type BoxFutureTool<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
 
 #[derive(Debug, Clone)]
@@ -53,7 +44,6 @@ impl ExecOutcome {
         !self.timed_out && self.exit_code == Some(0)
     }
 
-    /// Combined output, truncated, for feeding back to the model.
     pub fn combined(&self, max_chars: usize) -> String {
         let mut s = String::new();
         s.push_str(&self.stdout);
@@ -73,10 +63,6 @@ impl ExecOutcome {
     }
 }
 
-/// A binary is executable only if it is on the operator's allowlist **and**
-/// resolvable inside the restricted PATH. Two independent checks on purpose:
-/// the registry decides which tools the model may see, this decides what the
-/// kernel will actually be handed.
 pub fn resolve_binary(
     name: &str,
     restricted_path: &str,
@@ -86,7 +72,12 @@ pub fn resolve_binary(
         bail!("binary name must not contain a path: {name}");
     }
     if !allowlist.iter().any(|a| a == name) {
-        bail!("`{name}` is not on the allowlist");
+
+        let logical_ok = matches!(name, "rip-git.pl" | "rip-svn.pl" | "rip-hg.pl" | "rip-bzr.pl")
+            && allowlist.iter().any(|a| a == "dvcs-ripper");
+        if !logical_ok {
+            bail!("`{name}` is not on the allowlist");
+        }
     }
 
     for dir in restricted_path.split(':').filter(|d| !d.is_empty()) {
@@ -101,7 +92,6 @@ pub fn resolve_binary(
     bail!("`{name}` is allowlisted but not found in the restricted PATH");
 }
 
-/// Run an allowlisted host binary under full sandbox constraints.
 pub async fn run(req: ExecRequest<'_>, ctx: &ToolCtx) -> anyhow::Result<ExecOutcome> {
     if req.offensive && !ctx.offensive {
         bail!(
@@ -118,7 +108,6 @@ pub async fn run(req: ExecRequest<'_>, ctx: &ToolCtx) -> anyhow::Result<ExecOutc
     run_path(req, &path, ctx).await
 }
 
-/// Core executor. `path` must already have passed allowlist + PATH resolution.
 pub async fn run_path(
     req: ExecRequest<'_>,
     path: &Path,
@@ -132,6 +121,11 @@ pub async fn run_path(
         .current_dir(&cwd)
         .env_clear()
         .env("PATH", &ctx.config.restricted_path)
+
+        .env(
+            "PYTHONPATH",
+            &ctx.config.python_user_site,
+        )
         .env("HOME", &cwd)
         .env("TMPDIR", &cwd)
         .env("LANG", "C")
@@ -143,14 +137,28 @@ pub async fn run_path(
         .stderr(Stdio::piped())
         .kill_on_drop(true);
 
+    let provisioning = ctx
+        .provisioning
+        .load(std::sync::atomic::Ordering::SeqCst);
+    let (cpu_secs, as_bytes, fsize_factor) = if provisioning {
+        (
+            ctx.config.child_cpu_secs.max(1_800),
+            ctx.config.child_as_bytes.max(4 << 30),
+            64,
+        )
+    } else {
+        (
+            ctx.config.child_cpu_secs,
+            ctx.config.child_as_bytes,
+            16,
+        )
+    };
     let limits = Limits {
-        cpu_secs: ctx.config.child_cpu_secs,
-        as_bytes: ctx.config.child_as_bytes,
-        fsize_bytes: ctx.config.max_output_bytes * 16,
+        cpu_secs,
+        as_bytes,
+        fsize_bytes: ctx.config.max_output_bytes * fsize_factor,
     };
 
-    // SAFETY: the closure only issues setrlimit(2) and setsid(2), both
-    // async-signal-safe, and runs before execve.
     unsafe {
         cmd.as_std_mut().pre_exec(move || {
             let mut failures: Vec<String> = Vec::new();
@@ -183,8 +191,7 @@ pub async fn run_path(
             if !failures.is_empty() {
                 return Err(std::io::Error::other(failures.join("; ")));
             }
-            // New session => child becomes its own process group leader, so a
-            // timeout can kill the whole tree without touching our group.
+
             if libc::setsid() == -1 {
                 return Err(std::io::Error::last_os_error());
             }
@@ -213,7 +220,7 @@ pub async fn run_path(
         Err(_) => {
             timed_out = true;
             kill_tree(&child);
-            // Reap after SIGKILL; bounded so a stuck child cannot hang us.
+            
             let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
             child
                 .try_wait()
@@ -269,7 +276,6 @@ struct Limits {
     fsize_bytes: u64,
 }
 
-/// Kill the child's whole process group (it is the group leader).
 fn kill_tree(child: &tokio::process::Child) {
     if let Some(pid) = child.id() {
         unsafe {
@@ -278,8 +284,6 @@ fn kill_tree(child: &tokio::process::Child) {
     }
 }
 
-/// Read until EOF, keeping at most `cap` bytes but continuing to drain so the
-/// child never blocks on a full pipe.
 async fn read_capped<R: AsyncRead + Unpin>(reader: Option<R>, cap: u64) -> (Vec<u8>, bool) {
     let Some(mut reader) = reader else {
         return (Vec::new(), false);
@@ -352,12 +356,10 @@ mod tests {
     async fn runs_allowlisted_binary_without_shell() {
         let c = ctx(false);
         let args = vec!["-c".to_string(), "echo hi".to_string()];
-        // `echo` is intentionally NOT on the allowlist: it must be rejected even
-        // though it exists on the host.
+
         let err = run(req("echo", &args), &c).await.unwrap_err();
         assert!(err.to_string().contains("allowlist"), "got: {err}");
 
-        // Path separators are rejected outright.
         let err = run(req("/bin/echo", &args), &c).await.unwrap_err();
         assert!(err.to_string().contains("path"), "got: {err}");
     }
@@ -365,7 +367,7 @@ mod tests {
     #[tokio::test]
     async fn offensive_gate_refuses_without_flag() {
         let c = ctx(false);
-        // `nmap` is on the default allowlist, so only the offensive flag blocks it.
+        
         let args = vec!["--version".to_string()];
         let mut r = req("nmap", &args);
         r.offensive = true;
@@ -376,10 +378,7 @@ mod tests {
         c2.offensive = true;
         let mut r = req("nmap", &args);
         r.offensive = true;
-        // With the flag set it must get past the offensive gate. If nmap is
-        // installed it spawns; on a CI runner without nmap the only remaining
-        // failure is the restricted-PATH lookup, which proves the gate itself
-        // let the request through.
+
         let out = run(r, &c2).await;
         match out {
             Ok(_) => {}
@@ -396,8 +395,7 @@ mod tests {
     #[tokio::test]
     async fn timeout_kills_the_child() {
         let c = ctx(false);
-        // `sleep` is also not allowlisted; use the registry-free path directly
-        // with an allowlisted-looking binary resolved from /bin.
+
         let args = vec!["30".to_string()];
         let start = Instant::now();
         let out = run_path(
@@ -420,8 +418,7 @@ mod tests {
                 assert!(start.elapsed() < Duration::from_secs(5));
             }
             Err(e) => {
-                // RLIMIT_AS may reject a binary before exec on this host; that is
-                // still a correct refusal, but it must be loud and typed.
+
                 assert!(e.to_string().contains("spawning"), "unexpected error: {e}");
             }
         }
@@ -435,8 +432,7 @@ mod tests {
             "head -c 100000 /dev/zero | tr '\\0' 'a'".to_string(),
         ];
         let _ = args;
-        // Use `seq`-like output via an allowlisted-free path: dd is not allowlisted
-        // either, so exercise the cap through /bin/cat reading a large file.
+
         let big = c.workdir.join("big.txt");
         std::fs::write(&big, vec![b'a'; 200_000]).unwrap();
         let args = vec![big.display().to_string()];
@@ -459,7 +455,6 @@ mod tests {
         assert!(out.stdout.len() <= 4_096);
         assert!(out.success());
 
-        // Every execution lands in the audit log.
         let rows = c.db.commands_for_flow("flw_exec").unwrap();
         assert!(rows.iter().any(|r| r.binary == "cat"));
         assert!(rows
@@ -470,7 +465,7 @@ mod tests {
     #[tokio::test]
     async fn environment_is_scrubbed() {
         let c = ctx(false);
-        // `env` is not allowlisted; run it directly to prove nothing leaks.
+        
         std::env::set_var("LANTERN_TEST_SECRET", "super-secret");
         let out = run_path(
             ExecRequest {

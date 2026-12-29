@@ -1,10 +1,4 @@
-//! Live model discovery.
-//!
-//! A provider's own model list is the menu; the curated preset list is only
-//! the offline fallback and the source of a sensible default. Discovery reads
-//! metadata only (no prompt, no user data, no cost), is cached per provider
-//! and keyed to the credential that fetched it, and never blocks a caller for
-//! more than a few seconds.
+
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -24,7 +18,6 @@ pub enum Kind {
     Ollama,
 }
 
-/// One provider endpoint to ask.
 #[derive(Debug, Clone)]
 pub struct Endpoint {
     pub provider: String,
@@ -37,8 +30,7 @@ pub struct Endpoint {
 pub struct ProviderModels {
     pub provider: String,
     pub models: Vec<String>,
-    /// `live` when fetched from the provider, `catalog` when it is the
-    /// built-in fallback.
+
     pub source: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -75,8 +67,6 @@ fn now() -> i64 {
         .unwrap_or(0)
 }
 
-/// A stable fingerprint of the endpoint + credential, so changing either
-/// re-discovers immediately. Not a secret: a plain FNV-1a over the pair.
 fn fingerprint(ep: &Endpoint) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for b in ep
@@ -157,8 +147,6 @@ async fn fetch(ep: &Endpoint) -> Result<Vec<String>> {
     Ok(out)
 }
 
-/// Discover every endpoint, using the cache where it is fresh. `refresh`
-/// ignores freshness (it still writes the cache).
 pub async fn discover(eps: &[Endpoint], cache_path: &Path, refresh: bool) -> Vec<ProviderModels> {
     let mut cache: Cache = std::fs::read_to_string(cache_path)
         .ok()
@@ -225,15 +213,12 @@ pub async fn discover(eps: &[Endpoint], cache_path: &Path, refresh: bool) -> Vec
     out
 }
 
-/// The built-in fallback list: the curated preset catalog.
 pub fn catalog(provider: &str) -> Vec<String> {
     lantern_core::providers::by_id(provider)
         .map(|p| p.models.iter().map(|m| m.to_string()).collect())
         .unwrap_or_default()
 }
 
-/// `provider:model` or a bare model name resolved against the current
-/// provider.
 pub fn parse_target(target: &str, current_provider: &str) -> (String, String) {
     let t = target.trim();
     if let Some((provider, model)) = t.split_once(':').or_else(|| t.split_once('/')) {
@@ -274,7 +259,7 @@ mod tests {
             parse_target("claude-sonnet-5", "anthropic"),
             ("anthropic".into(), "claude-sonnet-5".into())
         );
-        // A slash that is not a known provider is part of the model id.
+        
         assert_eq!(
             parse_target("meta/llama-3.3", "nvidia"),
             ("nvidia".into(), "meta/llama-3.3".into())

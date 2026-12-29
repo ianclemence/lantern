@@ -1,24 +1,7 @@
-//! Canary and test-account support.
-//!
-//! A canary is a marker the operator owns and is allowed to retrieve. Proving
-//! that account A can read account B's canary proves the same access path an
-//! attacker would use *without* touching a real user record. The same marker
-//! makes a database or injection proof safe: either the only value read is the
-//! canary, or nothing is proven.
-//!
-//! Invariants enforced here (and property-tested below):
-//! - a canary marker is never empty and never shorter than [`MIN_MARKER`];
-//! - `contains` is exactly substring containment, case-sensitive (a canary
-//!   that matched case-insensitively would create false positives);
-//! - a verdict is `Present` only when the marker is actually in the text;
-//! - `redact` never leaves a recognized secret value in the output;
-//! - redaction is idempotent.
+
 
 use serde::{Deserialize, Serialize};
 
-/// Token-shaped secret classes. This is a grammar, not a single regex: a
-/// known provider prefix, a JWT, or an opaque high-entropy value after a
-/// credential-named key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SecretClass {
     KnownPrefix,
@@ -49,9 +32,6 @@ fn has_class(token: &str, class: fn(u8) -> bool) -> bool {
     token.bytes().any(class)
 }
 
-/// Classify one candidate value. Safe structural values (`True`, a database
-/// name, a date) deliberately stay `NotSecret`; the tests include those as
-/// counterexamples.
 pub fn classify_token(token: &str) -> SecretClass {
     let t = token.trim();
     if t.len() < 16 {
@@ -87,7 +67,6 @@ pub fn classify_token(token: &str) -> SecretClass {
     }
 }
 
-/// Keys whose values are credentials even when the value has no known prefix.
 pub fn credential_key(key: &str) -> bool {
     let k = key.to_ascii_lowercase();
     [
@@ -118,8 +97,6 @@ pub fn credential_key(key: &str) -> bool {
     })
 }
 
-/// Mask a value if it is a known token shape or high-entropy under a
-/// credential-named key. Used where a key name is available.
 pub fn mask_if_secret(key: &str, value: &str) -> Option<String> {
     if !credential_key(key) {
         return None;
@@ -138,11 +115,8 @@ pub fn mask_if_secret(key: &str, value: &str) -> Option<String> {
     }
 }
 
-/// A canary shorter than this is too easy to collide with real content.
 pub const MIN_MARKER: usize = 8;
 
-/// One supplied test identity. No password is stored here; the operator passes
-/// the session cookie/token to the probe, not to the agent's long-term memory.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TestAccount {
     pub label: String,
@@ -170,15 +144,14 @@ impl TestAccount {
     }
 }
 
-/// Result of looking for the canary in a response or extracted value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CanaryVerdict {
-    /// No canary was configured, so no data-access verdict is possible.
+    
     NotConfigured,
-    /// The response contains the marker: access is proven.
+    
     Present,
-    /// The response was received and does not contain the marker.
+    
     Absent,
 }
 
@@ -188,7 +161,6 @@ impl CanaryVerdict {
     }
 }
 
-/// Operator-supplied canary and test identities.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Canary {
     pub marker: String,
@@ -226,20 +198,14 @@ impl Canary {
         self
     }
 
-    /// Is a canary configured at all?
     pub fn configured(&self) -> bool {
         !self.marker.is_empty()
     }
 
-    /// Exact, case-sensitive containment. Deliberately not a regex: a marker
-    /// containing regex metacharacters must still be a literal.
     pub fn contains(&self, text: &str) -> bool {
         self.configured() && text.contains(&self.marker)
     }
 
-    /// Classify a response body. `None` bodies (transport failure) are never
-    /// reported as `Absent`, because absence of a response is not absence of
-    /// access.
     pub fn verdict(&self, body: Option<&str>) -> CanaryVerdict {
         if !self.configured() {
             return CanaryVerdict::NotConfigured;
@@ -251,7 +217,6 @@ impl Canary {
         }
     }
 
-    /// The minimum proof line a report may quote. Never includes a real value.
     pub fn proof_line(&self, asset: &str, verdict: CanaryVerdict) -> String {
         match verdict {
             CanaryVerdict::Present => format!(
@@ -269,9 +234,6 @@ impl Canary {
     }
 }
 
-/// Redact values that look like live secrets while keeping the surrounding
-/// structural evidence (`PASSWORD = ********************`, `Authorization:
-/// Bearer <redacted>`). This runs on evidence before it is stored or quoted.
 fn redact_query_secrets(line: &str) -> String {
     const KEYS: &[&str] = &[
         "token",
@@ -441,9 +403,6 @@ fn redact_cookie_header(line: &str) -> String {
     format!("{head}{}", parts.join(";"))
 }
 
-/// Mask a credential-named key whose value has no known prefix but is a
-/// high-entropy opaque token. `DEBUG = True` and a database name are left
-/// alone; the classifier test uses both as counterexamples.
 fn redact_credential_assignments(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
     let bytes = line.as_bytes();
@@ -481,17 +440,15 @@ fn redact_credential_assignments(line: &str) -> String {
 }
 
 pub fn redact_secrets(text: &str) -> String {
-    // Order matters: redact the value first, then strip query-string secrets.
+    
     let mut out = String::with_capacity(text.len());
     for line in text.lines() {
         let lower = line.to_ascii_lowercase();
         let mut redacted = line.to_string();
 
-        // `password = hunter2`, `"PASSWORD": "hunter2"`, `passwd: hunter2`.
         for key in ["password", "passwd", "secret", "api_key", "apikey", "token"] {
             if let Some(pos) = lower.find(key) {
-                // Match a whole key, not the `token` inside `access_token`;
-                // the query-string pass handles the underscore forms.
+
                 let preceded_by_word = line[..pos]
                     .chars()
                     .last()
@@ -500,8 +457,7 @@ pub fn redact_secrets(text: &str) -> String {
                 if preceded_by_word {
                     continue;
                 }
-                // Only redact when the key is followed by an assignment; do
-                // not touch prose such as "token endpoint".
+
                 let after = &line[pos + key.len()..];
                 let trimmed = after.trim_start();
                 if let Some(rest) = trimmed.strip_prefix(['=', ':']) {
@@ -511,7 +467,7 @@ pub fn redact_secrets(text: &str) -> String {
                         let value_start = line.len() - after.len() + (after.len() - trimmed.len());
                         let prefix = &line[..value_start];
                         let value = &line[value_start..];
-                        // Keep a trailing quote/comma so JSON stays legible.
+                        
                         let keep_tail = value
                             .chars()
                             .rev()
@@ -532,7 +488,6 @@ pub fn redact_secrets(text: &str) -> String {
             }
         }
 
-        // `Authorization: Bearer abc` / `Basic abc`.
         if lower.contains("authorization:") {
             if let Some(pos) = redacted.to_ascii_lowercase().find("bearer ") {
                 let keep = pos + "bearer ".len();
@@ -543,15 +498,12 @@ pub fn redact_secrets(text: &str) -> String {
             }
         }
 
-        // Query strings, URL userinfo, known token prefixes, and cookie
-        // values are the shapes assignment-only redaction missed.
         redacted = redact_query_secrets(&redacted);
         redacted = redact_credential_assignments(&redacted);
         redacted = redact_url_userinfo(&redacted);
         redacted = redact_prefixed_tokens(&redacted);
         redacted = redact_cookie_header(&redacted);
 
-        // Private key blocks: keep the marker, drop the key material.
         let lc = redacted.to_ascii_lowercase();
         if lc.contains("begin") && lc.contains("private key") {
             redacted = "-----BEGIN PRIVATE KEY----- <redacted>".to_string();
@@ -620,7 +572,7 @@ mod tests {
         assert!(!out.contains("s3cret"));
         assert!(!out.contains("sessionvalue123"));
         assert!(!out.contains("ghp_abcdefghijklmnopqrstuvwxyz012345"));
-        // Structure survives.
+        
         assert!(out.contains("state=ok"));
         assert!(out.contains("admin:<redacted>@"));
         assert!(out.contains("Path=/; Secure; SameSite=Lax"));
@@ -669,7 +621,7 @@ mod tests {
             let c = Canary::new(&marker).unwrap();
             let text = format!("{prefix}{marker}{suffix}");
             prop_assert!(c.contains(&text));
-            // Removing the marker cannot still contain it.
+            
             let removed = format!("{prefix}{suffix}");
             prop_assert_eq!(c.contains(&removed), removed.contains(&marker));
         }

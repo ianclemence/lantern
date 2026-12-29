@@ -1,4 +1,4 @@
-//! DNS resolution via hickory-resolver (the host has no `dig`/`host` binary).
+
 
 use crate::ctx::ToolCtx;
 use crate::registry::{Tool, ToolOutput};
@@ -27,13 +27,6 @@ pub(crate) fn build_resolver() -> anyhow::Result<Resolver<TokioConnectionProvide
     .build())
 }
 
-/// Resolve `host` to its A/AAAA addresses, bounded so a stalled or hostile
-/// resolver can never hang a flow. Returns `Ok(vec![])` rather than an error
-/// for NXDOMAIN/no-data — that is a normal outcome, not a failure — and only
-/// `Err` for a hard timeout or resolver construction failure. Used by host
-/// tools to pin down what address a hostname actually resolves to
-/// immediately before a command runs, so scope can be checked against the
-/// real target rather than trusting the name alone.
 pub(crate) async fn resolve_addresses(host: &str) -> anyhow::Result<Vec<std::net::IpAddr>> {
     if let Ok(ip) = host.parse::<std::net::IpAddr>() {
         return Ok(vec![ip]);
@@ -43,7 +36,7 @@ pub(crate) async fn resolve_addresses(host: &str) -> anyhow::Result<Vec<std::net
         tokio::time::timeout(std::time::Duration::from_secs(5), resolver.lookup_ip(host)).await;
     match lookup {
         Ok(Ok(ips)) => Ok(ips.iter().collect()),
-        Ok(Err(_)) => Ok(Vec::new()), // NXDOMAIN / no records: normal, not an error
+        Ok(Err(_)) => Ok(Vec::new()), 
         Err(_) => anyhow::bail!("DNS resolution of `{host}` timed out"),
     }
 }
@@ -101,7 +94,6 @@ impl Tool for DnsLookup {
             let mut errors: Vec<String> = Vec::new();
             let mut addresses: Vec<String> = Vec::new();
 
-            // IP literals short-circuit: no query needed, just scope confirmation.
             if host.parse::<std::net::IpAddr>().is_ok() {
                 addresses.push(host.clone());
             } else {
@@ -128,7 +120,7 @@ impl Tool for DnsLookup {
                     }
                     Err(e) => {
                         let msg = e.to_string();
-                        // NXDOMAIN / no-data are normal, not failures worth reporting.
+                        
                         if !msg.to_lowercase().contains("no record found")
                             && !msg.to_lowercase().contains("no match")
                         {

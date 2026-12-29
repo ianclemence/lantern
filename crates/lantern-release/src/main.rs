@@ -1,21 +1,4 @@
-//! lantern-release makes the signed files a lantern release is published with.
-//!
-//! ```text
-//! lantern-release keygen <private-key-file>                  make a signing key; prints the PUBLIC key
-//! lantern-release checksums <out> <file>...                  write a sha256sum-style checksum file
-//! lantern-release sign <private-key-file> <checksums>       write <checksums>.sig
-//! lantern-release verify <checksums> <public-key> <file>...  check a release the way `lantern update` will
-//! ```
-//!
-//! Only the checksum list is signed; it then binds every binary. See
-//! [`lantern_release`] (the library this binary wraps) for the format and for
-//! the verification both the signer and the updater share.
-//!
-//! The private key never leaves the file it is written to: only the public key
-//! is ever printed, and it is the one compiled into the `lantern` binary
-//! (`EMBEDDED_RELEASE_KEYS` in `crates/lantern-cli/src/update.rs`). Back the
-//! key file up - without it nobody can publish an update that existing
-//! installs will accept.
+
 
 use anyhow::{bail, Context, Result};
 use lantern_release::{
@@ -49,9 +32,6 @@ fn main() {
     }
 }
 
-/// `sbom <out> <Cargo.lock>`: write a deterministic package inventory beside
-/// the signed binaries. It is not part of the signed checksum list; it is an
-/// operator-readable companion asset.
 fn sbom(args: &[String]) -> Result<()> {
     if args.len() != 2 {
         bail!("sbom needs two arguments: <out.json> <Cargo.lock>");
@@ -62,8 +42,6 @@ fn sbom(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// `keygen <file>`: write a fresh Ed25519 seed (mode 0600, never overwritten)
-/// and print the public key to embed in `lantern`.
 fn keygen(args: &[String]) -> Result<()> {
     if args.len() != 1 {
         bail!("keygen needs one argument: the file to write the private key to");
@@ -103,7 +81,6 @@ fn keygen(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// `checksums <out> <file>...`: a sorted sha256sum-style list.
 fn checksums(args: &[String]) -> Result<()> {
     if args.len() < 2 {
         bail!("checksums needs an output file and at least one input file");
@@ -119,8 +96,6 @@ fn checksums(args: &[String]) -> Result<()> {
     write_0644(out, &format!("{}\n", lines.join("\n")))
 }
 
-/// `sign <key> <checksums>`: hex Ed25519 signature over the list's sha256
-/// digest, written to `<checksums>.sig`.
 fn sign(args: &[String]) -> Result<()> {
     if args.len() != 2 {
         bail!("sign needs a private key file and the checksum file to sign");
@@ -135,9 +110,6 @@ fn sign(args: &[String]) -> Result<()> {
     )
 }
 
-/// `verify <checksums> <pubkey> <files...>`: the release's own acceptance
-/// test. It applies exactly the check `lantern update` applies, so a release
-/// that passes here will install.
 fn verify(args: &[String]) -> Result<()> {
     if args.len() < 3 {
         bail!("verify needs a checksums file, a public key and at least one file");
@@ -253,7 +225,7 @@ mod tests {
                 0o600
             );
         }
-        // and the private key really signs
+        
         let list = dir.join(CHECKSUMS_ASSET);
         let bin = dir.join("lantern");
         std::fs::write(&bin, b"binary").unwrap();
@@ -290,7 +262,6 @@ mod tests {
         ])
         .expect("a freshly signed release verifies");
 
-        // Tamper with a binary after signing: the list no longer binds it.
         std::fs::write(&b, b"binary bb").unwrap();
         assert!(
             verify(&[

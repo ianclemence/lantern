@@ -1,14 +1,12 @@
-//! The one place a role can stop and ask the person at the keyboard.
+
 
 use crate::ctx::ToolCtx;
 use crate::registry::{Tool, ToolOutput};
 use serde_json::json;
 use std::time::Duration;
 
-/// Scripted answer for unattended runs: set it and no terminal is needed.
 const ANSWER_ENV: &str = "LANTERN_OPERATOR_ANSWER";
-/// Longest an interactive question waits before it gives up and lets the flow
-/// carry on without an answer.
+
 const WAIT: Duration = Duration::from_secs(300);
 
 pub struct AskOperator;
@@ -70,7 +68,6 @@ impl Tool for AskOperator {
                 })
                 .unwrap_or_default();
 
-            // Unattended answer first: the operator already decided.
             if let Some(answer) = std::env::var(ANSWER_ENV)
                 .ok()
                 .map(|v| v.trim().to_string())
@@ -104,7 +101,7 @@ impl Tool for AskOperator {
 
             let answer = match waited {
                 Ok(Ok(line)) => line,
-                _ => String::new(), // EOF, error or timeout: carry on unanswered
+                _ => String::new(), 
             };
             if answer.is_empty() {
                 return Ok(ToolOutput::failed(format!(
@@ -128,16 +125,10 @@ mod tests {
     use super::*;
     use crate::tools::test_ctx;
 
-    // The terminal path reads stdin and must never run under a test harness,
-    // so everything here stays on the deterministic branches: the gate, input
-    // validation and the scripted answer. `echo "try admin" | lantern run
-    // ... --interactive` covers the stdin branch by hand.
     #[tokio::test]
     async fn gate_validation_and_scripted_answer() {
         std::env::set_var(ANSWER_ENV, " try the admin login ");
 
-        // The flag is checked first, so a leftover environment variable can
-        // never make a non-interactive run answer itself.
         let ctx = test_ctx();
         let err = AskOperator
             .execute(json!({"question": "go ahead?"}), &ctx)
@@ -145,7 +136,6 @@ mod tests {
             .unwrap_err();
         assert!(err.to_string().contains("--interactive"), "got: {err}");
 
-        // Question is mandatory even when an answer is already scripted.
         let mut ctx = test_ctx();
         ctx.interactive = true;
         let err = AskOperator
@@ -154,7 +144,6 @@ mod tests {
             .unwrap_err();
         assert!(err.to_string().contains("question"), "got: {err}");
 
-        // With the flag, the scripted answer comes back verbatim.
         let out = AskOperator
             .execute(
                 json!({"question": "credentials?", "options": ["skip", "try admin"]}),

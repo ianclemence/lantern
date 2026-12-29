@@ -1,23 +1,9 @@
-//! Passive WAF/CDN fingerprinting from an ordinary HTTP response.
-//!
-//! The real-world case this exists for: `host_nuclei` or `host_sqlmap` comes
-//! back with zero findings, and that result means two completely different
-//! things depending on whether a WAF sat in front of the target. A silent
-//! Cloudflare/Akamai/Imperva block looks identical to "the application is
-//! clean" in a tool's own output - the only way to tell them apart is to
-//! check for the WAF/CDN first, which is exactly what a human pentester does
-//! before trusting a scanner's "nothing found."
-//!
-//! This is signature matching against headers and cookies from one ordinary
-//! request - no payloads, no probing, nothing a WAF would itself flag as an
-//! attack. Same risk tier as `http_probe`, not gated behind `--offensive`.
+
 
 use crate::ctx::ToolCtx;
 use crate::registry::{Tool, ToolOutput};
 use serde_json::json;
 
-/// (vendor, header name, value substring to match - empty means "header is
-/// merely present"). Checked case-insensitively against response headers.
 const HEADER_SIGNATURES: &[(&str, &str, &str)] = &[
     ("Cloudflare", "cf-ray", ""),
     ("Cloudflare", "server", "cloudflare"),
@@ -43,7 +29,6 @@ const HEADER_SIGNATURES: &[(&str, &str, &str)] = &[
     ("Cloudflare", "server", "cloudflare"),
 ];
 
-/// (vendor, cookie-name substring). Checked against every `Set-Cookie` value.
 const COOKIE_SIGNATURES: &[(&str, &str)] = &[
     ("Cloudflare", "__cfduid"),
     ("Cloudflare", "cf_clearance"),
@@ -56,8 +41,6 @@ const COOKIE_SIGNATURES: &[(&str, &str)] = &[
     ("Barracuda WAF", "barra_counter_session"),
 ];
 
-/// A 403/406 body that *names itself* - most WAF block pages do, since the
-/// vendor wants the visitor to know who stopped them.
 const BODY_SIGNATURES: &[(&str, &str)] = &[
     ("Cloudflare", "attention required! | cloudflare"),
     ("Cloudflare", "cloudflare ray id"),
@@ -140,10 +123,6 @@ impl Tool for WafFingerprint {
                 }
             }
 
-            // Bounded at the network read itself - a block page is usually
-            // small, but nothing stops a hostile or compromised target from
-            // serving gigabytes in response to this request, and there is no
-            // rlimit on this process the way there is on a sandboxed child.
             let (body_head, _truncated) = crate::fetch::read_capped_text(resp, 20_000).await;
             let body_l = body_head.to_ascii_lowercase();
             for (vendor, needle) in BODY_SIGNATURES {
@@ -152,7 +131,6 @@ impl Tool for WafFingerprint {
                 }
             }
 
-            // Dedup vendor -> evidence list, keep order stable.
             let mut by_vendor: Vec<(String, Vec<String>)> = Vec::new();
             for (vendor, evidence) in hits {
                 match by_vendor.iter_mut().find(|(v, _)| *v == vendor) {

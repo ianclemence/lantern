@@ -1,4 +1,4 @@
-//! Tool registry: typed native tools plus allowlisted host tools.
+
 
 use crate::ctx::ToolCtx;
 use anyhow::Context;
@@ -6,16 +6,15 @@ use lantern_core::config::Config;
 use lantern_llm::provider::ToolDef;
 use serde_json::json;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-/// Result of a tool execution, ready to be fed back to the model.
 #[derive(Debug, Clone)]
 pub struct ToolOutput {
-    /// One-paragraph human/model-readable summary.
+    
     pub summary: String,
-    /// Structured payload for storage and reports.
+    
     pub data: serde_json::Value,
-    /// Artifact files written (all under the data root).
+    
     pub artifacts: Vec<PathBuf>,
     pub ok: bool,
 }
@@ -41,14 +40,12 @@ impl ToolOutput {
     }
 }
 
-/// A native tool: typed input, typed output, no shell, no child process.
 pub trait Tool: Send + Sync {
     fn name(&self) -> &'static str;
     fn description(&self) -> &'static str;
-    /// JSON schema for the model-facing function signature.
+    
     fn parameters(&self) -> serde_json::Value;
-    /// Active-attack tools refuse to run unless the flow was started with
-    /// `--offensive`.
+
     fn requires_offensive(&self) -> bool {
         false
     }
@@ -59,7 +56,6 @@ pub trait Tool: Send + Sync {
     ) -> crate::exec::BoxFutureTool<'a, anyhow::Result<ToolOutput>>;
 }
 
-/// Allowlisted host binary exposed as a tool.
 #[derive(Debug, Clone)]
 pub struct HostToolEntry {
     pub binary: &'static str,
@@ -69,14 +65,14 @@ pub struct HostToolEntry {
 }
 
 pub struct Registry {
-    tools: Vec<Arc<dyn Tool>>,
+
+    tools: Mutex<Vec<Arc<dyn Tool>>>,
     host: Vec<HostToolEntry>,
     allowlist: Vec<String>,
 }
 
 impl Registry {
-    /// Build the registry: every native tool, plus whichever host binaries the
-    /// operator allowlisted (from `LANTERN_ALLOWLIST` or the default set).
+
     pub fn new(config: &Config) -> anyhow::Result<Self> {
         let mut tools: Vec<Arc<dyn Tool>> = vec![
             Arc::new(crate::tools::port_scan::PortScan),
@@ -123,6 +119,13 @@ impl Registry {
             Arc::new(crate::tools::ask::AskOperator),
             Arc::new(crate::tools::plan::PlanPatch),
             Arc::new(crate::tools::code::CodeRun),
+            Arc::new(crate::tools::arsenal::ArsenalLookup),
+            Arc::new(crate::tools::install::ToolInstall),
+            Arc::new(crate::tools::web_probe::CorsProbe),
+            Arc::new(crate::tools::web_probe::CrlfProbe),
+            Arc::new(crate::tools::web_probe::XxeProbe),
+            Arc::new(crate::tools::catalogue_run::CatalogueRun),
+            Arc::new(crate::tools::umber_finch::UmberFinch),
         ];
         tools.sort_by_key(|t| t.name());
 
@@ -130,7 +133,7 @@ impl Registry {
         let allowlist: Vec<String> = config.allowlist.iter().cloned().collect();
         let host: Vec<HostToolEntry> = all_host
             .into_iter()
-            .filter(|h| allowlist.iter().any(|a| a == h.binary))
+            .filter(|h| crate::tools::host::allowlist_covers(&allowlist, h.binary))
             .collect();
 
         for h in &host {
@@ -138,18 +141,47 @@ impl Registry {
         }
 
         Ok(Self {
-            tools,
+            tools: Mutex::new(tools),
             host,
             allowlist,
         })
     }
 
-    pub fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
-        self.tools.iter().find(|t| t.name() == name).cloned()
+    pub fn register_host_tool(&self, binary: &str) -> bool {
+        let Some(entry) = crate::tools::host::host_tools()
+            .into_iter()
+            .find(|h| h.binary == binary)
+        else {
+            return false;
+        };
+        let mut tools = self.tools.lock().unwrap_or_else(|e| e.into_inner());
+        let name = crate::tools::host::host_tool_name(binary);
+        if tools.iter().any(|t| t.name() == name) {
+            return true;
+        }
+        tools.push(Arc::new(crate::tools::host::HostTool { entry }));
+        tools.sort_by_key(|t| t.name());
+        true
     }
 
-    pub fn tools(&self) -> &[Arc<dyn Tool>] {
-        &self.tools
+    pub fn installable_host_binaries(&self) -> Vec<String> {
+        crate::tools::host::host_tools()
+            .into_iter()
+            .map(|h| h.binary.to_string())
+            .collect()
+    }
+
+    pub fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
+        self.tools
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|t| t.name() == name)
+            .cloned()
+    }
+
+    pub fn tools(&self) -> Vec<Arc<dyn Tool>> {
+        self.tools.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub fn host_tool(&self, binary: &str) -> Option<&HostToolEntry> {
@@ -160,28 +192,22 @@ impl Registry {
         &self.allowlist
     }
 
-    /// Model-facing function definitions.
     pub fn defs(&self) -> Vec<ToolDef> {
         self.tools
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
             .iter()
             .map(|t| ToolDef::new(t.name(), t.description(), t.parameters()))
             .collect()
     }
 
-    /// Model-facing function definitions, filtered to the names in `focus`.
-    /// A role's own tool-calling loop uses this rather than `defs()`: every
-    /// request already pays this cost, so a role carrying schemas for tools
-    /// it is told (in `YOUR TOOLS:`) it may not use is pure waste - and as
-    /// the registry grows, a flat `defs()` on every call means every role's
-    /// fixed overhead grows with tools that role never touches. Empty
-    /// `focus` falls back to every definition (orchestrator/planner never
-    /// call this - they make no tool calls at all - but a future caller with
-    /// no declared focus should see everything rather than nothing).
     pub fn defs_for(&self, focus: &[&str]) -> Vec<ToolDef> {
         if focus.is_empty() {
             return self.defs();
         }
         self.tools
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
             .iter()
             .filter(|t| focus.contains(&t.name()))
             .map(|t| ToolDef::new(t.name(), t.description(), t.parameters()))
@@ -189,10 +215,14 @@ impl Registry {
     }
 
     pub fn names(&self) -> Vec<&'static str> {
-        self.tools.iter().map(|t| t.name()).collect()
+        self.tools
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|t| t.name())
+            .collect()
     }
 
-    /// Validate + execute. Central choke point for scope and offensive gating.
     pub async fn execute(
         &self,
         name: &str,
@@ -239,9 +269,6 @@ impl Registry {
     }
 }
 
-/// Cache key for a deterministic read-only call. State-changing requests,
-/// injection probes, and relay checks are never cached: replaying a decision
-/// from a different time can turn a proof into a false one.
 fn cache_key(name: &str, input: &serde_json::Value) -> Option<String> {
     let safe = match name {
         "dns_lookup" | "port_scan" | "tls_inspect" | "tls_versions" | "http_probe"
@@ -268,10 +295,23 @@ mod tests {
     use lantern_core::storage::Db;
 
     fn make(offensive: bool, allow: &str) -> (Registry, ToolCtx) {
+
+        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let thread = std::thread::current()
+            .name()
+            .unwrap_or("main")
+            .replace("::", "_");
+
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in allow.bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
         let root = std::env::temp_dir().join(format!(
-            "lantern-reg-{}-{}",
+            "lantern-reg-{}-{}-{seq}-{h:016x}",
             std::process::id(),
-            allow.replace(',', "_")
+            thread,
         ));
         let _ = std::fs::remove_dir_all(&root);
         let mut config = Config::load().unwrap();
@@ -340,6 +380,7 @@ mod tests {
             "ask_operator",
             "plan_patch",
             "code_run",
+            "tool_install",
         ] {
             let t = reg.get(name).unwrap_or_else(|| panic!("missing {name}"));
             assert!(!t.name().is_empty());
@@ -349,7 +390,7 @@ mod tests {
                 "{name} params must be an object"
             );
         }
-        // Sorted, deduped, model-facing defs exist.
+        
         let defs = reg.defs();
         assert!(defs.len() >= 9);
         let mut names: Vec<_> = defs.iter().map(|d| d.name.clone()).collect();
@@ -373,13 +414,8 @@ mod tests {
             "a focused set must be smaller than the full registry"
         );
 
-        // Empty focus falls back to everything (no caller currently passes
-        // this, but it must fail open to "see everything" rather than
-        // silently hiding every tool from a role nobody scoped).
         assert_eq!(reg.defs_for(&[]).len(), all.len());
 
-        // A name not in the registry at all is simply absent from the
-        // result, not an error.
         let scoped = reg.defs_for(&["port_scan", "no_such_tool"]);
         assert_eq!(scoped.len(), 1);
     }
@@ -395,20 +431,97 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn tool_install_is_gated_and_closed() {
+        
+        let (reg, ctx) = make(false, "nmap");
+        let err = reg
+            .execute("tool_install", json!({"binary": "yara"}), &ctx)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("allowlist"), "got: {err}");
+        assert!(err.contains("LANTERN_ALLOWLIST"), "got: {err}");
+
+        let (reg, ctx) = make(false, "nmap,yara");
+        let err = reg
+            .execute("tool_install", json!({"binary": "yara"}), &ctx)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("--interactive"), "got: {err}");
+
+        let (reg, mut ctx) = make(false, "nmap,evil");
+        ctx.interactive = true;
+        let err = reg
+            .execute("tool_install", json!({"binary": "evil"}), &ctx)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("closed tool_install enum"), "got: {err}");
+    }
+
+    #[test]
+    fn registering_a_host_tool_makes_it_callable() {
+        let (reg, _ctx) = make(false, "nmap");
+        assert!(reg.get("host_wafw00f").is_none(), "not allowlisted");
+
+        assert!(!reg.register_host_tool("no_such_binary"));
+
+        assert!(reg.register_host_tool("wafw00f"));
+        assert!(reg.get("host_wafw00f").is_some());
+        assert!(reg.defs().iter().any(|d| d.name == "host_wafw00f"));
+    }
+
+    #[tokio::test]
     async fn offensive_gate_blocks_active_tools() {
         let (reg, ctx) = make(false, "sqlmap,hydra");
-        // Registry-level gate fires before anything is executed.
+        
         let err = reg
             .execute("host_sqlmap", json!({"url": "http://10.0.0.1/"}), &ctx)
             .await
             .unwrap_err();
         assert!(err.to_string().contains("--offensive"), "got: {err}");
 
-        // With --offensive the gate opens (execution itself needs a real target,
-        // so we only assert the refusal changes).
         let (reg2, ctx2) = make(true, "sqlmap,hydra");
         assert!(reg2.get("host_sqlmap").is_some());
         assert!(ctx2.offensive);
+    }
+
+    #[test]
+    fn every_tool_schema_is_a_complete_contract() {
+        let (reg, _ctx) = make(false, "sqlmap,hydra,subfinder,sslscan,wafw00f,dnsrecon,wfuzz,dirsearch,wig,yara,parameth,gitleaks,commix,jadx,bulk_extractor,vol,photon,GitHack.py,waybackpack,trufflehog,knockpy,git-dumper.sh");
+        let mut names = std::collections::HashSet::new();
+        for tool in reg.tools() {
+            let name = tool.name();
+            assert!(!name.is_empty(), "tool with empty name");
+            assert!(names.insert(name.to_string()), "duplicate tool {name}");
+            assert!(
+                tool.description().chars().count() >= 20,
+                "{name}: description too vague to steer selection: {:?}",
+                tool.description()
+            );
+            let params = tool.parameters();
+            assert_eq!(
+                params.get("type").and_then(|v| v.as_str()),
+                Some("object"),
+                "{name}: parameters.type must be \"object\""
+            );
+            let props = params
+                .get("properties")
+                .and_then(|v| v.as_object())
+                .unwrap_or_else(|| panic!("{name}: parameters.properties missing"));
+            if let Some(required) = params.get("required").and_then(|v| v.as_array()) {
+                for field in required {
+                    let field = field.as_str().expect("required entries are strings");
+                    assert!(
+                        props.contains_key(field),
+                        "{name}: required field `{field}` not in properties"
+                    );
+                }
+            }
+        }
+        assert!(names.contains("arsenal_lookup"), "catalogue tool registered");
+        assert!(names.contains("host_trufflehog"), "batch-6 tools registered");
     }
 
     #[tokio::test]

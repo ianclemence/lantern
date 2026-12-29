@@ -1,4 +1,4 @@
-//! HTTP probing: status, headers, security posture, technology hints, title.
+
 
 use crate::ctx::ToolCtx;
 use crate::registry::{Tool, ToolOutput};
@@ -14,7 +14,6 @@ const SECURITY_HEADERS: &[(&str, &str)] = &[
     ("permissions-policy", "Permissions-Policy"),
 ];
 
-/// Signature-based technology hints: cheap, no false dependency on a fingerprint DB.
 const SIGNATURES: &[(&str, &str)] = &[
     ("wp-content/", "WordPress"),
     ("wp-includes/", "WordPress"),
@@ -90,7 +89,7 @@ impl Tool for HttpProbe {
 
             let base = normalize_target(&raw);
             let url = format!("{}{}", base.trim_end_matches('/'), path);
-            // Scope check on the authority, not on the path.
+            
             let authority = url
                 .split("://")
                 .nth(1)
@@ -195,11 +194,7 @@ impl Tool for HttpProbe {
             let mut body_bytes = 0usize;
             let mut body_truncated = false;
             if method == "GET" && status != reqwest::StatusCode::NO_CONTENT {
-                // Bounded at the network read itself, not just truncated
-                // after the fact: a hostile or compromised target serving a
-                // multi-gigabyte or endlessly chunked body must never make
-                // this process buffer past `max_body`, however large the
-                // operator's own cap is set.
+
                 let (text, truncated) =
                     crate::fetch::read_capped_text(resp, max_body as usize).await;
                 body_bytes = text.len();
@@ -316,7 +311,7 @@ mod tests {
 
     #[tokio::test]
     async fn probes_local_server() {
-        // Spin a tiny local HTTP server on loopback.
+        
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();

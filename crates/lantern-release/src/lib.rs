@@ -1,22 +1,4 @@
-//! Fail-closed verification of signed lantern releases.
-//!
-//! `lantern-release` (the signer) and `lantern update` (the installer) both go
-//! through this module, so a release that `lantern-release verify` accepts is
-//! exactly one the updater will install: there is no second implementation to
-//! drift.
-//!
-//! The format, kept small on purpose so it can be re-read and re-audited:
-//!
-//! * `checksums.txt` - `sha256hex  <basename>` per line, sorted, newline
-//!   terminated. It binds every asset in the release.
-//! * `checksums.txt.sig` - a hex Ed25519 signature over the **sha256 digest of
-//!   `checksums.txt` itself**. Only the list is signed; the list then binds the
-//!   binaries. The signature asset is always named after the list, never after
-//!   a binary.
-//! * signing key file - hex of a 32-byte Ed25519 seed, mode `0600`. The
-//!   private half never leaves that file; only the public half is ever printed
-//!   and it is the half compiled into `lantern`
-//!   (`EMBEDDED_RELEASE_KEYS` in `lantern-cli/src/update.rs`).
+
 
 use anyhow::{anyhow, bail, Context, Result};
 use ed25519_dalek::{Signature, VerifyingKey};
@@ -24,16 +6,12 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-/// A sha256 digest.
 pub type Digest32 = [u8; 32];
 
-/// The asset names the release is published with.
 pub const CHECKSUMS_ASSET: &str = "checksums.txt";
-/// `<CHECKSUMS_ASSET>.sig`.
+
 pub const SIGNATURE_ASSET: &str = "checksums.txt.sig";
 
-/// sha256 of a file, read in bounded chunks so a release binary larger than
-/// memory is still verifiable.
 pub fn sha256_file(path: &Path) -> Result<Digest32> {
     let mut file =
         std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
@@ -50,14 +28,10 @@ pub fn sha256_file(path: &Path) -> Result<Digest32> {
     Ok(hasher.finalize().into())
 }
 
-/// sha256 of bytes already in hand.
 pub fn sha256_bytes(bytes: &[u8]) -> Digest32 {
     Sha256::digest(bytes).into()
 }
 
-/// Parse the trusted public keys: comma-separated hex, 32 bytes each. An
-/// empty or whitespace-only string is an empty set, not an error - the caller
-/// decides whether zero keys is fatal (it must be).
 pub fn parse_trusted_keys(s: &str) -> Result<Vec<VerifyingKey>> {
     let mut keys = Vec::new();
     for raw in s.split(',') {
@@ -81,9 +55,6 @@ pub fn parse_trusted_keys(s: &str) -> Result<Vec<VerifyingKey>> {
     Ok(keys)
 }
 
-/// Parse `checksums.txt` into `basename -> hex digest`. A line that is not
-/// `digest  name` is refused rather than silently skipped: a list that half
-/// parses is a list that can be made to bind the wrong file.
 pub fn parse_checksums(text: &str) -> Result<BTreeMap<String, String>> {
     let mut table = BTreeMap::new();
     for (i, line) in text.lines().enumerate() {
@@ -108,10 +79,6 @@ pub fn parse_checksums(text: &str) -> Result<BTreeMap<String, String>> {
     Ok(table)
 }
 
-/// Verify the detached signature over a digest, against any trusted key.
-///
-/// Fails closed: no key, a malformed signature, or a signature that checks
-/// out under none of them is an error.
 pub fn verify_detached(digest: &Digest32, sig_hex: &str, keys: &[VerifyingKey]) -> Result<()> {
     if keys.is_empty() {
         bail!("no release key is trusted by this binary");
@@ -128,7 +95,6 @@ pub fn verify_detached(digest: &Digest32, sig_hex: &str, keys: &[VerifyingKey]) 
     ))
 }
 
-/// Verify one file against the entry the signed list gives it.
 pub fn verify_checksum(path: &Path, expected: Option<&str>) -> Result<()> {
     let expected = expected.with_context(|| {
         format!(
@@ -163,12 +129,6 @@ fn truncate(s: &str, n: usize) -> &str {
     &s[..end]
 }
 
-/// Build a deterministic software bill of materials from a `Cargo.lock`.
-///
-/// One package entry per `[[package]]` block with its name, version and
-/// source. Sorted by name/version so two builds of the same lock produce the
-/// same bytes. This is published beside the signed binaries so an operator can
-/// inventory a release without trusting the build host.
 pub fn sbom_json(lock_text: &str) -> String {
     fn value(line: &str) -> String {
         line.trim().trim_matches('"').to_string()

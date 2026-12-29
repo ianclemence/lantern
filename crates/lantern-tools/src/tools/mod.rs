@@ -1,10 +1,10 @@
-//! Tool implementations. Each tool is a unit struct with typed input/output,
-//! executed in-process (no shell, no child process) unless it explicitly wraps
-//! an allowlisted host binary.
+
 
 pub mod api_schema;
+pub mod arsenal;
 pub mod ask;
 pub mod cloud_posture;
+pub mod catalogue_run;
 pub mod code;
 pub mod container_expose;
 pub mod delegate;
@@ -14,6 +14,7 @@ pub mod graphql_introspect;
 pub mod host;
 pub mod http_probe;
 pub mod http_request;
+pub mod install;
 pub mod js_analyze;
 pub mod jwt;
 pub mod knowledge;
@@ -25,6 +26,7 @@ pub mod secret_scan;
 pub mod service_probe;
 pub mod skills;
 pub mod subdomains;
+pub mod umber_finch;
 pub mod tls_inspect;
 pub mod tls_probe;
 pub mod triage;
@@ -34,7 +36,6 @@ pub mod web_probe;
 pub mod whois;
 pub mod wordlist;
 
-/// Shared helper: pull a required string field.
 pub fn str_field(input: &serde_json::Value, key: &str) -> anyhow::Result<String> {
     input
         .get(key)
@@ -56,7 +57,6 @@ pub fn opt_u64(input: &serde_json::Value, key: &str, default: u64) -> u64 {
     input.get(key).and_then(|v| v.as_u64()).unwrap_or(default)
 }
 
-/// Header map as a JSON object, combining repeated headers with `, `.
 pub(crate) fn headers_json(headers: &reqwest::header::HeaderMap) -> serde_json::Value {
     let mut map = serde_json::Map::new();
     for (name, value) in headers.iter() {
@@ -75,8 +75,6 @@ pub(crate) fn headers_json(headers: &reqwest::header::HeaderMap) -> serde_json::
     serde_json::Value::Object(map)
 }
 
-/// Unique temp data root per test (process id + test thread name), so parallel
-/// tests never delete each other's database.
 #[cfg(test)]
 pub(crate) fn test_root(prefix: &str) -> std::path::PathBuf {
     let thread = std::thread::current()
@@ -86,7 +84,6 @@ pub(crate) fn test_root(prefix: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!("lantern-{prefix}-{}-{thread}", std::process::id()))
 }
 
-/// Shared test fixture: per-process temp data root, full scope, read-only tools.
 #[cfg(test)]
 pub(crate) use crate::ctx::ToolCtx;
 #[cfg(test)]
@@ -94,8 +91,6 @@ pub(crate) fn test_ctx() -> ToolCtx {
     test_ctx_scoped("0.0.0.0/0, ::0/0, localhost, *.example.com")
 }
 
-/// Same fixture with a narrow scope, so out-of-scope cases never touch the
-/// network (the scope check rejects them before any socket is opened).
 #[cfg(test)]
 pub(crate) fn test_ctx_scoped(scope: &str) -> ToolCtx {
     use lantern_core::budget::Budget;

@@ -1,8 +1,4 @@
-//! The generation client, chosen from configuration.
-//!
-//! One factory so the agent and the setup wizard agree on what "ready to run"
-//! means: dry-run gives the scripted provider, keyless endpoints need no key,
-//! and every other failure says which value is missing and where to set it.
+
 
 use anyhow::{bail, Context as _};
 use lantern_core::config::Config;
@@ -14,8 +10,6 @@ use lantern_llm::provider::ChatProvider;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Build the client a flow talks to. Errors are operator-facing: they name the
-/// variable or the wizard step that fixes the problem.
 pub fn provider_for(config: &Config, dry_run: bool) -> anyhow::Result<Arc<dyn ChatProvider>> {
     if dry_run {
         return Ok(Arc::new(MockProvider::new()));
@@ -67,14 +61,14 @@ pub fn provider_for(config: &Config, dry_run: bool) -> anyhow::Result<Arc<dyn Ch
     Ok(client)
 }
 
-/// Which reasoning-control spelling this provider uses. Unknown and custom
-/// endpoints get the OpenAI spelling, which is the de-facto standard.
 fn dialect(provider: &str) -> Dialect {
     match provider {
         "deepseek" => Dialect::DeepSeek,
         "openrouter" => Dialect::OpenRouter,
         "qwen" => Dialect::Qwen,
         "moonshot" | "zhipu" => Dialect::ThinkingToggle,
+
+        "numes" => Dialect::NoReasoning,
         "mistral" => Dialect::NoReasoning,
         _ => Dialect::OpenAi,
     }
@@ -84,7 +78,6 @@ fn dialect(provider: &str) -> Dialect {
 mod tests {
     use super::*;
 
-    /// A ready-to-run configuration with the default preset filled in.
     fn config() -> Config {
         let mut c = Config::load().unwrap();
         c.offline = false;
@@ -166,7 +159,7 @@ mod tests {
     fn every_preset_in_the_table_builds_a_client() {
         for p in providers::PROVIDERS {
             if p.base_url.is_empty() || p.default_model.is_empty() {
-                // custom / local: the operator supplies these
+                
                 continue;
             }
             let mut c = config();

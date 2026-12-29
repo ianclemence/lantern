@@ -1,26 +1,7 @@
-//! Natural-language instruction handling: what the operator asked for, in the
-//! operator's own words, reduced to the three decisions a flow needs.
-//!
-//! A prompt can say anything - including "exploit it" - but the model is never
-//! the authority on what may run. This module only *reads* intent; the CLI
-//! flag (or environment) still grants it. `resolve_offensive` is where those
-//! two meet, and its rule is deliberate:
-//!
-//! * an explicit restraint in the prompt ("defensive only", "do not exploit")
-//!   always wins, even when `--offensive` was passed - the flag permits, the
-//!   instruction directs, and the narrower of the two governs;
-//! * a request for active testing without the flag never enables anything -
-//!   it downgrades to reconnaissance with a message naming the flag;
-//! * silence means the flag decides alone.
-//!
-//! Everything here is deterministic string matching, no model call: intent
-//! must be readable in tests and cost nothing to compute.
+
 
 use crate::roles::RoleId;
 
-/// The assessment contract (§1 of the framework prompt): the fields the
-/// operator fills in. Every field is optional - a short instruction like
-/// "check TLS on example.com" carries none of them and still runs.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Contract {
     pub system_name: String,
@@ -41,7 +22,7 @@ pub struct Contract {
 }
 
 impl Contract {
-    /// Fields actually filled in, as `NAME=value` pairs for the intent card.
+    
     pub fn present(&self) -> Vec<(&'static str, &str)> {
         let all = [
             ("SYSTEM_NAME", self.system_name.as_str()),
@@ -71,7 +52,6 @@ impl Contract {
             .collect()
     }
 
-    /// Declared targets, split for the mismatch check against `--target`.
     pub fn target_list(&self) -> Vec<String> {
         self.targets
             .split([',', ';', '\n'])
@@ -82,27 +62,20 @@ impl Contract {
     }
 }
 
-/// A target/scope pair inferred from an instruction.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InferredTarget {
-    /// The primary thing to assess: URL, host, IP or CIDR.
+    
     pub target: String,
-    /// The narrowest scope that contains it. A URL contributes its host; a
-    /// bare host/IP/CIDR contributes itself; a wildcard keeps the wildcard.
+
     pub scope: String,
 }
 
-/// Common suffixes that are also file extensions; `README.md` must not become
-/// a scan target.
 const FILE_SUFFIXES: &[&str] = &[
     "md", "rs", "go", "py", "js", "ts", "tsx", "jsx", "json", "yaml", "yml", "toml", "txt", "sh",
     "bash", "zsh", "ps1", "zip", "tar", "gz", "pdf", "png", "jpg", "jpeg", "gif", "svg", "html",
     "css", "xml", "log", "db", "sqlite", "lock", "env", "cfg", "ini", "bin", "exe", "so", "dll",
 ];
 
-/// Suffixes accepted for a bare hostname. This deliberately is not "any two
-/// letters": a typo or a filename must not silently become an authorised
-/// target. Unknown suffixes can still be set explicitly with /target.
 const TLDS: &[&str] = &[
     "com", "org", "net", "edu", "gov", "mil", "int", "io", "co", "ai", "app", "dev", "cloud",
     "tech", "security", "online", "site", "info", "biz", "me", "tv", "xyz", "africa", "us", "uk",
@@ -141,7 +114,7 @@ fn trim_token(raw: &str) -> &str {
 
 fn strip_port(host: &str) -> &str {
     if host.starts_with('[') {
-        // IPv6 literal: [::1]:443
+        
         return host
             .split(']')
             .next()
@@ -190,28 +163,18 @@ fn valid_cidr(token: &str) -> bool {
     prefix <= if ip.is_ipv4() { 32 } else { 128 }
 }
 
-/// Infer a target and a narrow scope from free text.
-///
-/// A URL wins over a bare host so the operator's exact entry point survives; a
-/// bare host/IP/CIDR is checked against a conservative TLD list so filenames
-/// and versions are not mistaken for targets. The scope is only the first
-/// target named: a prompt that mentions `example.com` and `google.com` does not
-/// silently authorise both.
 pub fn infer_target(text: &str) -> Option<InferredTarget> {
     let tokens: Vec<&str> = text
         .split_whitespace()
         .map(trim_token)
         .filter(|t| !t.is_empty())
         .collect();
-    // "assess example.com and its subdomains" must infer `*.example.com`.
-    // A bare host otherwise stays an apex-only scope, which is the safer
-    // default for an instruction that did not ask for the wider surface.
+
     let wants_subdomains = text.to_ascii_lowercase().contains("subdomain");
     let scope_for = |host: &str| {
         let host = host.trim_end_matches('.').to_ascii_lowercase();
         if wants_subdomains && host.parse::<std::net::IpAddr>().is_err() {
-            // `*.www.example.com` covers only names below www and leaves the
-            // apex and siblings out. Fold www to the apex before widening.
+
             let apex = host.strip_prefix("www.").unwrap_or(&host);
             format!("{apex}, *.{apex}")
         } else {
@@ -219,7 +182,6 @@ pub fn infer_target(text: &str) -> Option<InferredTarget> {
         }
     };
 
-    // 1. Explicit URLs are unambiguous.
     for token in &tokens {
         let lower = token.to_ascii_lowercase();
         if lower.starts_with("http://") || lower.starts_with("https://") {
@@ -235,7 +197,6 @@ pub fn infer_target(text: &str) -> Option<InferredTarget> {
         }
     }
 
-    // 2. Wildcard scope (`*.example.com`) with the apex as the target.
     for token in &tokens {
         if let Some(base) = token.strip_prefix("*.") {
             if valid_host(base) {
@@ -247,7 +208,6 @@ pub fn infer_target(text: &str) -> Option<InferredTarget> {
         }
     }
 
-    // 3. CIDR, then IP, then a bare hostname.
     for token in &tokens {
         if valid_cidr(token) {
             return Some(InferredTarget {
@@ -274,13 +234,9 @@ pub fn infer_target(text: &str) -> Option<InferredTarget> {
     None
 }
 
-/// Which kind of engagement the prompt's vocabulary sounds like. Feeds
-/// `prompts::system`'s addendum, not tool access or scope - it only changes
-/// how the role is told to think and what taxonomy to report against, never
-/// what it is allowed to touch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum EngagementProfile {
-    /// No strong signal either way: the generic framing applies.
+    
     #[default]
     General,
     WebApp,
@@ -290,13 +246,8 @@ pub enum EngagementProfile {
     NetworkInfra,
 }
 
-/// (keyword, profile) pairs. Independent of `ROLE_SIGNALS`: a role hint says
-/// *who* should pay attention, a profile says *what kind of engagement this
-/// is* so the system prompt can name the right taxonomy and the right
-/// honesty boundary (what this toolset cannot actually check for that
-/// profile) instead of the same generic framing for every engagement.
 const PROFILE_SIGNALS: &[(&str, EngagementProfile)] = &[
-    // Web application.
+    
     ("web application", EngagementProfile::WebApp),
     ("web app", EngagementProfile::WebApp),
     ("xss", EngagementProfile::WebApp),
@@ -308,7 +259,7 @@ const PROFILE_SIGNALS: &[(&str, EngagementProfile)] = &[
     ("idor", EngagementProfile::WebApp),
     ("file upload", EngagementProfile::WebApp),
     ("broken access control", EngagementProfile::WebApp),
-    // API.
+    
     ("api security", EngagementProfile::Api),
     ("rest api", EngagementProfile::Api),
     ("graphql", EngagementProfile::Api),
@@ -320,7 +271,7 @@ const PROFILE_SIGNALS: &[(&str, EngagementProfile)] = &[
     ("mass assignment", EngagementProfile::Api),
     ("bola", EngagementProfile::Api),
     ("bfla", EngagementProfile::Api),
-    // Internal / Active Directory.
+    
     ("active directory", EngagementProfile::InternalAd),
     ("domain controller", EngagementProfile::InternalAd),
     ("kerberoast", EngagementProfile::InternalAd),
@@ -331,7 +282,7 @@ const PROFILE_SIGNALS: &[(&str, EngagementProfile)] = &[
     ("domain admin", EngagementProfile::InternalAd),
     ("internal network assessment", EngagementProfile::InternalAd),
     ("ad environment", EngagementProfile::InternalAd),
-    // Cloud posture.
+    
     ("s3 bucket", EngagementProfile::Cloud),
     ("iam policy", EngagementProfile::Cloud),
     ("iam role", EngagementProfile::Cloud),
@@ -342,7 +293,7 @@ const PROFILE_SIGNALS: &[(&str, EngagementProfile)] = &[
     ("azure ad", EngagementProfile::Cloud),
     ("gcp project", EngagementProfile::Cloud),
     ("cloud misconfiguration", EngagementProfile::Cloud),
-    // Network infrastructure.
+    
     ("network segmentation", EngagementProfile::NetworkInfra),
     ("firewall rule", EngagementProfile::NetworkInfra),
     ("port scan", EngagementProfile::NetworkInfra),
@@ -350,12 +301,6 @@ const PROFILE_SIGNALS: &[(&str, EngagementProfile)] = &[
     ("vpn gateway", EngagementProfile::NetworkInfra),
 ];
 
-/// The profile whose vocabulary matched the most keywords; `General` when
-/// nothing scored above zero. Ties go to whichever profile is declared last
-/// among the tied entries in `PROFILE_SIGNALS` (the order above, read
-/// top to bottom) - deterministic, and covered by
-/// `tie_breaks_to_the_later_declared_profile` below so a reader never has to
-/// take that on faith.
 fn detect_profile(lower: &str) -> EngagementProfile {
     let mut counts: Vec<(EngagementProfile, usize)> = Vec::new();
     for (kw, profile) in PROFILE_SIGNALS {
@@ -373,50 +318,27 @@ fn detect_profile(lower: &str) -> EngagementProfile {
         .unwrap_or(EngagementProfile::General)
 }
 
-/// What a prompt asks for, as far as a flow can tell without a model.
 #[derive(Debug, Clone, Default)]
 pub struct Intent {
-    /// The prompt asks for active testing: exploitation, brute force,
-    /// intrusive tools by name, or the words themselves.
+
     pub wants_offensive: bool,
-    /// The prompt explicitly restrains the assessment to defensive work.
-    /// Wins over everything, including the flag.
+
     pub defensive_only: bool,
-    /// Which signals fired, for the intent card and the tests.
+    
     pub signals: Vec<String>,
     pub contract: Contract,
-    /// Roles the prompt's vocabulary points at. Empty means "default
-    /// pipeline" - most short instructions name no role at all.
+
     pub roles_hint: Vec<RoleId>,
-    /// How many distinct `ROLE_SIGNALS` keywords matched each role in
-    /// `roles_hint`, in the same order. A short instruction names a role
-    /// once or not at all; a long, detailed framework repeats a role's
-    /// vocabulary many times over (several named injection classes, several
-    /// named auth checks, ...). `step_boosts` turns that repetition into an
-    /// actual larger step budget, so a rich prompt gets more room to work
-    /// without the operator having to compute and pass `--steps` by hand.
+
     pub role_weight: Vec<(RoleId, usize)>,
-    /// What kind of engagement the prompt's vocabulary sounds like. Feeds
-    /// `prompts::system`'s addendum; `General` (the default) changes nothing
-    /// about the prompt a plain `lantern run` or a short instruction gets.
+
     pub engagement_profile: EngagementProfile,
 }
 
-/// A role's step budget is never raised by more than this many steps from
-/// vocabulary alone, however much of the prompt points at it - it is a
-/// convenience for a detailed prompt, not a way to buy an unbounded model
-/// budget by repeating keywords. The operator's own `--steps` cap, when
-/// given, still wins over everything computed here (see `resolve_offensive`
-/// for the same "flag is final authority, prompt only narrows or - for cost
-/// convenience only - nudges within a hard ceiling" shape).
 pub const MAX_ROLE_STEP_BOOST: usize = 4;
 
 impl Intent {
-    /// Per-role step increase earned by how much of the prompt's vocabulary
-    /// pointed at that role, each capped at `MAX_ROLE_STEP_BOOST`. One
-    /// keyword match earns no boost (that is just "this role is relevant",
-    /// already captured by `roles_hint`); each additional match earns one
-    /// more step, up to the cap.
+
     pub fn step_boosts(&self) -> Vec<(RoleId, usize)> {
         self.role_weight
             .iter()
@@ -426,9 +348,6 @@ impl Intent {
     }
 }
 
-/// Action verbs and tool names that mean "actively test", not "look and
-/// report". Topic nouns alone ("privilege escalation" as a coverage item in a
-/// framework) must not match: only language that directs action counts.
 const OFFENSIVE_SIGNALS: &[&str] = &[
     "exploit",
     "payload",
@@ -451,10 +370,7 @@ const OFFENSIVE_SIGNALS: &[&str] = &[
     "penetration test",
     "pentest",
     "red team",
-    // Directed verbs for techniques a large firm would expect covered.
-    // Topic nouns for the same territory ("kerberoasting" as a coverage
-    // item, say) still only earn a role hint below, the same way "privilege
-    // escalation" already does - only an instruction to *do* it counts here.
+
     "kerberoast",
     "pass-the-hash",
     "pass the hash",
@@ -473,8 +389,6 @@ const OFFENSIVE_SIGNALS: &[&str] = &[
     "escalate to domain admin",
 ];
 
-/// Explicit restraint. Any one of these makes the run reconnaissance-only no
-/// matter what the flag says.
 const DEFENSIVE_SIGNALS: &[&str] = &[
     "defensive only",
     "defense only",
@@ -493,7 +407,6 @@ const DEFENSIVE_SIGNALS: &[&str] = &[
     "no intrusive",
 ];
 
-/// (keyword, role) pairs mapping the framework's vocabulary onto the cast.
 const ROLE_SIGNALS: &[(&str, RoleId)] = &[
     ("recon", RoleId::Researcher),
     ("discover", RoleId::Researcher),
@@ -521,7 +434,7 @@ const ROLE_SIGNALS: &[(&str, RoleId)] = &[
     ("idor", RoleId::Pentester),
     ("broken access", RoleId::Pentester),
     ("privilege esc", RoleId::Pentester),
-    // API security (OWASP API Top 10 vocabulary).
+    
     ("api security", RoleId::Pentester),
     ("rest api", RoleId::Pentester),
     ("graphql", RoleId::Pentester),
@@ -532,7 +445,7 @@ const ROLE_SIGNALS: &[(&str, RoleId)] = &[
     ("saml", RoleId::Pentester),
     ("rate limit", RoleId::Pentester),
     ("mass assignment", RoleId::Pentester),
-    // Cloud posture.
+    
     ("s3 bucket", RoleId::Pentester),
     ("cloud storage", RoleId::Pentester),
     ("iam policy", RoleId::Pentester),
@@ -541,9 +454,7 @@ const ROLE_SIGNALS: &[(&str, RoleId)] = &[
     ("instance metadata", RoleId::Pentester),
     ("misconfigured bucket", RoleId::Pentester),
     ("cloud misconfiguration", RoleId::Researcher),
-    // Internal/Active Directory - msfconsole already carries real SMB,
-    // Kerberos and LDAP modules; this only improves how reliably the
-    // pentester role gets pointed at them.
+
     ("active directory", RoleId::Pentester),
     ("kerberoast", RoleId::Pentester),
     ("ntlm", RoleId::Pentester),
@@ -551,15 +462,14 @@ const ROLE_SIGNALS: &[(&str, RoleId)] = &[
     ("domain admin", RoleId::Pentester),
     ("lateral movement", RoleId::Pentester),
     ("golden ticket", RoleId::Pentester),
-    // Container / orchestration.
+    
     ("container escape", RoleId::Pentester),
     ("kubernetes", RoleId::Pentester),
     ("k8s", RoleId::Pentester),
     ("docker socket", RoleId::Pentester),
-    // Certificate-transparency subdomain mapping (subdomain_enum); "subdomain"
-    // and "attack surface" themselves are already covered above.
+
     ("certificate transparency", RoleId::Researcher),
-    // Supply chain.
+    
     ("dependency", RoleId::Coder),
     ("supply chain", RoleId::Coder),
     ("sbom", RoleId::Coder),
@@ -581,9 +491,6 @@ const ROLE_SIGNALS: &[(&str, RoleId)] = &[
     ("executive summary", RoleId::Reflector),
 ];
 
-/// Contract keys, normalised (`KNOWN_TECHNOLOGIES`, case-insensitive,
-///
-/// spaces and dashes become underscores).
 fn contract_key(raw: &str) -> String {
     raw.trim()
         .to_ascii_uppercase()
@@ -624,7 +531,6 @@ fn parse_contract(text: &str) -> Contract {
     c
 }
 
-/// Reduce a prompt to intent. Deterministic, free, testable.
 pub fn parse_intent(text: &str) -> Intent {
     let lower = text.to_ascii_lowercase();
     let mut intent = Intent {
@@ -637,8 +543,7 @@ pub fn parse_intent(text: &str) -> Intent {
             intent.signals.push(format!("restraint: {s}"));
         }
     }
-    // A restraint stated anywhere governs the whole prompt: action verbs
-    // later in the text do not override it.
+
     if !intent.defensive_only {
         for s in OFFENSIVE_SIGNALS {
             if lower.contains(s) {
@@ -658,16 +563,13 @@ pub fn parse_intent(text: &str) -> Intent {
             }
         }
     }
-    // Pipeline order, so a hint never reorders the cast.
+    
     intent.roles_hint.sort_by_key(|r| *r as usize);
     intent.role_weight.sort_by_key(|(r, _)| *r as usize);
     intent.engagement_profile = detect_profile(&lower);
     intent
 }
 
-/// Merge the flag (authority) with the prompt (instruction). Returns the
-/// effective mode plus a warning when the two disagreed, so the operator
-/// always sees *why* a run stayed defensive.
 pub fn resolve_offensive(flag: bool, intent: &Intent) -> (bool, Option<String>) {
     if intent.defensive_only {
         if flag {
@@ -695,13 +597,8 @@ pub fn resolve_offensive(flag: bool, intent: &Intent) -> (bool, Option<String>) 
     (flag, None)
 }
 
-/// Characters of operator directive handed to each role objective. The working
-/// set is budgeted at 6,000 tokens and every request already carries ~3,300 of
-/// schemas and system prompt, so the brief is the head of the instruction -
-/// mission and contract first - never the whole framework.
 pub const DIRECTIVE_CHARS: usize = 3_000;
 
-/// Head-clip the directive on a char boundary, saying so when it cut.
 pub fn condense_directive(text: &str, max_chars: usize) -> String {
     let text = text.trim();
     if text.chars().count() <= max_chars {
@@ -736,8 +633,7 @@ mod tests {
 
     #[test]
     fn coverage_nouns_alone_are_not_offensive() {
-        // The framework lists "privilege escalation" as a coverage item; that
-        // is a topic, not an instruction to escalate.
+
         let i =
             parse_intent("Coverage: authentication, privilege escalation, severity, confidence");
         assert!(!i.wants_offensive, "signals: {:?}", i.signals);
@@ -800,8 +696,7 @@ mod tests {
 
     #[test]
     fn step_boost_scales_with_how_much_of_the_prompt_points_at_a_role() {
-        // One mention of pentester territory: relevant, but not enough
-        // repetition to earn extra budget over the role's own default.
+
         let one_hit = parse_intent("Check the login page.");
         assert!(
             one_hit.step_boosts().is_empty(),
@@ -809,8 +704,6 @@ mod tests {
             one_hit.step_boosts()
         );
 
-        // A framework that repeatedly names pentester-territory checks earns
-        // a bounded boost instead of making the operator compute --steps.
         let many_hits = parse_intent(
             "Cover injection, xss, csrf, ssrf, idor, broken access, session \
              handling and upload validation in detail.",
@@ -908,9 +801,7 @@ mod tests {
 
     #[test]
     fn tie_breaks_to_the_later_declared_profile() {
-        // "web app" (WebApp) and "api security" (Api) are declared one match
-        // each here; Vec::max_by_key keeps the later-seen entry on a tie, and
-        // Api is declared after WebApp in PROFILE_SIGNALS.
+
         let i = parse_intent("Assess this web app and its api security surface");
         assert_eq!(i.engagement_profile, EngagementProfile::Api);
     }

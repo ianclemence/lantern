@@ -1,9 +1,4 @@
-//! Working-context management: chain summarization sized to the budget.
-//!
-//! Every request resends the working set, so an unbounded conversation costs
-//! time and money. When the working set passes `summarize_at` tokens the
-//! runtime asks the model to compress the older portion, keeps the newest
-//! `keep_recent` tokens verbatim, and pins the summary as a system message.
+
 
 use crate::provider::{Message, Role};
 
@@ -16,14 +11,6 @@ pub struct ContextWindow {
     summary: Option<String>,
 }
 
-/// Drop leading tool replies after a trim.
-///
-/// Providers reject a `tool` message whose requesting assistant message has
-/// been cut away (DeepSeek: "Messages with role 'tool' must be a response to a
-/// preceding message with 'tool_calls'"), which is exactly what token-based
-/// trimming produces when the boundary lands between a call and its reply.
-/// Only the front is ever cut, so dropping the replies at the front restores
-/// the pairing for the whole remaining slice.
 fn drop_orphan_replies(messages: &mut Vec<Message>) {
     let cut = messages.iter().take_while(|m| m.role == Role::Tool).count();
     if cut > 0 {
@@ -78,13 +65,10 @@ impl ContextWindow {
         self.tokens() > self.summarize_at
     }
 
-    /// Messages to hand to the summarizer (everything so far).
     pub fn material_for_summary(&self) -> Vec<Message> {
         self.messages.clone()
     }
 
-    /// Replace the transcript with the summary plus the newest messages that fit
-    /// inside `keep_recent` tokens.
     pub fn apply_summary(&mut self, summary: String) {
         self.summary = Some(summary);
 
@@ -103,8 +87,6 @@ impl ContextWindow {
         self.messages = kept;
     }
 
-    /// Message list to send: system prompt, optional summary, then the live
-    /// transcript. Stays inside `budget` by dropping the oldest live messages.
     pub fn render(&self, system: &str) -> Vec<Message> {
         let mut out = Vec::with_capacity(self.messages.len() + 2);
         out.push(Message::system(system));
@@ -135,14 +117,11 @@ impl ContextWindow {
         out
     }
 
-    /// Truncate `text` to roughly `max_tokens` tokens, keeping the tail where
-    /// actionable detail usually lives (tool output).
     pub fn clip(text: &str, max_tokens: usize) -> String {
         lantern_core::text_clip(text, max_tokens)
     }
 }
 
-/// Prompt used to compress history.
 pub fn summarization_prompt(transcript: &[Message]) -> Vec<Message> {
     let mut msgs = vec![Message::system(
         "You compress penetration-testing transcripts. Produce a dense factual summary: \
@@ -171,8 +150,6 @@ mod tests {
         }
     }
 
-    /// What providers insist on: every reply follows the assistant message
-    /// that asked for it.
     fn assert_pairs_are_intact(transcript: &[Message]) {
         let mut expect_reply_for: Option<usize> = None;
         for (i, m) in transcript.iter().enumerate() {
@@ -196,8 +173,7 @@ mod tests {
     fn budget_trimming_never_leaves_a_reply_without_its_request() {
         let mut cw = ContextWindow::new(400, 400, 80);
         cw.push(Message::user("objective"));
-        // The oversized request is the one the budget has to drop, which
-        // lands the cut exactly between it and its reply.
+
         cw.push(Message::assistant_with_calls("call", vec![call("c1")]));
         cw.messages[1].content = "x".repeat(1_800);
         cw.push(Message::tool("c1", "result one"));
@@ -205,7 +181,7 @@ mod tests {
         cw.push(Message::tool("c2", "result two"));
 
         let out = cw.render("system");
-        let transcript = &out[1..]; // past the system prompt
+        let transcript = &out[1..]; 
         assert!(
             !matches!(transcript.first().map(|m| m.role), Some(Role::Tool)),
             "window opens on an orphan reply"
@@ -249,7 +225,7 @@ mod tests {
         cw.apply_summary("discovered port 22 and 80 on 10.0.0.5".into());
         assert!(cw.tokens() < before);
         assert!(cw.summary().is_some());
-        // summary is surfaced as a system message
+        
         let rendered = cw.render("system prompt");
         assert!(rendered[0].content.contains("system prompt"));
         assert!(rendered

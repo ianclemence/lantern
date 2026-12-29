@@ -1,7 +1,4 @@
-//! The seven-question triage gate, shared by the CLI and the agent tool.
-//!
-//! A candidate is not a finding until every question has a concrete answer.
-//! `pass` means eligible to be written as confirmed; it is not proof.
+
 
 use serde::Serialize;
 use serde_json::Value;
@@ -58,7 +55,6 @@ impl Gate {
     }
 }
 
-/// Apply the gate to a candidate object.
 pub fn triage(candidate: &Value) -> Gate {
     let mut answered = Vec::new();
     let mut missing = Vec::new();

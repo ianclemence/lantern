@@ -1,22 +1,4 @@
-//! Goal-directed autonomous assessment.
-//!
-//! The fixed role pipeline answers "what should a researcher, coder and
-//! pentester each do?". This engine answers a different question: "what is the
-//! next smallest intent that advances an open goal?".
-//!
-//! The loop is deliberately closed:
-//!
-//! ```text
-//! decompose goal(s) -> plan intents -> claim + execute one intent per worker
-//!      ^                                      |
-//!      |                                      v
-//!      +----------- facts, assets, findings, proof
-//! ```
-//!
-//! Two graphs preserve the reasoning. The asset graph records what exists; the
-//! exploration graph records what was tried and what it produced. A finding
-//! closes a goal only when the live capture tied to it supports the claim, so a
-//! model cannot turn prose into a proven result.
+
 
 use crate::ctx::AgentCtx;
 use crate::prompts;
@@ -121,7 +103,6 @@ fn aborted(opts: &FlowOptions) -> bool {
         .unwrap_or(false)
 }
 
-/// Take everything the operator typed since the last model call.
 fn drain_steering(shared: &Shared<'_>) -> Vec<String> {
     shared
         .opts
@@ -134,12 +115,6 @@ fn drain_steering(shared: &Shared<'_>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Await a model or tool call while watching the operator's abort flag.
-///
-/// A long provider call is the one place where Esc otherwise looks dead: the
-/// worker only noticed the flag at its next turn boundary, so an abort could
-/// take a minute or more. Dropping the future cancels the in-flight request
-/// instead of waiting for it to finish.
 async fn abortable<F, T>(shared: &Shared<'_>, future: F) -> anyhow::Result<T>
 where
     F: Future<Output = anyhow::Result<T>>,
@@ -171,10 +146,6 @@ async fn auto_chat_class(
     auto_chat_tagged(shared, class, request, None).await
 }
 
-/// `auto_chat_class` with live deltas: when `tag` is set (worker turns),
-/// provider stream events are forwarded as `ModelDelta` progress so the
-/// operator watches the worker's text arrive; planning/validation calls
-/// pass `None` and stay off the transcript.
 async fn auto_chat_tagged(
     shared: &Shared<'_>,
     class: crate::router::CallClass,
@@ -191,8 +162,7 @@ async fn auto_chat_tagged(
             step,
         });
     }
-    // Live steering joins this model call. The line is also written to
-    // cross-role memory so later planners and workers can act on it.
+
     let mut request = request;
     for line in drain_steering(shared) {
         shared.memory.remember("operator", &line).await;
@@ -253,9 +223,6 @@ fn warn(shared: &Shared<'_>, text: impl Into<String>) {
         .push(text);
 }
 
-/// Target-side reachability failures are limitations, not agent warnings.
-/// They still reach the model as a tool error and belong in the report's
-/// limitation facts; the warning list is for the engine and scanner faults.
 fn is_expected_target_failure(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
     [
@@ -297,7 +264,7 @@ fn compact_tool_output(name: &str, out: &lantern_tools::registry::ToolOutput) ->
     if text.len() > TOOL_OUTPUT_CHARS {
         text = lantern_core::text_clip(&text, TOOL_OUTPUT_CHARS / 4);
     }
-    // Traffic ids are evidence pointers: never let the clip eat the last one.
+    
     if let Some(tid) = out.data.get("traffic_id").and_then(Value::as_i64) {
         text.push_str(&format!("\ntraffic_id: {tid}"));
     }
@@ -314,7 +281,7 @@ fn frame(nonce: &str, name: &str, body: &str) -> String {
 
 fn trim_messages(messages: &mut Vec<Message>, budget: usize) {
     let mut total: usize = messages.iter().map(Message::estimate_tokens).sum();
-    let mut drop_at = 1usize; // keep the system message
+    let mut drop_at = 1usize; 
     while total > budget && messages.len() > 2 && drop_at < messages.len() {
         total = total.saturating_sub(messages[drop_at].estimate_tokens());
         drop_at += 1;
@@ -322,8 +289,7 @@ fn trim_messages(messages: &mut Vec<Message>, budget: usize) {
     if drop_at > 1 {
         messages.drain(1..drop_at);
     }
-    // The cut can land between an assistant tool call and its reply. Providers
-    // reject a leading `tool` message whose request was trimmed away.
+
     let orphaned = messages
         .iter()
         .skip(1)
@@ -595,9 +561,6 @@ fn graph_names() -> &'static [&'static str] {
     ]
 }
 
-/// True when every goal is either proven or explicitly abandoned (blocked).
-/// This is the "stop when all goals are answered" condition; an empty goal set
-/// is not answered, because goal decomposition has not run yet.
 fn all_goals_answered(db: &lantern_core::storage::Db, flow_id: &str) -> bool {
     let Ok(goals) = db.goals_for_flow(flow_id) else {
         return false;
@@ -681,8 +644,7 @@ async fn run_goals(shared: &Shared<'_>) -> anyhow::Result<()> {
             }
         }
     }
-    // Do not trust the local counter alone: a rejected `set_goals` call must
-    // still leave the flow with a goal, or the planner has nothing to work on.
+
     if ensure_goal_fallback(&shared.agent.db, shared.flow_id, directive)? {
         warn(
             shared,
@@ -703,24 +665,17 @@ async fn run_goals(shared: &Shared<'_>) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The full operator directive, bounded only at a size no real contract
-/// reaches. The old 250-token clip cut after the first lead, which is why the
-/// 8001/5432 tasks never became goals.
 pub fn directive_for_goals(directive: &str) -> String {
     lantern_core::text_clip(directive, 12_000)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExplicitGoal {
-    /// Token used to decide whether an existing goal already covers it.
+    
     pub key: String,
     pub text: String,
 }
 
-/// Deterministically extract mandatory tasks from the operator directive:
-/// every `host:port` / `:port`, plus named vulnerability classes. This runs in
-/// addition to the model, so a model that summarizes the first sentence cannot
-/// silently drop a named service.
 pub fn explicit_goal_candidates(directive: &str, target: &str) -> Vec<ExplicitGoal> {
     let mut out: Vec<ExplicitGoal> = Vec::new();
     let mut push = |key: String, text: String| {
@@ -774,8 +729,7 @@ pub fn explicit_goal_candidates(directive: &str, target: &str) -> Vec<ExplicitGo
         ("django", "Django debug/configuration disclosure"),
     ];
     for (needle, label) in CLASSES {
-        // Short acronyms must match a whole word: a substring check would make
-        // "source" look like RCE.
+
         let matched = if needle.chars().all(|c| c.is_ascii_alphanumeric()) && needle.len() <= 5 {
             lower
                 .split(|c: char| !c.is_ascii_alphanumeric())
@@ -793,7 +747,6 @@ pub fn explicit_goal_candidates(directive: &str, target: &str) -> Vec<ExplicitGo
     out
 }
 
-/// Which mandatory tasks no stored goal covers yet?
 pub fn missing_explicit_goals(
     existing_goals: &[String],
     directive: &str,
@@ -836,8 +789,6 @@ pub fn missing_explicit_goals(
     out
 }
 
-/// Ensure a flow has at least one stored goal. Returns true when the fallback
-/// was added.
 fn ensure_goal_fallback(
     db: &lantern_core::storage::Db,
     flow_id: &str,
@@ -918,9 +869,6 @@ async fn planner_round(shared: &Shared<'_>, round: usize) -> anyhow::Result<()> 
         }
     }
 
-    // Liveness: a planner that produced no actionable intent must not stall an
-    // open goal. The deterministic fallback is deliberately plain, and the
-    // worker still has to capture evidence before the goal can be proven.
     let existing =
         shared
             .agent
@@ -1023,6 +971,9 @@ async fn run_worker(
         .join("\n");
     let system = format!(
         "{preamble}You execute exactly one intent in a scoped security assessment.\n\
+         You report to the orchestrator through the shared graph: record_fact, \n\
+         record_asset and report_finding ARE your report - anything you do not \n\
+         record is invisible to the team.\n\
          Target: {target}\nScope: {scope}\nGoal: {goal}\nIntent: {intent}\n\
          Constraints:\n{constraints}\n\n\
          Rules:\n\
@@ -1094,8 +1045,7 @@ async fn run_worker(
             warn(shared, "autonomous turn ceiling reached");
             break;
         }
-        // Keep steering in this worker's own history, not just the one call
-        // that happened to drain it, so the intent stays on the new direction.
+
         for line in drain_steering(shared) {
             shared.memory.remember("operator", &line).await;
             emit(shared.opts, "steer", format!("operator: {line}"), true);
@@ -1103,10 +1053,7 @@ async fn run_worker(
         }
         trim_messages(&mut messages, budget);
         let mut defs = shared.agent.registry.defs();
-        // Token discipline: `delegate_task`'s schema is dead weight here
-        // (only the role loop intercepts it; the registry body fails
-        // closed), and gated tools can only error when the grant is off —
-        // ~10% of the per-step schema prefix for zero capability.
+
         defs.retain(|d| d.name != "delegate_task");
         if !shared.opts.offensive {
             let registry = &shared.agent.registry;
@@ -1118,8 +1065,7 @@ async fn run_worker(
             });
         }
         if !shared.opts.interactive {
-            // `ask_operator` cannot answer in chat; leaving it in the schema
-            // just burns a turn and records a scope limitation.
+
             defs.retain(|d| d.name != "ask_operator");
         }
         defs.extend(worker_tools());
@@ -1160,9 +1106,7 @@ async fn run_worker(
             if call.name == "memory_search" {
                 memory_searches += 1;
                 if memory_searches > 1 {
-                    // Code-enforced cap (prompt rule alone was ignored in
-                    // live runs: 31 calls in one flow). The briefing above
-                    // already carries the relevant memory rows.
+
                     messages.push(Message::tool(
                         &call.id,
                         frame(
@@ -1257,8 +1201,7 @@ async fn run_worker(
             }
         }
         if turn + 1 == shared.opts.intent_turns && stats.facts == 0 && stats.findings == 0 {
-            // A turn limit with evidence is a partial success, not a warning.
-            // Only an intent that produced nothing earns the warning.
+
             warn(
                 shared,
                 format!("{worker}: intent reached its turn limit without evidence"),
@@ -1370,10 +1313,7 @@ fn fact_items(args: &Value) -> Vec<Value> {
 }
 
 #[allow(clippy::ptr_arg)]
-/// Deterministically record the low-severity gap that a 200 response is
-/// missing MIME-sniffing, referrer, or permissions headers. The model routinely
-/// records this as a fact but forgets to file a finding; the traffic id makes
-/// it evidence-backed and merges with any later probe of the same asset.
+
 async fn record_missing_header_finding(
     shared: &Shared<'_>,
     intent: Option<&ExplorationNode>,
@@ -1478,8 +1418,7 @@ async fn handle_graph_call(
                 .filter(|g| g.status == "open")
                 .map(|g| g.id)
                 .collect();
-            // Read the existing intents once, and add each accepted title to
-            // the set so a batch cannot duplicate itself either.
+
             let mut existing: std::collections::HashSet<String> = db
                 .nodes_for_flow(shared.flow_id, Some("intent"), None, 500)
                 .unwrap_or_default()
@@ -1698,11 +1637,7 @@ async fn handle_graph_call(
                     ids.push(*last);
                 }
             }
-            // A finding is proved by the smallest exchange set that supports
-            // it, not every capture a worker happened to make. Keep only
-            // same-flow exchanges whose host matches the finding asset, and
-            // cap the binding so a confused model cannot attach a whole
-            // session's traffic to one finding.
+
             let asset_host = lantern_core::storage::graph::host_of(&asset).to_ascii_lowercase();
             for id in ids {
                 if refs.len() >= 5 {
@@ -1746,7 +1681,7 @@ async fn handle_graph_call(
                     .map(|c| c.to_ascii_lowercase())
                     .collect::<String>()
             };
-            // Normalize each existing title once, not once per comparison.
+            
             let existing: std::collections::HashMap<(String, String), i64> = db
                 .finding_keys_for_flow(shared.flow_id)
                 .unwrap_or_default()
@@ -1756,10 +1691,7 @@ async fn handle_graph_call(
                     let key = class
                         .map(str::to_string)
                         .unwrap_or_else(|| normalized(&title));
-                    // Classified issues dedupe by apex domain (one
-                    // missing-headers finding per registrable domain, not
-                    // per sibling hostname); unclassified titles keep the
-                    // exact-asset key.
+
                     let scope_key = if class.is_some() {
                         apex_key(&asset)
                     } else {
@@ -1901,9 +1833,6 @@ const LIMITATION_MARKERS: &[&str] = &[
     "no evidence",
 ];
 
-/// A fact that records why a test could not run is never evidence that the
-/// security property holds. This is the fail-closed filter the first full run
-/// exposed: a scope-gate refusal once "proved" the unauthenticated-access goal.
 fn is_limitation(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     LIMITATION_MARKERS
@@ -1911,9 +1840,6 @@ fn is_limitation(text: &str) -> bool {
         .any(|marker| lower.contains(marker))
 }
 
-/// How strongly a fact speaks to a goal. The groups encode the positive
-/// evidence required for the common goal classes; a generic two-word overlap
-/// is only the fallback. Zero means "not evidence".
 fn goal_class(goal: &str) -> &'static str {
     let g = goal.to_ascii_lowercase();
     let has = |terms: &[&str]| terms.iter().any(|t| g.contains(t));
@@ -1977,9 +1903,7 @@ fn positive_score(goal: &str, fact: &str) -> usize {
     };
     let overlap = words(&goal).intersection(&words(&fact)).count();
     let class = goal_class(&goal);
-    // For an unclassified goal, a generic one-word overlap is not evidence.
-    // A classified goal may be proven by its own evidence group even when the
-    // sentences share only the target name (a port fact and a port goal).
+
     if class == "all" && overlap < 2 {
         return 0;
     }
@@ -2170,9 +2094,7 @@ fn positive_score(goal: &str, fact: &str) -> usize {
     ];
     let mut best = 0usize;
     for (group_class, goal_terms, fact_terms) in groups {
-        // Only the group that matches the goal's own class may prove it. A
-        // TLS fact must never prove a port-inventory goal just because both
-        // mention the word "protocol".
+
         if class != "all" && *group_class != class {
             continue;
         }
@@ -2184,14 +2106,10 @@ fn positive_score(goal: &str, fact: &str) -> usize {
             best = best.max(score);
         }
     }
-    // A group-specific match and a plain word overlap can both be real. The
-    // higher one wins; neither alone is enough to cross the proof threshold.
+
     best.max(overlap)
 }
 
-/// The only fact text that may prove a goal: not a limitation, and specific
-/// enough to the goal's property. Returning `None` keeps both the automatic
-/// proof pass and the explicit `prove_goal` tool on the same rule.
 fn proof_score(goal: &str, fact: &str) -> Option<usize> {
     if is_limitation(fact) {
         return None;
@@ -2200,9 +2118,6 @@ fn proof_score(goal: &str, fact: &str) -> Option<usize> {
     (score >= 2).then_some(score)
 }
 
-/// Normalized intent identity for planner dedup: case, punctuation, and
-/// whitespace do not make a new intent. Host and path text is preserved, so
-/// `check /a on host1` and `check /a on host2` remain distinct.
 pub fn intent_key(summary: &str) -> String {
     let mut out = String::new();
     let mut last_space = false;
@@ -2218,13 +2133,6 @@ pub fn intent_key(summary: &str) -> String {
     out.trim().to_string()
 }
 
-/// Collapse title variants that describe the same deterministic issue. The
-/// model often words a missing-header finding differently on each host; the
-/// stored key must be the issue class, not the sentence.
-/// Registrable-domain key for class-based dedupe: `www.example.com`,
-/// `mail.example.co.tz` and the apex share one key, so the same classified
-/// issue (e.g. missing security headers) reported per sibling host merges
-/// into a single finding instead of one copy per hostname.
 fn apex_key(asset: &str) -> String {
     let host = lantern_core::storage::graph::host_of(asset);
     let labels: Vec<&str> = host.split('.').filter(|l| !l.is_empty()).collect();
@@ -2329,9 +2237,7 @@ fn prove_goal(shared: &Shared<'_>, goal_id: i64, evidence_id: i64, reason: &str)
                 return "proof refused: the finding has no bound captured traffic matching its asset"
                     .into();
             }
-            // Live traffic proves the finding exists; it does not make the
-            // finding relevant to this goal. A missing-header row cannot
-            // prove a subdomain, takeover, or authorization goal.
+
             if proof_score(&goal.text, &finding.title).is_none() {
                 return "proof refused: the finding does not support this goal's property".into();
             }
@@ -2386,12 +2292,6 @@ fn prove_goal(shared: &Shared<'_>, goal_id: i64, evidence_id: i64, reason: &str)
     }
 }
 
-/// A finding that a worker produced under a goal, with live captured traffic
-/// and a title that speaks to the goal's property, is direct evidence for that
-/// goal. This closes the gap where a planner stops before its final judgement
-/// round; it never proves anything without a bound live capture, never proves
-/// from a dismissed finding, and never lets an unrelated finding (a missing
-/// header, say) prove a subdomain or authorization goal.
 fn auto_prove_evidenced_goals(shared: &Shared<'_>) {
     let db = &shared.agent.db;
     let Ok(goals) = db.goals_for_flow(shared.flow_id) else {
@@ -2426,8 +2326,7 @@ fn auto_prove_evidenced_goals(shared: &Shared<'_>) {
                 }
             }
             if node.kind == "fact" {
-                // A limitation explains why nothing was tested; it is never
-                // evidence that the property holds.
+
                 if is_limitation(&node.title) {
                     continue;
                 }
@@ -2442,8 +2341,7 @@ fn auto_prove_evidenced_goals(shared: &Shared<'_>) {
                     .map(|t| t.flow_id == shared.flow_id)
                     .unwrap_or(false);
                 if observed && matches!(source, Some("tool_output" | "operator_input")) && traffic {
-                    // The fact must speak to the goal's specific property, not
-                    // merely mention the target or a generic word.
+
                     if let Some(score) = proof_score(&goal.text, &node.title) {
                         if best_fact.map(|(best, _)| score > best).unwrap_or(true) {
                             best_fact = Some((score, node.id));
@@ -2557,7 +2455,6 @@ async fn final_proof_round(shared: &Shared<'_>) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Run the autonomous goal/intent loop for one flow.
 pub async fn run(
     agent: &AgentCtx,
     flow_id: &str,
@@ -2593,7 +2490,6 @@ pub async fn run(
         warnings: Mutex::new(Vec::new()),
     };
 
-    // Asset graph: the target itself is the first anchor.
     let host = lantern_core::storage::graph::host_of(target);
     let (kind, value) = if target.contains("://") {
         ("url", target.to_string())
@@ -2612,8 +2508,6 @@ pub async fn run(
             .upsert_asset(flow_id, "host", &host, Some(root.id), &json!({}), "seed")?;
     }
 
-    // Goal decomposition. A resumed flow already has goals; re-running the
-    // decomposer would duplicate them and invalidate the checkpoint.
     let existing_goals = agent.db.goals_for_flow(flow_id)?;
     if existing_goals.is_empty() {
         emit(opts, "goal", "decomposing the instruction into goals", true);
@@ -2636,10 +2530,7 @@ pub async fn run(
     }
 
     let mut intents_done = 0usize;
-    // `--rounds` is a base, not a completion verdict. While goals remain open,
-    // keep planning/working up to 4x the base, then report `partial`. Two
-    // consecutive rounds with no new fact, finding, or completed intent stop
-    // the extension so a stuck planner cannot burn the whole budget.
+
     let base_rounds = opts.rounds.max(1);
     let hard_rounds = base_rounds.saturating_mul(4);
     let mut no_progress = 0usize;
@@ -2674,9 +2565,7 @@ pub async fn run(
                 break;
             }
             if crate::router::is_provider_exhausted(&format!("{e:#}")) {
-                // Provider billing/quota is exhausted: retrying cannot help,
-                // and failing here would discard every recorded finding.
-                // Stop planning and finish with the evidence on record.
+
                 warn(
                     &shared,
                     format!(
@@ -2697,8 +2586,6 @@ pub async fn run(
             break;
         }
 
-        // Adaptive workers: never start more workers than there are open
-        // intents, and collapse to one when the frontier is nearly drained.
         let open_intents = agent
             .db
             .nodes_for_flow(flow_id, Some("intent"), Some("open"), 1_000)?
@@ -2719,9 +2606,7 @@ pub async fn run(
             }
         }
         if claimed.is_empty() {
-            // A round that could claim no intent executed nothing. Count it
-            // as a no-progress round instead of breaking immediately, so two
-            // stalled rounds stop the extension with a recorded reason.
+
             no_progress += 1;
             emit(
                 opts,
@@ -2760,16 +2645,13 @@ pub async fn run(
                 Ok(s) if s.ok => intents_done += 1,
                 Ok(_) => {}
                 Err(e) if aborted(opts) => {
-                    // The operator stopped the flow; the cancelled model or
-                    // tool call is not a worker failure.
+
                     let _ = e;
                 }
                 Err(e) => warn(&shared, format!("worker failed: {e:#}")),
             }
         }
-        // Progress means a new fact, a new finding, a completed intent, or an
-        // explicit dry-run completion recorded against the intent node itself
-        // (the worker marks the node done without writing a fact node).
+
         let done_intents = agent
             .db
             .nodes_for_flow(flow_id, Some("intent"), Some("done"), 1_000)?
@@ -3380,7 +3262,7 @@ mod tests {
         assert!(out.goals_total >= 2, "{out:?}");
         assert!(!agent.db.assets_for_flow(&flow).unwrap().is_empty());
         assert!(out.summary.contains("goal(s)"));
-        // 0.2.1: a scripted goal names the target, not the prompt.
+        
         let goals = agent.db.goals_for_flow(&flow).unwrap();
         assert!(
             goals.iter().any(|g| g.text.contains("example.com")),
@@ -3408,8 +3290,6 @@ mod tests {
         }
     }
 
-    /// 0.2.0: the same normalized title on the same asset is one finding; a
-    /// second report binds its new exchange instead of making a second row.
     #[tokio::test]
     async fn duplicate_findings_merge_and_bind_new_evidence() {
         let root = std::env::temp_dir().join(format!(
@@ -3488,9 +3368,7 @@ mod tests {
 
     #[tokio::test]
     async fn sibling_hosts_merge_classified_findings_by_apex() {
-        // Observed live: 17 copies of "Missing HTTP security headers", one
-        // per sibling hostname. Classified issues must merge by registrable
-        // domain (co.tz-aware), binding the new traffic to the one finding.
+
         let root = std::env::temp_dir().join(format!(
             "lantern-dupapex-{}-{}",
             std::process::id(),
@@ -4097,9 +3975,6 @@ mod tests {
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(256))]
 
-        /// A limitation is never proof, whatever goal it is compared with. If
-        /// `proof_score` accepts a fact at all, the fact must not contain a
-        /// limitation marker and the score must meet the positive threshold.
         #[test]
         fn a_limitation_never_scores_as_proof(
             goal in ".{0,300}",
@@ -4114,9 +3989,6 @@ mod tests {
             }
         }
 
-        /// The budget cut may drop an assistant tool call, but it must never
-        /// leave the matching `tool` reply behind. Checked for every prefix of
-        /// a generated conversation, with a range of budgets.
         #[test]
         fn every_budget_cut_keeps_tool_pairs(
             pairs in 0usize..12,
@@ -4229,9 +4101,7 @@ mod no_progress_tests {
     async fn a_loop_with_no_progress_stops_after_two_rounds() {
         let root = std::env::temp_dir().join(format!("lantern-noprogress-{}", std::process::id()));
         let agent = dry_agent(&root);
-        // One goal that no dry-run intent can advance: the planner recycles
-        // the same intent, the fact count never moves, and the loop must
-        // recognise two no-progress rounds instead of burning the 4x budget.
+
         agent
             .db
             .add_goal("flw_np", "Inspect TLS negotiation", 5)

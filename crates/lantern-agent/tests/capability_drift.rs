@@ -1,11 +1,4 @@
-//! Drift guards between what the model is told, what every role points at, and
-//! what the registry actually ships.
-//!
-//! The failure this prevents is silent: a tool lands in `registry.rs`, but
-//! `prompts.rs` keeps telling the model the capability does not exist, so the
-//! model either skips a real check or describes one it never ran. A role's
-//! `focus` list can also name a tool that no longer exists, which the runtime
-//! silently drops from the function schemas.
+
 
 use lantern_agent::intent::EngagementProfile;
 use lantern_agent::prompts::engagement_addendum;
@@ -15,9 +8,6 @@ use lantern_tools::registry::Registry;
 use lantern_tools::tools::host::host_tool_names;
 use std::collections::HashSet;
 
-/// Native tool names plus every host tool name, regardless of the operator's
-/// allowlist. Host tools are only registered when allowlisted, but a role may
-/// legitimately focus on one that the current config has not enabled.
 fn valid_tool_names() -> HashSet<String> {
     let config = Config::load().expect("config loads");
     let registry = Registry::new(&config).expect("registry builds");
@@ -53,9 +43,6 @@ fn prompts_do_not_deny_registered_capabilities() {
     let web = engagement_addendum(EngagementProfile::WebApp);
     let api = engagement_addendum(EngagementProfile::Api);
 
-    // `api_schema_scan` and `graphql_introspect` are registered, so no prompt
-    // may claim they do not exist. Case-insensitive and substring based: the
-    // exact phrasing has changed before and will change again.
     for text in [web, api] {
         let lower = text.to_ascii_lowercase();
         for false_claim in [
@@ -77,8 +64,6 @@ fn prompts_do_not_deny_registered_capabilities() {
         }
     }
 
-    // The addenda should name the tools that do exist, and keep stating the
-    // gap that is still real.
     assert!(
         web.contains("api_schema_scan"),
         "web addendum omits api_schema_scan"
@@ -126,7 +111,7 @@ fn is_snake_identifier(token: &str) -> bool {
 #[test]
 fn capability_matrix_only_names_real_tools() {
     let valid = valid_tool_names();
-    // External binaries and non-tool identifiers the matrix names in prose.
+    
     let external: HashSet<&str> = [
         "dnsx",
         "feroxbuster",

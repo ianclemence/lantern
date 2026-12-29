@@ -1,11 +1,4 @@
-//! Offline computation for the coder role: a Python script, run once, with no
-//! way out. The script is data written to a file; the binary and its argv are
-//! fixed by this code, so the model never names a program or a flag.
-//!
-//! Isolation is bubblewrap: the network namespace is empty (nothing to reach)
-//! and the filesystem is mounted read-only except a scratch `/tmp`, so a
-//! script cannot touch a target or rewrite anything on the host. rlimits,
-//! the timeout, the output cap and the audit row all come from `exec`.
+
 
 use crate::ctx::ToolCtx;
 use crate::exec::{self, ExecRequest};
@@ -14,9 +7,8 @@ use serde_json::json;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-/// Largest script we will store as an artifact or hand to the sandbox.
 const MAX_CODE_BYTES: usize = 20_000;
-/// Script files are named `code_<epoch>_<seq>.py` so two runs never collide.
+
 static SEQ: AtomicU32 = AtomicU32::new(0);
 
 pub struct CodeRun;
@@ -70,8 +62,6 @@ impl Tool for CodeRun {
                 );
             }
 
-            // The script is stored as an artifact (budget-tracked, retained with
-            // the flow) and only ever read by the sandbox.
             let name = format!(
                 "code_{}_{}.py",
                 lantern_core::timeutil::now(),
@@ -81,7 +71,6 @@ impl Tool for CodeRun {
             let script = path.display().to_string();
             let cwd = ctx.workdir.display().to_string();
 
-            // Fixed argv: the model supplied only the file contents.
             let args: Vec<String> = vec![
                 "--unshare-net".into(),
                 "--die-with-parent".into(),
@@ -163,14 +152,8 @@ mod tests {
     use crate::tools::test_ctx;
     use serde_json::json;
 
-    /// Skip when the sandbox launcher is not installed: the tool must fail
-    /// closed rather than run unprotected, and on such hosts the honest
-    /// behaviour to assert is that refusal.
     fn have_sandbox(ctx: &ToolCtx) -> bool {
-        // The launcher being installed is not enough: unprivileged user
-        // namespaces can still be disabled on the host, in which case bwrap
-        // cannot isolate anything. Probe with a trivial command and skip when
-        // it cannot start.
+
         if exec::resolve_binary("bwrap", &ctx.config.restricted_path, &ctx.config.allowlist)
             .is_err()
         {
@@ -181,9 +164,7 @@ mod tests {
         else {
             return false;
         };
-        // Run the exact sandbox command the tool uses, with a trivial
-        // program in place of python. If bwrap cannot create its namespaces
-        // here, sandbox tests cannot run on this host and are skipped.
+
         let out = std::process::Command::new(&path)
             .args([
                 "--unshare-net",
@@ -204,7 +185,7 @@ mod tests {
                     eprintln!("bwrap cannot create namespaces here; skipping sandbox test: {err}");
                     false
                 } else {
-                    // A different failure is a real one; let the test fail.
+                    
                     true
                 }
             }
@@ -212,10 +193,6 @@ mod tests {
         }
     }
 
-    /// A probe that proves whether the real sandbox command can start here.
-    /// The tool's argv is `--unshare-net --die-with-parent --ro-bind / / ...`;
-    /// bwrap may refuse namespaces under concurrency on some hosts even when
-    /// a single invocation works, so the test runs the same shape once.
     async fn probe_sandbox(ctx: &ToolCtx) -> bool {
         if !have_sandbox(ctx) {
             return false;
@@ -259,10 +236,8 @@ mod tests {
         assert_eq!(out.data["exit_code"], 0);
         assert!(out.summary.contains("45"), "{}", out.summary);
 
-        // The flow directory is the one writable place.
         assert!(ctx.workdir.join("scratch.txt").exists());
 
-        // The script is retained with the flow, budget-tracked.
         let script = out.data["script"].as_str().expect("script name");
         assert!(ctx.artifact_dir().join(script).exists(), "{script}");
     }
@@ -274,7 +249,6 @@ mod tests {
             return;
         }
 
-        // No route exists inside the empty network namespace.
         let out = CodeRun
             .execute(
                 json!({"code":
@@ -294,7 +268,6 @@ mod tests {
             out.data["stderr"]
         );
 
-        // The host filesystem is mounted read-only.
         let out = CodeRun
             .execute(
                 json!({"code": "open('/etc/lantern_probe', 'w').write('x')"}),
@@ -325,7 +298,6 @@ mod tests {
             .unwrap_err();
         assert!(err.to_string().contains("cap"), "got: {err}");
 
-        // Nothing was written for a rejected script.
         let leftovers = std::fs::read_dir(ctx.artifact_dir())
             .map(|d| d.count())
             .unwrap_or(0);

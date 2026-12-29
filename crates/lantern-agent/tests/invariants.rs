@@ -1,6 +1,4 @@
-//! Property tests for intent parsing, finding extraction, and reports.
-//!
-//! See `docs/INVARIANTS.md` for the fix-to-invariant map.
+
 
 use lantern_agent::findings;
 use lantern_agent::intent::{infer_target, parse_intent, resolve_offensive, MAX_ROLE_STEP_BOOST};
@@ -15,8 +13,6 @@ use serde_json::json;
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
 
-    /// The inferred scope must always contain the inferred target; otherwise
-    /// the first tool call would reject the very target the command named.
     #[test]
     fn inferred_scope_always_contains_the_target(text in ".{0,200}") {
         if let Some(t) = infer_target(&text) {
@@ -33,7 +29,6 @@ proptest! {
         }
     }
 
-    /// Deterministic intent: the same words always produce the same decisions.
     #[test]
     fn parse_intent_is_deterministic(text in ".{0,500}") {
         let a = parse_intent(&text);
@@ -47,8 +42,6 @@ proptest! {
         prop_assert_eq!(a.step_boosts(), b.step_boosts());
     }
 
-    /// A restraint wins over the flag; a request for active testing without
-    /// the flag stays defensive; otherwise the flag decides.
     #[test]
     fn offensive_resolution_is_monotone(text in ".{0,500}", flag: bool) {
         let intent = parse_intent(&text);
@@ -64,7 +57,6 @@ proptest! {
         }
     }
 
-    /// Vocabulary can raise a role's budget, never without bound.
     #[test]
     fn step_boosts_are_bounded_and_unique(text in ".{0,1000}") {
         let boosts = parse_intent(&text).step_boosts();
@@ -77,15 +69,12 @@ proptest! {
         }
     }
 
-    /// Extraction is total: arbitrary text never panics, and every finding it
-    /// returns is bounded and in the stored vocabulary.
     #[test]
     fn extraction_is_total_and_bounded(text in ".{0,4000}") {
         let out = findings::extract(&text);
         for f in out {
             prop_assert!(!f.title.is_empty() || !f.description.is_empty());
-            // `text_clip(_, n)` bounds the kept tail to n*4 bytes and adds a
-            // short truncation marker; the bound is bytes, not characters.
+
             prop_assert!(f.title.len() <= 260);
             prop_assert!(f.description.len() <= 420);
             prop_assert!(["critical", "high", "medium", "low", "info"].contains(&f.severity.as_str()));
@@ -95,8 +84,6 @@ proptest! {
         }
     }
 
-    /// A text without the word "finding" cannot produce a finding; an empty
-    /// JSON findings array produces none.
     #[test]
     fn extraction_never_invents(text in "[^fF]{0,2000}") {
         prop_assert!(findings::extract(&text).is_empty());
@@ -104,8 +91,6 @@ proptest! {
         prop_assert!(findings::extract(empty).is_empty());
     }
 
-    /// Event classification is total: every level/message pair returns either
-    /// a limitation, an engine warning, or nothing, and never panics.
     #[test]
     fn event_classification_is_total(
         level in "(info|warn|error|debug|trace)",
@@ -117,15 +102,12 @@ proptest! {
         }
     }
 
-    /// Planner dedup is stable under its own normalization.
     #[test]
     fn intent_key_is_idempotent(text in ".{0,300}") {
         let once = lantern_agent::autonomy::intent_key(&text);
         prop_assert_eq!(lantern_agent::autonomy::intent_key(&once), once);
     }
 
-    /// Mandatory-goal extraction never emits the same key twice, however many
-    /// times a service or class is named.
     #[test]
     fn explicit_goals_are_unique(text in ".{0,2000}") {
         let goals = lantern_agent::autonomy::explicit_goal_candidates(&text, "example.com");
@@ -192,8 +174,6 @@ fn finding(title: &str, asset: &str) -> NewFinding {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(32))]
 
-    /// A report contains every finding it was given, every bound exchange,
-    /// and every retest, and an empty flow says so instead of pretending.
     #[test]
     fn report_is_complete(
         count in 0usize..12,
@@ -242,8 +222,6 @@ proptest! {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    /// A published report lands under the configured root and can be written
-    /// more than once without corrupting the file.
     #[test]
     fn report_write_is_repeatable(count in 0usize..5) {
         let (db, root) = db("write");

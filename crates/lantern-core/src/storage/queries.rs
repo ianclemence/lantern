@@ -1,5 +1,4 @@
-//! Data access. Every statement is parameterised; no string interpolation of
-//! user or model supplied values ever reaches SQL.
+
 
 use super::models::*;
 use super::{cosine, decode_embedding, encode_embedding, Db};
@@ -30,8 +29,6 @@ impl Db {
     ) -> Result<Option<T>> {
         self.with(|c| Ok(c.query_row(sql, params, map).optional()?))
     }
-
-    // ---------------------------------------------------------------- flows
 
     pub fn create_flow(
         &self,
@@ -96,13 +93,6 @@ impl Db {
         })
     }
 
-    /// Mark flows a previous process left in `running`.
-    ///
-    /// A flow is only `running` while its process is alive; if the terminal is
-    /// closed or the process is killed before the abort path can run, the row
-    /// would otherwise stay `running` forever and make `lantern flows` lie.
-    /// The interactive UI calls this once at startup, when no flow can still
-    /// be live.
     pub fn abandon_interrupted_flows(&self) -> Result<usize> {
         let ids: Vec<String> = self.with(|c| {
             let mut st = c.prepare("SELECT id FROM flows WHERE status = 'running'")?;
@@ -111,8 +101,7 @@ impl Db {
         })?;
         for id in &ids {
             self.set_flow_status(id, "aborted")?;
-            // An intent claimed by the dead process must not stay `running` in
-            // the exploration graph.
+
             self.with(|c| {
                 c.execute(
                     "UPDATE exploration_nodes SET state = 'blocked', updated_at = ?1
@@ -133,8 +122,6 @@ impl Db {
         Ok(ids.len())
     }
 
-    /// Merge one key into a flow's options, leaving the rest (offensive,
-    /// roles, dry_run) alone.
     fn update_flow_options(
         &self,
         id: &str,
@@ -157,8 +144,6 @@ impl Db {
         })
     }
 
-    /// Record the counters the report quotes: model steps and tool
-    /// invocations.
     pub fn set_flow_stats(&self, id: &str, steps: usize, tool_calls: usize) -> Result<()> {
         self.update_flow_options(id, |options| {
             options["steps"] = serde_json::json!(steps);
@@ -166,18 +151,12 @@ impl Db {
         })
     }
 
-    /// Record what the flow spent: billed tokens and how hard the context
-    /// budget was pushed, in one object under `options.footprint`. A flow from
-    /// before the measurement existed has no key at all rather than zeroes, so
-    /// the report can tell "nothing measured" from "nothing spent".
     pub fn set_flow_footprint(&self, id: &str, footprint: &serde_json::Value) -> Result<()> {
         self.update_flow_options(id, |options| {
             options["footprint"] = footprint.clone();
         })
     }
 
-    /// Persist the supervisor's last completed phase for a flow. Upsert: a
-    /// resumed run overwrites the checkpoint instead of appending.
     pub fn save_flow_checkpoint(
         &self,
         flow_id: &str,
@@ -232,9 +211,6 @@ impl Db {
         })
     }
 
-    /// Strict-evidence gate: an `open` finding with no captured traffic bound
-    /// to it is not proof. Downgrade it to `needs-review` so the report cannot
-    /// present an unsupported claim as confirmed. Returns how many changed.
     pub fn mark_unverified_findings_needs_review(&self, flow_id: &str) -> Result<usize> {
         self.with(|c| {
             Ok(c.execute(
@@ -247,8 +223,6 @@ impl Db {
         })
     }
 
-    /// A replay confirmed this finding: record the judge note without changing
-    /// the status (`open` stays `open`).
     pub fn mark_finding_reproduced(&self, id: i64, note: &str) -> Result<()> {
         self.with(|c| {
             c.execute(
@@ -259,8 +233,6 @@ impl Db {
         })
     }
 
-    /// A replay did not reproduce: the finding needs a human before it can be
-    /// presented as confirmed.
     pub fn mark_finding_needs_review(&self, id: i64, note: &str) -> Result<()> {
         self.with(|c| {
             c.execute(
@@ -270,8 +242,6 @@ impl Db {
             Ok(())
         })
     }
-
-    // ---------------------------------------------------------------- tasks
 
     pub fn insert_task(
         &self,
@@ -352,8 +322,6 @@ impl Db {
         })
     }
 
-    // --------------------------------------------------------------- events
-
     pub fn add_event(
         &self,
         flow_id: Option<&str>,
@@ -400,8 +368,6 @@ impl Db {
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
         })
     }
-
-    // ------------------------------------------------------------- commands
 
     pub fn add_command(&self, c: &CommandRow) -> Result<i64> {
         self.with(|conn| {
@@ -468,8 +434,6 @@ impl Db {
         })
     }
 
-    // ------------------------------------------------------------ findings
-
     pub fn add_finding(&self, flow_id: &str, f: &NewFinding) -> Result<i64> {
         self.with(|c| {
             c.execute(
@@ -528,8 +492,6 @@ impl Db {
         })
     }
 
-    /// `(id, title, asset)` only. Duplicate detection needs no body,
-    /// remediation, or evidence, and the full rows are expensive to build.
     pub fn finding_keys_for_flow(
         &self,
         flow_id: &str,
@@ -570,7 +532,6 @@ impl Db {
         })
     }
 
-    /// Record the reflector's judgement (confidence 0..1 and judge label).
     pub fn judge_finding(&self, id: i64, judge: &str, confidence: f64) -> Result<()> {
         self.with(|c| {
             c.execute(
@@ -580,8 +541,6 @@ impl Db {
             Ok(())
         })
     }
-
-    // ----------------------------------------------------------- artifacts
 
     pub fn add_artifact(
         &self,
@@ -664,13 +623,6 @@ impl Db {
         })
     }
 
-    /// Every row this flow owns across every table, plus the artifact rows
-    /// (so the caller can also remove the files they point at - the
-    /// database has no idea those files exist). Atomic: either every row
-    /// across every table is gone, or (on any error) none of them are -
-    /// `with` only hands out a shared `&Connection`, not a `&mut` one, so
-    /// this uses a raw `BEGIN`/`COMMIT`/`ROLLBACK` rather than
-    /// `rusqlite::Transaction`, which needs `&mut`.
     pub fn delete_flow(&self, flow_id: &str) -> Result<Option<DeleteSummary>> {
         self.with(|c| {
             if c.query_row("SELECT 1 FROM flows WHERE id=?1", params![flow_id], |_| {
@@ -682,11 +634,6 @@ impl Db {
                 return Ok(None);
             }
 
-            // Delete every child explicitly with foreign keys suspended for
-            // this connection. SQLite's cascading delete checks each child row
-            // one at a time; on a 10k-exchange flow that was ~170 ms. The
-            // explicit order below is the same dependency order the cascade
-            // uses, and the transaction restores the pragma on every path.
             let artifacts: Vec<ArtifactRow> = {
                 let mut st = c.prepare(
                     "SELECT id, flow_id, kind, path, bytes, created_at, expires_at, compressed
@@ -698,8 +645,7 @@ impl Db {
             c.execute("PRAGMA foreign_keys=OFF", [])?;
             c.execute("BEGIN", [])?;
             let result = (|| -> rusqlite::Result<(usize, usize)> {
-                // Link tables first, then findings/traffic/nodes/assets, then
-                // goals/constraints/tasks, then the flow row.
+
                 c.execute(
                     "DELETE FROM finding_traffic
                      WHERE finding_id IN (SELECT id FROM findings WHERE flow_id=?1)",
@@ -771,8 +717,6 @@ impl Db {
             }
         })
     }
-
-    // ------------------------------------------------------------ sessions
 
     fn session_from_row(r: &Row<'_>) -> rusqlite::Result<SessionRow> {
         Ok(SessionRow {
@@ -883,12 +827,6 @@ impl Db {
         self.with(|c| Ok(c.query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))?))
     }
 
-    // -------------------------------------------------------------- memory
-
-    /// Insert an L1 memory, or bump an existing near-identical one. Dedup is
-    /// exact after normalisation (trimmed, case-folded, whitespace collapsed):
-    /// the LLM extractor has its own semantic dedup pass, this is the cheap
-    /// guard that keeps repeated tool summaries from flooding the store.
     #[allow(clippy::too_many_arguments)]
     pub fn memory_add_full(
         &self,
@@ -943,7 +881,6 @@ impl Db {
         })
     }
 
-    /// Backwards-compatible insertion used by callers that only have a note.
     pub fn memory_add(
         &self,
         scope: &str,
@@ -972,7 +909,6 @@ impl Db {
     const MEMORY_COLUMNS: &'static str =
         "m.id, m.scope, m.kind, m.text, m.hits, m.created_at, m.priority, m.scene, m.updated_at";
 
-    /// Keyword (FTS5, `LIKE` fallback) search over memory.
     pub fn memory_keyword(&self, scope: &str, query: &str, limit: i64) -> Result<Vec<MemoryRow>> {
         let tokens: Vec<String> = query
             .split(|c: char| !c.is_alphanumeric())
@@ -1002,7 +938,6 @@ impl Db {
             }
         }
 
-        // FTS5 unavailable or no match: plain substring search (still bounded).
         let like = format!("%{}%", query.replace('%', "").replace('_', ""));
         self.with(|c| {
             let mut st = c.prepare(&format!(
@@ -1016,11 +951,6 @@ impl Db {
         })
     }
 
-    /// Vector search over the same rows; returns cosine scores.
-    ///
-    /// Only `id` and the embedding blob are read while scoring. Deserializing
-    /// the text and metadata of every row made recall allocate the whole
-    /// scope just to throw all but `limit` rows away.
     pub fn memory_vector(
         &self,
         scope: &str,
@@ -1051,7 +981,7 @@ impl Db {
             Ok(out)
         })?;
         if scored.len() > limit {
-            // Keep the best `limit` without sorting the whole scope.
+            
             scored.select_nth_unstable_by(limit - 1, |a, b| {
                 b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal)
             });
@@ -1088,11 +1018,6 @@ impl Db {
         Ok(rows)
     }
 
-    /// Hybrid retrieval: keyword and vector lists fused with Reciprocal Rank
-    /// Fusion (the same rank-fusion rule the layered-memory design uses),
-    /// then a small priority and recency lift so a durable, important memory
-    /// outranks a recent trivial one at equal textual relevance. An empty
-    /// query falls back to the highest-priority recent records.
     pub fn memory_search(
         &self,
         scope: &str,
@@ -1141,9 +1066,6 @@ impl Db {
         Ok(out)
     }
 
-    /// Remove every memory layer in one scope. Returns the L1 rows removed.
-    /// FTS is a separate table keyed by rowid, so it is cleaned in the same
-    /// statement batch before the rows disappear.
     pub fn memory_forget(&self, scope: &str) -> Result<usize> {
         self.with(|c| {
             c.execute(
@@ -1165,7 +1087,6 @@ impl Db {
         })
     }
 
-    /// Every L1 row, newest first, for export and the CLI list view.
     pub fn memory_all(&self, limit: i64) -> Result<Vec<MemoryRow>> {
         self.with(|c| {
             let mut st = c.prepare(&format!(
@@ -1177,7 +1098,6 @@ impl Db {
         })
     }
 
-    /// Highest-priority recent memories, used when there is no query.
     pub fn memory_recent(&self, scope: &str, limit: i64) -> Result<Vec<MemoryRow>> {
         self.with(|c| {
             let mut st = c.prepare(&format!(
@@ -1212,7 +1132,6 @@ impl Db {
         })
     }
 
-    /// L0: append one raw observation.
     pub fn memory_l0_add(
         &self,
         scope: &str,
@@ -1230,7 +1149,6 @@ impl Db {
         })
     }
 
-    /// L0 rows after a cursor, oldest first.
     pub fn memory_l0_after(&self, scope: &str, after_id: i64, limit: i64) -> Result<Vec<L0Row>> {
         self.with(|c| {
             let mut st = c.prepare(
@@ -1262,7 +1180,6 @@ impl Db {
         })
     }
 
-    /// Per-scope consolidation cursor, stored in the shared `meta` table.
     pub fn memory_cursor(&self, scope: &str) -> Result<i64> {
         let key = format!("memory_l0_cursor:{scope}");
         self.with(|c| {
@@ -1287,8 +1204,6 @@ impl Db {
         })
     }
 
-    /// L2 scene upsert. A scene keeps the highest priority it has ever seen
-    /// and the newest summary.
     pub fn memory_scene_upsert(
         &self,
         scope: &str,
@@ -1376,7 +1291,6 @@ impl Db {
         })
     }
 
-    /// Counts for `lantern memory stats` and `lantern status`.
     pub fn memory_stats(&self) -> Result<MemoryStats> {
         self.with(|c| {
             let mut stats = MemoryStats::default();
@@ -1401,8 +1315,6 @@ impl Db {
         })
     }
 
-    // ------------------------------------------------------------ knowledge
-
     pub fn link(&self, src: &str, dst: &str, rel: &str) -> Result<()> {
         self.with(|c| {
             c.execute(
@@ -1420,8 +1332,6 @@ impl Db {
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
         })
     }
-
-    // --------------------------------------------------------------- stats
 
     pub fn stats(&self) -> Result<Stats> {
         self.with(|c| {
@@ -1450,8 +1360,6 @@ impl Db {
             Ok(s)
         })
     }
-
-    // --------------------------------------------------------------- queue
 
     fn queue_from_row(r: &Row<'_>) -> rusqlite::Result<QueueJob> {
         Ok(QueueJob {
@@ -1504,8 +1412,6 @@ impl Db {
         )
     }
 
-    /// All queue jobs, newest first; `status` optionally narrows to one
-    /// state (`pending`, `running`, `done`, `failed`).
     pub fn list_queue(&self, status: Option<&str>) -> Result<Vec<QueueJob>> {
         self.with(|c| {
             let mut st = match status {
@@ -1528,11 +1434,6 @@ impl Db {
         })
     }
 
-    /// Atomically claim the oldest pending job (`UPDATE ... RETURNING` would
-    /// be simpler, but the minimum SQLite bundled by `rusqlite` here predates
-    /// it - a `SELECT` immediately followed by an `UPDATE` inside the same
-    /// locked connection is equivalent: no second daemon process can also be
-    /// holding this connection, since `Db` is one connection behind a mutex).
     pub fn claim_next_queued(&self) -> Result<Option<QueueJob>> {
         self.with(|c| {
             let id: Option<i64> = c
@@ -1572,8 +1473,6 @@ impl Db {
         })
     }
 
-    /// Remove a queued job. Refuses a job that is currently `running` -
-    /// that one belongs to whichever daemon claimed it, not to this call.
     pub fn remove_queue_job(&self, id: i64) -> Result<bool> {
         self.with(|c| {
             let status: Option<String> = c
@@ -1723,7 +1622,6 @@ mod tests {
         assert_eq!(fs.len(), 1);
         assert_eq!(fs[0].severity, "medium");
 
-        // severity ordering
         db.add_finding(
             &f.id,
             &NewFinding {
@@ -1957,7 +1855,6 @@ mod tests {
         assert_eq!(claimed.status, "running");
         assert!(claimed.started_at.is_some());
 
-        // The same job is never handed out twice while it is running.
         let next = db.claim_next_queued().unwrap().expect("b job");
         assert_eq!(next.id, b.id);
         assert!(

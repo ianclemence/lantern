@@ -1,8 +1,4 @@
-//! The cast: what each role is allowed to do, and how far it may go.
-//!
-//! Roles are metadata + prompts. Nothing here can execute anything by itself:
-//! every capability goes through `lantern_tools::Registry::execute`, which is
-//! the single choke point for scope and `--offensive` gating.
+
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RoleId {
@@ -47,17 +43,16 @@ impl std::fmt::Display for RoleId {
     }
 }
 
-/// Static description of a role.
 #[derive(Debug, Clone, Copy)]
 pub struct Role {
     pub id: RoleId,
-    /// One sentence the runtime shows the model and the operator.
+    
     pub mission: &'static str,
-    /// Tools this role is steered toward (the registry still enforces scope).
+    
     pub focus: &'static [&'static str],
-    /// Hard cap on model turns inside one role.
+    
     pub max_steps: usize,
-    /// Whether the role's final text is parsed for `{"findings": [...]}`.
+    
     pub emits_findings: bool,
 }
 
@@ -96,7 +91,10 @@ static ROLES: [Role; 6] = [
             "cloud_bucket_check",
             "container_expose_check",
             "web_search",
+            "arsenal_lookup",
+            "host_waybackpack",
             "port_scan",
+            "umber_finch",
             "skill_list",
             "skill_load",
             "memory_search",
@@ -118,6 +116,15 @@ static ROLES: [Role; 6] = [
             "ask_operator",
             "plan_patch",
             "code_run",
+            "arsenal_lookup",
+            "tool_install",
+            "host_yara",
+            "host_gitleaks",
+            "host_trufflehog",
+            "host_jadx",
+            "host_bulk_extractor",
+            "host_vol",
+            "host_checksec",
             "skill_list",
             "skill_load",
             "secret_scan",
@@ -132,6 +139,7 @@ static ROLES: [Role; 6] = [
                   and only against declared targets.",
         focus: &[
             "port_scan",
+            "umber_finch",
             "dir_bruteforce",
             "http_request",
             "postgres_probe",
@@ -151,6 +159,9 @@ static ROLES: [Role; 6] = [
             "auth_compare",
             "sso_probe",
             "idor_probe",
+            "cors_probe",
+            "crlf_probe",
+            "xxe_probe",
             "jwt_analyze",
             "host_nmap",
             "host_nikto",
@@ -168,6 +179,32 @@ static ROLES: [Role; 6] = [
             "host_crackmapexec",
             "host_bloodhound",
             "host_kubehunter",
+            "host_subfinder",
+            "host_sslscan",
+            "host_wafw00f",
+            "host_dnsrecon",
+            "host_wfuzz",
+            "host_dirsearch",
+            "host_wig",
+            "host_parameth",
+            "host_commix",
+            "host_photon",
+            "host_githack",
+            "host_dvcsripper",
+            "host_svnextractor",
+            "host_knockpy",
+            "host_gitdumper",
+            "host_sshaudit",
+            "host_dnstwist",
+            "host_smbmap",
+            "host_crowbar",
+            "host_tplmap",
+            "host_patator",
+            "host_droopescan",
+            "host_drupwn",
+            "host_habu",
+            "catalogue_run",
+            "arsenal_lookup",
             "skill_load",
             "triage_finding",
             "cloud_bucket_check",
@@ -178,7 +215,8 @@ static ROLES: [Role; 6] = [
             "plan_patch",
             "delegate_task",
         ],
-        max_steps: 6,
+
+        max_steps: 14,
         emits_findings: true,
     },
     Role {
@@ -201,7 +239,6 @@ pub fn role(id: RoleId) -> &'static Role {
         .expect("every RoleId has metadata")
 }
 
-/// Order roles run in during a normal flow.
 pub fn pipeline() -> [RoleId; 6] {
     RoleId::ALL
 }
@@ -233,8 +270,7 @@ mod tests {
 
     #[test]
     fn active_tools_only_reach_the_pentester() {
-        // Derive the gated set from the registry itself, so a newly added
-        // offensive tool is covered without touching this test.
+
         let config = lantern_core::config::Config::load().expect("config");
         let registry = lantern_tools::registry::Registry::new(&config).expect("registry");
         let gated: Vec<&str> = registry
@@ -266,7 +302,7 @@ mod tests {
                 );
             }
         }
-        // ...and the pentester gets every one of them.
+        
         let pentester = role(RoleId::Pentester);
         for name in gated {
             assert!(

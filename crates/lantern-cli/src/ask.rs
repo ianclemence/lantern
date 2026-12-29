@@ -1,15 +1,4 @@
-//! Prompt-first assessment: `lantern "..."` or `lantern chat`.
-//!
-//! `lantern run` takes flags; the prompt-first entry takes an instruction and
-//! infers the target and a narrow scope from it. The prompt
-//! may be a sentence ("check TLS on example.com") or a whole assessment
-//! framework: it is stored verbatim with the flow and travels condensed into
-//! every role objective, so the model acts on the operator's words instead of
-//! a fixed mission string.
-//!
-//! Authority never moves with the words. Scope and target still come from the
-//! flags, and `--offensive` still grants active testing - the prompt can only
-//! restrain it, never grant it (see `lantern_agent::intent`).
+
 
 use lantern_agent::{intent, run_flow, AgentCtx, FlowOptions};
 use lantern_core::budget::{dir_size, Budget};
@@ -38,8 +27,6 @@ pub struct Args {
     pub tenants: Vec<String>,
 }
 
-/// Anything far beyond a long framework prompt is a paste accident, not an
-/// instruction. The framework in the walkthrough is ~15 KB.
 const MAX_PROMPT_BYTES: usize = 128 * 1024;
 
 fn check_len(text: &str) -> anyhow::Result<()> {
@@ -81,8 +68,6 @@ fn load_prompt(args: &Args) -> anyhow::Result<String> {
     Ok(text.trim().to_string())
 }
 
-/// Advisory only: `--target` is the authority, the contract's TARGETS line is
-/// the cross-check. Warns when the two name different things.
 pub(crate) fn target_warning(flag_target: &str, contract_targets: &[String]) -> Option<String> {
     if contract_targets.is_empty() {
         return None;
@@ -101,8 +86,6 @@ pub(crate) fn target_warning(flag_target: &str, contract_targets: &[String]) -> 
     ))
 }
 
-/// Resolve the authority for a prompt-first run. Explicit flags always win;
-/// a missing target/scope is inferred from the instruction, narrowly.
 fn resolve_route(
     target: Option<String>,
     scope: Option<String>,
@@ -147,8 +130,6 @@ pub async fn run(config: Config, args: Args) -> anyhow::Result<()> {
         );
     }
 
-    // --- intent card -------------------------------------------------------
-    // Three lines saying what was understood, before anything runs.
     println!("instruction : {}", crate::run::one_line(&prompt, 100));
     println!(
         "intent      : {}",
@@ -265,7 +246,7 @@ mod tests {
             target_warning("x", &[]).is_none(),
             "no contract, no warning"
         );
-        // A URL flag against a bare contract host is the same place.
+        
         assert!(target_warning(
             "https://shop.example.com/login",
             &["shop.example.com".into()]

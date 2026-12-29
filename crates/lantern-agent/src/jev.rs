@@ -1,33 +1,9 @@
-//! Jev (TypeSafe System One) client — the swarm's decision member.
-//!
-//! Jev does not generate text. It answers typed questions about supplied
-//! state with calibrated probabilities: `noul` (probability a statement is
-//! true), `choice` (pick one option, with confidence + probabilities), and
-//! `score` (rubric rating). Lantern uses it where a fast, structured
-//! judgment beats asking the generation model to grade its own homework:
-//!
-//! * **Router** — classify the operator's directive into an engagement
-//!   profile (only ever overriding a `General` heuristic result, and only
-//!   at high confidence).
-//! * **Findings judge** — after deterministic reproduce-twice verification,
-//!   ask Jev whether the quoted evidence actually supports the finding; a
-//!   clear no (p < 0.30) sends it to needs-review.
-//!
-//! Both uses are advisory layers *alongside* deterministic checks, never
-//! instead of them: scope, the offensive gate, and reproduce-twice remain
-//! code, and every Jev failure is swallowed to a no-op. The client is
-//! inert unless an API key is present in the environment
-//! (`TYPESAFE_API_KEY`, falling back to `JEV_API_KEY`); the key is read
-//! from the environment only and never stored in the database, config
-//! files, or traces.
+
 
 use anyhow::{anyhow, Context};
 use serde_json::{json, Value};
 use std::time::Duration;
 
-/// How much state one question may carry. Jev's binding limit is ~32k
-/// tokens for state + the longest question; characters are the cheap
-/// conservative proxy used everywhere else in this workspace.
 const MAX_STATE_CHARS: usize = 8_000;
 
 #[derive(Debug, Clone)]
@@ -38,8 +14,7 @@ pub struct JevConfig {
 }
 
 impl JevConfig {
-    /// Build from the environment. `None` when no key is set — every
-    /// caller treats that as "Jev is not on the team today".
+
     pub fn from_env() -> Option<Self> {
         let api_key = std::env::var("TYPESAFE_API_KEY")
             .ok()
@@ -64,7 +39,6 @@ impl JevConfig {
         })
     }
 
-    /// Whether a key is configured (never prints the key itself).
     pub fn configured() -> bool {
         Self::from_env().is_some()
     }
@@ -75,8 +49,6 @@ pub struct JevClient {
     cfg: JevConfig,
 }
 
-/// One `choice` answer: the pick, its confidence, and the full
-/// probability distribution (thresholds are applied by callers in code).
 #[derive(Debug, Clone)]
 pub struct ChoiceAnswer {
     pub choice: String,
@@ -106,7 +78,6 @@ impl JevClient {
         Ok(Self { client, cfg })
     }
 
-    /// Ask one yes/no question about `state`; returns P(yes) in [0, 1].
     pub async fn noul(
         &self,
         state: &str,
@@ -125,7 +96,6 @@ impl JevClient {
         parse_noul(&answers, "q").ok_or_else(|| anyhow!("jev returned no noul answer"))
     }
 
-    /// Ask one pick-one question; returns the choice with confidence.
     pub async fn choice(
         &self,
         state: &str,
@@ -163,7 +133,7 @@ impl JevClient {
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
         if !status.is_success() {
-            // Never echo the key or the state back into logs unbounded.
+            
             let snippet: String = text.chars().take(300).collect();
             anyhow::bail!("jev http {status}: {snippet}");
         }
@@ -202,8 +172,7 @@ mod tests {
 
     #[test]
     fn nulled_env_means_not_configured() {
-        // Save/restore so a developer shell with a real key cannot make
-        // this test (or neighbours reading the same vars) flaky.
+
         let saved: Vec<(&str, Option<String>)> = ["TYPESAFE_API_KEY", "JEV_API_KEY"]
             .iter()
             .map(|k| (*k, std::env::var(k).ok()))

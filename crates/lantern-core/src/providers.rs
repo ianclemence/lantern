@@ -1,43 +1,44 @@
-//! Generation-provider presets: which endpoints exist, which wire format each
-//! speaks, and which key variable it reads.
-//!
-//! A preset is only a default. Everything in here can be overridden by
-//! `LANTERN_LLM_PROVIDER`, `LANTERN_LLM_BASE_URL` and `LANTERN_LLM_MODEL`, or
-//! by the preferences the setup wizard writes - a preset just means the
-//! operator does not have to know a base URL by heart.
 
-/// The wire format a provider speaks. Two clients implement it.
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Wire {
-    /// `POST {base}/chat/completions` with a bearer key: the shape most
-    /// endpoints (and every local server) speak.
+
     OpenAi,
-    /// `POST {base}/v1/messages` with `x-api-key`.
+    
     Anthropic,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Provider {
-    /// Stable id: what `config.json` stores and `LANTERN_LLM_PROVIDER` selects.
+    
     pub id: &'static str,
-    /// How it is shown to the operator.
+    
     pub name: &'static str,
     pub wire: Wire,
     pub base_url: &'static str,
-    /// Environment variable holding the key. `None` means the endpoint is
-    /// keyless (a local one).
+
     pub key_env: Option<&'static str>,
-    /// Used when nothing else names a model. Empty when the only honest
-    /// answer is "ask the endpoint what it has".
+
     pub default_model: &'static str,
-    /// Shortlist shown when the live model list cannot be fetched.
+    
     pub models: &'static [&'static str],
 }
 
-/// DeepSeek first: it is what this build has always defaulted to.
 pub const DEFAULT_PROVIDER: &str = "deepseek";
 
 pub const PROVIDERS: &[Provider] = &[
+    Provider {
+        id: "numes",
+        name: "Numes gateway",
+        wire: Wire::OpenAi,
+        base_url: "https://api.numes.ai/api/v1",
+        key_env: Some("NUMES_API_KEY"),
+        default_model: "dealignai/glm-5.3-flash-uncensored-fp8",
+        models: &[
+            "dealignai/glm-5.3-flash-uncensored-fp8",
+            "openai/gpt-6-luna",
+        ],
+    },
     Provider {
         id: "deepseek",
         name: "DeepSeek",
@@ -200,9 +201,7 @@ pub const PROVIDERS: &[Provider] = &[
         default_model: "",
         models: &[],
     },
-    // Keyless in the table: a custom endpoint may or may not ask for one. The
-    // wizard stores whatever it is given under `LANTERN_LLM_API_KEY`, and a
-    // remote one that does need a key says so on the first request.
+
     Provider {
         id: "custom",
         name: "Custom endpoint",
@@ -222,7 +221,6 @@ pub fn default_provider() -> &'static Provider {
     by_id(DEFAULT_PROVIDER).expect("the default preset is in the table")
 }
 
-/// Every id, in menu order.
 pub fn ids() -> Vec<&'static str> {
     PROVIDERS.iter().map(|p| p.id).collect()
 }
@@ -281,8 +279,7 @@ mod tests {
                 p.id,
                 p.default_model
             );
-            // Keyless endpoints are the local ones: everything else names the
-            // variable the wizard tells the operator to set.
+
             match p.key_env {
                 Some(env) => assert!(
                     env.chars().all(|c| c.is_ascii_uppercase() || c == '_')

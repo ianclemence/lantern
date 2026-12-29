@@ -1,12 +1,4 @@
-//! `jwt_analyze`: offline inspection of a supplied JWT.
-//!
-//! This is deliberately a *decoder and static checker*, not a key cracker. It
-//! never needs a network connection and never guesses a secret: it reads the
-//! header and payload an operator already holds and reports the conditions that
-//! make a verifier exploitable - `alg: none`, key-injection headers (`jku`,
-//! `x5u`, `jwk`), a traversable `kid`, and claim/expiry gaps. Signature
-//! verification against a real key is out of scope; an operator with a test key
-//! can do that outside this tool.
+
 
 use crate::ctx::ToolCtx;
 use crate::registry::{Tool, ToolOutput};
@@ -25,14 +17,12 @@ pub struct Analysis {
     pub header: Value,
     pub payload: Value,
     pub risks: Vec<Risk>,
-    /// Claim names that usually carry privilege (role, admin, scope, ...).
+    
     pub privilege_claims: Vec<String>,
     pub algorithm: Option<String>,
     pub expired: bool,
 }
 
-/// Decode one base64url segment. Accepts standard base64 and padding too, so a
-/// token copied out of a browser or a cookie header always parses.
 pub fn b64url_decode(input: &str) -> Option<Vec<u8>> {
     let cleaned = input.trim().trim_end_matches('=');
     let mut out = Vec::with_capacity(cleaned.len() * 3 / 4 + 3);
@@ -77,8 +67,6 @@ fn numeric(value: &Value, key: &str) -> Option<i64> {
     value.get(key).and_then(Value::as_i64)
 }
 
-/// Decode and statically assess a JWT. Returns an error only when the token is
-/// not a decodable JWS; every security conclusion is carried in `risks`.
 pub fn analyze(token: &str) -> anyhow::Result<Analysis> {
     let parts: Vec<&str> = token.trim().split('.').collect();
     if parts.len() < 2 {

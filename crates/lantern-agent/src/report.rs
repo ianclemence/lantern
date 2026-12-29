@@ -1,5 +1,4 @@
-//! Deterministic report rendering. No model call: the report is assembled from
-//! SQLite so it always matches what actually happened (and costs nothing).
+
 
 use lantern_core::config::Config;
 use lantern_core::storage::models::TrafficEvidence;
@@ -18,17 +17,12 @@ fn severity_order(s: &str) -> u8 {
     }
 }
 
-/// How a non-info event is presented. A dead host or a blocked path is a
-/// limitation of the assessment, not an engine problem; mixing the two made
-/// real findings unreadable (NMB C).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EventClass {
     Limitation,
     EngineWarning,
 }
 
-/// Classify a warning/error event. Connectivity and environment failures are
-/// limitations; tool, provider, and internal failures are engine warnings.
 pub fn classify_event(level: &str, message: &str) -> Option<EventClass> {
     if level == "info" {
         return None;
@@ -74,8 +68,7 @@ pub fn classify_event(level: &str, message: &str) -> Option<EventClass> {
     if ENGINE.iter().any(|p| m.contains(p)) {
         return Some(EventClass::EngineWarning);
     }
-    // Unknown non-info events stay visible as engine warnings rather than
-    // being silently dropped.
+
     Some(EventClass::EngineWarning)
 }
 
@@ -86,10 +79,6 @@ fn display_goal_status(status: &str) -> &str {
     }
 }
 
-/// Did this capture reach an application, or only a TLS/edge error page?
-/// A plaintext request to port 443 returns a 362-byte Apache mod_ssl 400:
-/// counting that as "the app answered" is the exact false comfort the NMB
-/// report warned about.
 fn is_app_layer_exchange(t: &TrafficEvidence) -> bool {
     if t.method == "TLS" || t.method == "PROTO" || t.status <= 0 {
         return false;
@@ -100,7 +89,6 @@ fn is_app_layer_exchange(t: &TrafficEvidence) -> bool {
     true
 }
 
-/// Causal class of a finding, used only to draw deterministic edges.
 fn attack_kind(title: &str, description: &str) -> &'static str {
     let t = format!("{title} {description}").to_ascii_lowercase();
     if t.contains("debug")
@@ -161,9 +149,6 @@ fn attack_impact_kind(kind: &str) -> &'static str {
     }
 }
 
-/// A deterministic edge: only a disclosure or a header gap can lead to a
-/// more privileged surface on the same host. No edge is drawn between peer
-/// findings, which would imply an exploit chain that was not tested.
 fn causal_edge(
     a: &lantern_core::storage::models::Finding,
     b: &lantern_core::storage::models::Finding,
@@ -192,8 +177,6 @@ fn causal_edge_kind(ak: &str, bk: &str) -> Option<&'static str> {
     }
 }
 
-/// Host part of an asset (`http://h:8001/` -> `h`), used to group findings
-/// that an attacker reaches from the same asset.
 fn asset_host(asset: &str) -> String {
     let after = asset.split("://").nth(1).unwrap_or(asset);
     let authority = after.split('/').next().unwrap_or(after);
@@ -209,7 +192,6 @@ fn asset_host(asset: &str) -> String {
     }
 }
 
-/// Render the full markdown report for a flow.
 pub fn build(db: &Db, flow_id: &str) -> anyhow::Result<String> {
     let flow = db
         .get_flow(flow_id)?
@@ -228,8 +210,6 @@ pub fn build(db: &Db, flow_id: &str) -> anyhow::Result<String> {
     let events = db.events_for_flow(flow_id)?;
     let artifacts = db.artifacts_for_flow(flow_id)?;
 
-    // One query per relation for the whole report. Asking per finding made a
-    // report with N findings issue 2N queries.
     let mut retests: HashMap<i64, Vec<(String, String, i64)>> = HashMap::new();
     for (finding_id, verdict, notes, ts) in db.retests_for_flow(flow_id)? {
         retests
@@ -311,8 +291,7 @@ pub fn build(db: &Db, flow_id: &str) -> anyhow::Result<String> {
             );
         }
     }
-    // Counters recorded when the flow finished. Flows that predate them fall
-    // back to what the rows can actually show: child processes and stages.
+
     let steps = flow
         .options
         .get("steps")
@@ -330,8 +309,7 @@ pub fn build(db: &Db, flow_id: &str) -> anyhow::Result<String> {
             .and_then(|v| v.as_u64())
             .unwrap_or(0)
     };
-    // Token spend only appears when a run actually measured it: an older flow
-    // says nothing instead of claiming it spent nothing.
+
     let tokens = if footprint.is_some() {
         format!(
             ", {} in / {} out tokens{}",
@@ -405,9 +383,7 @@ pub fn build(db: &Db, flow_id: &str) -> anyhow::Result<String> {
 
     if !assets.is_empty() {
         s.push_str("## Assets\n\n");
-        // Grouped by kind with the noisy URL class capped: a full asset
-        // dump buries hosts/endpoints/technologies under probed URLs
-        // (including 404 probes) and makes the report unreadable.
+
         const KIND_ORDER: &[&str] = &["host", "endpoint", "technology", "url"];
         let mut kinds: Vec<&str> = KIND_ORDER
             .iter()
@@ -601,10 +577,7 @@ pub fn build(db: &Db, flow_id: &str) -> anyhow::Result<String> {
                     line.push_str(a);
                 }
             }
-            // DNS resolved immediately before this command ran, for a
-            // hostname target — a divergence from what `--scope` declared
-            // (DNS drift between scope time and execution time) is visible
-            // here without digging through the trace file.
+
             let resolved = if c.resolved_ips.is_empty() {
                 "-".to_string()
             } else {
@@ -632,9 +605,6 @@ pub fn build(db: &Db, flow_id: &str) -> anyhow::Result<String> {
         s.push('\n');
     }
 
-    // Causal graph over findings that share a host. Edges are deterministic
-    // rules, not an invented exploit narrative; each edge names the disclosed
-    // surface that makes the next finding reachable.
     if findings.len() >= 2 {
         let mut by_host: HashMap<String, Vec<&lantern_core::storage::models::Finding>> =
             HashMap::new();
@@ -651,9 +621,7 @@ pub fn build(db: &Db, flow_id: &str) -> anyhow::Result<String> {
             );
             for (host, items) in chains {
                 s.push_str(&format!("**{host}**\n\n"));
-                // Classify once. The old code re-lowercased both findings for
-                // every ordered pair; with 1,000 findings on one host that was
-                // a million string allocations and made report::build 2.5 s.
+
                 let kinds: Vec<&str> = items
                     .iter()
                     .map(|f| attack_kind(&f.title, &f.description))
@@ -691,8 +659,6 @@ pub fn build(db: &Db, flow_id: &str) -> anyhow::Result<String> {
         }
     }
 
-    // What was actually ruled out is as important as what was found: it keeps
-    // a reader from treating an untested path as clean.
     let facts = db
         .nodes_for_flow(flow_id, Some("fact"), Some("confirmed"), 200)
         .unwrap_or_default();
@@ -739,8 +705,6 @@ pub fn build(db: &Db, flow_id: &str) -> anyhow::Result<String> {
         }
     }
 
-    // Limitations first: a blocked transport or unreachable host gates most of
-    // the engagement and must not be buried under tool noise.
     let mut limitations: Vec<String> = Vec::new();
     for g in &goals {
         if g.status == "abandoned" {
@@ -812,8 +776,6 @@ pub fn build(db: &Db, flow_id: &str) -> anyhow::Result<String> {
     Ok(s)
 }
 
-/// Publish the report where an operator can find it without knowing the data
-/// root: `~/lantern-reports/<target>/<timestamp>_<flow>.md`.
 pub fn write(config: &Config, db: &Db, flow_id: &str) -> anyhow::Result<PathBuf> {
     let text = build(db, flow_id)?;
     let flow = db
@@ -991,7 +953,7 @@ mod tests {
             created_at: 0,
         };
         assert!(!is_app_layer_exchange(&t));
-        t.response_bytes = 61_000; // a real Django debug page
+        t.response_bytes = 61_000; 
         assert!(is_app_layer_exchange(&t));
         t.status = 200;
         t.response_bytes = 100;

@@ -1,10 +1,4 @@
-//! One scoped HTTP request with operator-controlled method, headers, cookies,
-//! body, and redirect policy.
-//!
-//! `http_probe` is deliberately a read-only GET/HEAD reconnaissance tool. Auth,
-//! OAuth, SAML, session, and framework validation need POST/PUT/PATCH/DELETE,
-//! custom headers, and a body. This tool is the general request primitive; it
-//! records every exchange exactly like `http_probe` so a finding can cite it.
+
 
 use crate::ctx::ToolCtx;
 use crate::registry::{Tool, ToolOutput};
@@ -115,8 +109,7 @@ impl Tool for HttpRequest {
                     let Some(value) = value.as_str() else {
                         anyhow::bail!("header `{name}` must be a string");
                     };
-                    // A vhost probe can put an out-of-scope name in Host even
-                    // when the URL authority is in scope. Both are checked.
+
                     if name.eq_ignore_ascii_case("host") {
                         ctx.check_scope(value)?;
                     }

@@ -1,15 +1,11 @@
-//! The live plan: a `Vec<String>` shared with every tool context, so a role
-//! that discovers reality disagrees can amend it and later roles read the
-//! amended version.
+
 
 use crate::ctx::ToolCtx;
 use crate::registry::{Tool, ToolOutput};
 use serde_json::json;
 
-/// Longest step the plan will hold, in characters.
 const STEP_CHARS: usize = 200;
 
-/// One plan step: single line (the plan is line-based), trimmed, capped.
 fn clip_step(text: &str) -> String {
     let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if flat.chars().count() <= STEP_CHARS {
@@ -19,7 +15,6 @@ fn clip_step(text: &str) -> String {
     format!("{head}...")
 }
 
-/// Split plan text into steps, dropping the printed numbering.
 pub fn steps_from_plan_text(text: &str) -> Vec<String> {
     text.lines()
         .map(strip_numbering)
@@ -42,7 +37,6 @@ fn strip_numbering(line: &str) -> String {
     t.to_string()
 }
 
-/// Steps back into numbered plan text.
 pub fn render_steps(steps: &[String]) -> String {
     steps
         .iter()
@@ -156,7 +150,7 @@ mod tests {
             render_steps(&steps),
             "1. Resolve DNS\n2. Fingerprint TLS\n3. Scan ports\n4. check headers"
         );
-        // Rendering then re-parsing is a fixed point.
+        
         assert_eq!(steps_from_plan_text(&render_steps(&steps)), steps);
         assert!(steps_from_plan_text("").is_empty());
     }

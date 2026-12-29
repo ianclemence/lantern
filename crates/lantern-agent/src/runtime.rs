@@ -1,11 +1,4 @@
-//! The runtime loop: plan -> roles (tool calling) -> judgement -> report.
-//!
-//! Design notes:
-//! * one `ToolCtx` per flow, so every tool call is checked against that flow's
-//!   scope, budget and workdir;
-//! * every model turn is bounded (`max_steps`, token budget, wall clock);
-//! * a role failure is recorded and does not abort the flow - the report has to
-//!   explain what happened, including partial runs.
+
 
 use crate::ctx::{AgentCtx, Footprint};
 use crate::findings;
@@ -24,48 +17,36 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// One live progress event from a running flow. The terminal renders these as
-/// they arrive; the plain CLI prints nothing for them.
 #[derive(Debug, Clone)]
 pub enum ProgressEvent {
     PlanStarted,
-    /// A model call is about to start. The UI uses this to show "thinking"
-    /// while the request is in flight; nothing else is emitted until it
-    /// returns.
+
     ModelCall {
         role: RoleId,
         step: usize,
     },
-    /// The assistant text a model step produced (clipped by the producer;
-    /// this is what lets an operator see the agent's reasoning, not just the
-    /// names of its tools). Emitted at step end only when the step produced
-    /// no live deltas; streamed steps arrive as `ModelDelta` instead.
+
     ModelText {
         role: RoleId,
         step: usize,
         text: String,
     },
-    /// One live token delta from a streaming model call, tagged with the
-    /// actor that produced it (a role name, `sub-task`, or a worker id).
-    /// `thinking` separates reasoning text from answer text, mirroring the
-    /// provider's own split.
+
     ModelDelta {
         tag: String,
         thinking: bool,
         delta: String,
     },
-    /// A tool call's arguments are streaming in, before execution starts.
-    /// `args_fragment` is the newest piece; name arrives with the call.
+
     ToolCallDelta {
         name: String,
         args_fragment: String,
     },
-    /// The working set is being summarized (`started=true`) or has been
-    /// (`started=false`).
+
     Compaction {
         started: bool,
     },
-    /// Token usage reported by the endpoint for one call.
+    
     Tokens {
         input: u64,
         output: u64,
@@ -86,9 +67,7 @@ pub enum ProgressEvent {
         steps: usize,
         error: bool,
     },
-    /// A role's `delegate_task` call passed validation and is about to run
-    /// its own bounded sub-loop. `objective` is clipped for display -
-    /// terminals don't want a 3,000-character line.
+
     DelegateStarted {
         parent: RoleId,
         objective: String,
@@ -110,13 +89,12 @@ pub enum ProgressEvent {
         summary: String,
         duration_ms: u64,
     },
-    /// The delegated sub-task returned (successfully or not).
+    
     DelegateFinished {
         steps: usize,
         error: bool,
     },
-    /// One autonomous graph event: a goal, intent, worker, fact, finding, or
-    /// proof. The label is stable and the text is already human-readable.
+
     Auto {
         label: String,
         text: String,
@@ -124,81 +102,61 @@ pub enum ProgressEvent {
     },
 }
 
-/// Where progress events go. `None` means nobody is watching.
 pub type ProgressSink = std::sync::Arc<dyn Fn(ProgressEvent) + Send + Sync>;
 
-/// What the operator asked for.
 #[derive(Clone)]
 pub struct FlowOptions {
     pub target: String,
     pub scope: String,
     pub offensive: bool,
-    /// Empty means "run the default pipeline".
+    
     pub roles: Vec<RoleId>,
-    /// Override the per-role step cap (clamped down, never up, per role).
+    
     pub max_steps: Option<usize>,
-    /// Additional steps earned by a role from how much of the operator's own
-    /// instruction (`lantern ask`) pointed at it - see
-    /// `intent::Intent::step_boosts`. Raises a role's budget above its
-    /// static default, unlike `max_steps`, which only ever lowers it; an
-    /// explicit `max_steps` still wins as the hard ceiling over both.
+
     pub extra_steps: Vec<(RoleId, usize)>,
-    /// What kind of engagement the operator's own instruction sounds like -
-    /// see `intent::Intent::engagement_profile` and
-    /// `prompts::engagement_addendum`. `General` (the default) changes
-    /// nothing about the system prompt a plain `lantern run` gets.
+
     pub engagement_profile: crate::intent::EngagementProfile,
-    /// Roles may stop and ask the operator a question (`ask_operator`).
+    
     pub interactive: bool,
-    /// The chat session that started this flow, when it came from `lantern
-    /// chat`. Stored on the flow row so reports and session listings can link
-    /// a run back to the conversation.
+
     pub session_id: Option<String>,
-    /// The operator's own instruction, verbatim (`lantern ask`). Stored with
-    /// the flow as an artifact; each role sees the condensed head of it.
+
     pub directive: Option<String>,
-    /// Live progress feed for the terminal. Nothing else reads it.
+    
     pub progress: Option<ProgressSink>,
-    /// Set to stop the flow at the next step boundary. Checked per model step
-    /// and per tool call; the flow then reports `aborted` with whatever it
-    /// finished, instead of silently running on.
+
     pub abort: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
-    /// Lines the operator typed while the flow runs. Drained at each step
-    /// boundary into the working set and cross-role memory, so later roles
-    /// act on them.
+
     pub steering: Option<std::sync::Arc<std::sync::Mutex<Vec<String>>>>,
-    /// Resume an existing flow instead of creating a new one. The supervisor
-    /// reads that flow's checkpoint and skips phases it already completed.
+
     pub resume_of: Option<String>,
-    /// Run the goal/intent graph engine instead of the fixed role pipeline.
+    
     pub autonomous: bool,
-    /// Concurrent intent workers.
+    
     pub workers: usize,
-    /// Planner rounds. Each round may add several intents.
+    
     pub rounds: usize,
-    /// Model turns allowed for one intent.
+    
     pub intent_turns: usize,
-    /// Minimum spacing between tool calls to the same host, in milliseconds.
+    
     pub noise_ms: u64,
-    /// Operator-owned marker proving data access without reading a real row.
+    
     pub canary: Option<String>,
-    /// Supplied test identities, label only (never a password).
+    
     pub test_accounts: Vec<String>,
-    /// Supplied test tenants.
+    
     pub tenants: Vec<String>,
-    /// Hard ceiling on HTTP requests to one host; 0 means unlimited.
+    
     pub max_requests_per_host: u32,
-    /// Hard ceiling on total network operations in the flow; 0 means unlimited.
+    
     pub max_total_requests: u32,
-    /// Strict evidence: an open finding with no bound traffic is downgraded to
-    /// `needs-review` before the report renders.
+
     pub strict_evidence: bool,
-    /// Reproduce-twice: replay each finding's bound request twice and downgrade
-    /// it unless both replays match the captured response.
+
     pub verify_findings: bool,
 }
 
-// `progress` and `abort` carry no printable state, so they debug as presence.
 impl std::fmt::Debug for FlowOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("FlowOptions")
@@ -240,10 +198,6 @@ fn emit(opts: &FlowOptions, ev: ProgressEvent) {
     }
 }
 
-/// Build the streaming sink for one model call: provider deltas become
-/// `ModelDelta`/`ToolCallDelta` progress events under `tag`, and `streamed`
-/// records whether any text delta arrived (so the step-final `ModelText`
-/// event is skipped when the operator already watched the text arrive).
 fn delta_sink(opts: &FlowOptions, tag: &str, streamed: Arc<AtomicBool>) -> StreamSink {
     let progress = opts.progress.clone();
     let tag = tag.to_string();
@@ -252,8 +206,7 @@ fn delta_sink(opts: &FlowOptions, tag: &str, streamed: Arc<AtomicBool>) -> Strea
         match ev {
             StreamEvent::TextDelta(delta) => {
                 if !delta.is_empty() {
-                    // Only answer text suppresses the final ModelText event;
-                    // a thinking-only stream must not hide the answer (X5).
+
                     streamed.store(true, Ordering::Relaxed);
                 }
                 sink(ProgressEvent::ModelDelta {
@@ -263,8 +216,7 @@ fn delta_sink(opts: &FlowOptions, tag: &str, streamed: Arc<AtomicBool>) -> Strea
                 });
             }
             StreamEvent::ThinkingDelta(delta) => {
-                // Reasoning is shown live but does not mark the answer as
-                // streamed (X5): the step-final ModelText still fires.
+
                 sink(ProgressEvent::ModelDelta {
                     tag: tag.clone(),
                     thinking: true,
@@ -292,8 +244,6 @@ fn aborted(opts: &FlowOptions) -> bool {
         .unwrap_or(false)
 }
 
-/// Await a model call while watching the operator's abort flag. Dropping the
-/// future cancels the request instead of waiting for a long completion.
 async fn abortable<F, T>(opts: &FlowOptions, future: F) -> anyhow::Result<T>
 where
     F: Future<Output = anyhow::Result<T>>,
@@ -365,7 +315,6 @@ impl FlowOptions {
         self
     }
 
-    /// Continue an existing flow from its stored checkpoint.
     pub fn resume(mut self, flow_id: impl Into<String>) -> Self {
         self.resume_of = Some(flow_id.into());
         self
@@ -426,8 +375,6 @@ impl FlowOptions {
         self
     }
 
-    /// Build the validated canary for the tool context. An invalid marker is
-    /// an operator error, never silently ignored.
     pub fn canary_config(&self) -> anyhow::Result<Option<lantern_core::canary::Canary>> {
         let Some(marker) = &self.canary else {
             return Ok(None);
@@ -444,7 +391,6 @@ impl FlowOptions {
     }
 }
 
-/// Result of one role.
 #[derive(Debug, Clone)]
 pub struct RoleOutcome {
     pub role: RoleId,
@@ -454,7 +400,6 @@ pub struct RoleOutcome {
     pub error: Option<String>,
 }
 
-/// Result of a whole flow.
 #[derive(Debug, Clone)]
 pub struct FlowOutcome {
     pub flow_id: String,
@@ -462,14 +407,12 @@ pub struct FlowOutcome {
     pub roles: Vec<RoleOutcome>,
     pub findings: usize,
     pub steps: usize,
-    /// Tool invocations across every role, failures included.
+    
     pub tool_calls: usize,
     pub report: Option<PathBuf>,
     pub warnings: Vec<String>,
     pub elapsed_ms: u64,
-    /// Measured spend: what the endpoint billed and how hard the context
-    /// budget was pushed. Read back so the operator can tune the defaults from
-    /// a run instead of from a guess.
+
     pub footprint: Footprint,
 }
 
@@ -483,13 +426,9 @@ fn default_plan(target: &str) -> String {
     )
 }
 
-/// Run a complete assessment flow.
 pub async fn run_flow(agent: &AgentCtx, mut opts: FlowOptions) -> anyhow::Result<FlowOutcome> {
     let started = std::time::Instant::now();
-    // Jev (System One) is the swarm's router: when configured, it may name
-    // the engagement profile the heuristics could not. It only ever
-    // overrides a `General` read, only at high confidence, and any failure
-    // is a silent no-op — deterministic routing stays authoritative.
+
     if opts.engagement_profile == crate::intent::EngagementProfile::General {
         if let Some(jev) = crate::jev::JevClient::from_env() {
             let directive = opts
@@ -608,8 +547,7 @@ pub async fn run_flow(agent: &AgentCtx, mut opts: FlowOptions) -> anyhow::Result
     )?;
 
     let mut outcome = run_inner(agent, &flow_id, &target, &scope, &opts, &order).await;
-    // Reproduce-twice runs after the assessment and before the operator sees
-    // the outcome: a finding whose exchange does not replay is downgraded.
+
     if opts.verify_findings && outcome.is_ok() && !aborted(&opts) {
         match agent.tool_ctx(Some(&flow_id), opts.offensive) {
             Ok(tool_ctx) => match crate::verify::verify_flow(agent, &flow_id, &tool_ctx).await {
@@ -641,17 +579,13 @@ pub async fn run_flow(agent: &AgentCtx, mut opts: FlowOptions) -> anyhow::Result
     }
     match &outcome {
         Ok(o) => {
-            // Status, counters and spend were already on the row before the
-            // report was rendered; only the completion event is left. An
-            // aborted flow keeps its own status rather than being
-            // re-labelled completed here.
+
             let current = agent
                 .db
                 .get_flow(&flow_id)?
                 .map(|f| f.status)
                 .unwrap_or_default();
-            // `aborted` and `partial` are conclusions from run_inner; the
-            // wrapper must not flatten them back to "completed".
+
             let final_status = wrapper_status(&current);
             if final_status == "completed" {
                 agent.db.set_flow_status(&flow_id, "completed")?;
@@ -681,11 +615,7 @@ pub async fn run_flow(agent: &AgentCtx, mut opts: FlowOptions) -> anyhow::Result
             )?;
         }
     }
-    // Consolidate only a live, successful flow: a dry run produced no real
-    // observations, and a failed one may have left a partial narrative. This
-    // is best-effort - it must never turn a finished assessment into an error.
-    // An aborted flow must return to the operator immediately; consolidating
-    // memory would make another model call after the abort was requested.
+
     if outcome.is_ok()
         && !agent.dry_run
         && agent.config.memory_consolidate
@@ -710,8 +640,6 @@ pub async fn run_flow(agent: &AgentCtx, mut opts: FlowOptions) -> anyhow::Result
     outcome
 }
 
-/// The outer wrapper may complete only a flow that run_inner left running.
-/// `partial`, `aborted`, and `failed` are conclusions, not intermediate states.
 fn wrapper_status(current: &str) -> &str {
     match current {
         "aborted" | "partial" | "failed" => current,
@@ -719,8 +647,6 @@ fn wrapper_status(current: &str) -> &str {
     }
 }
 
-/// A run that stopped with open goals did not achieve its objective.
-/// "completed" is reserved for a run where every goal is proven or blocked.
 fn final_status(aborted: bool, goals_open: usize) -> &'static str {
     if aborted {
         "aborted"
@@ -731,10 +657,6 @@ fn final_status(aborted: bool, goals_open: usize) -> &'static str {
     }
 }
 
-/// Finish a flow whose assessment was already recorded. This is the `report`
-/// node of a resumed run: it re-renders the report from stored findings and
-/// goals, preserves `partial` when goals are still open, and advances the
-/// checkpoint to `done`. It never repeats a tool call.
 fn finish_from_store(
     agent: &AgentCtx,
     flow_id: &str,
@@ -804,9 +726,7 @@ async fn run_inner(
     order: &[RoleId],
 ) -> anyhow::Result<FlowOutcome> {
     let mut supervisor = crate::graph::Supervisor::load_or_start(&agent.db, flow_id)?;
-    // A resumed flow that already recorded its assessment goes straight to the
-    // report node. No tool or model call is repeated: the goals, findings and
-    // evidence are already in the database.
+
     if opts.resume_of.is_some() && !supervisor.needs_assessment() {
         return finish_from_store(agent, flow_id, &mut supervisor, opts.strict_evidence);
     }
@@ -915,10 +835,6 @@ async fn run_inner(
         );
     }
 
-    // --- plan -------------------------------------------------------------
-    // The operator's words are stored verbatim as an artifact and travel
-    // condensed into every objective: the model acts on the instruction, but
-    // the 6,000-token working set cannot carry a whole framework per call.
     let directive_brief = opts
         .directive
         .as_deref()
@@ -954,10 +870,9 @@ async fn run_inner(
         steps += 1;
     }
 
-    // --- roles ------------------------------------------------------------
     for id in order {
         if *id == RoleId::Orchestrator {
-            continue; // already covered by the plan phase
+            continue; 
         }
         if aborted(opts) {
             warnings.push("aborted by operator".to_string());
@@ -972,8 +887,7 @@ async fn run_inner(
                 )
                 .await;
                 if let Ok(o) = &ordered {
-                    // The planner's ordering becomes the live plan, so every
-                    // later role - and every amendment - builds on it.
+
                     let steps = lantern_tools::tools::plan::steps_from_plan_text(&o.summary);
                     if steps.len() >= 2 {
                         tool_ctx.set_plan(steps);
@@ -1015,8 +929,7 @@ async fn run_inner(
                 outcomes.push(o);
             }
             Err(e) => {
-                // An abort is reported once, at the break below - not once per
-                // role on the way out.
+
                 if !aborted(opts) {
                     warnings.push(format!("{} failed: {e:#}", id));
                 }
@@ -1059,14 +972,8 @@ async fn run_inner(
         "role pipeline complete",
     )?;
 
-    // --- report -----------------------------------------------------------
-    // Rendered last, but describing a flow that is finished: status, counters
-    // and spend go on the row *before* the report reads them. Otherwise every
-    // report claims the flow is still running and quotes whatever fallback the
-    // rows can offer instead of what the run measured.
     let footprint = agent.counters.snapshot();
-    // An aborted flow is reported as aborted, not completed: the report must
-    // say what actually happened.
+
     agent.db.set_flow_status(
         flow_id,
         if aborted(opts) {
@@ -1185,7 +1092,6 @@ async fn planner_phase(
     })
 }
 
-/// The tool-calling loop for one role.
 async fn run_role(
     agent: &AgentCtx,
     flow_id: &str,
@@ -1214,9 +1120,7 @@ async fn run_role(
         .unwrap_or(0);
     let boosted_default = meta.max_steps + boost;
     let max_steps = match opts.max_steps {
-        // An explicit --steps is the operator's own hard ceiling and still
-        // wins over a vocabulary-earned boost, the same way --offensive is
-        // always the final word over what a prompt asks for.
+
         Some(n) => boosted_default.min(n.max(1)),
         None => boosted_default,
     };
@@ -1276,7 +1180,6 @@ async fn run_role(
     }
 }
 
-/// Returns (final text, model steps used).
 async fn role_loop(
     agent: &AgentCtx,
     id: RoleId,
@@ -1303,34 +1206,21 @@ async fn role_loop(
     );
     window.push(Message::user(objective));
 
-    // Scoped to this role's own focus: every role already pays this cost on
-    // every request, and `meta.focus` is exactly what the system prompt's
-    // `YOUR TOOLS:` line already told the model it may use - sending schemas
-    // for everything else is pure overhead that only grows as the registry
-    // does. A role with no declared focus (there are none on the tool-calling
-    // path today) falls back to the full registry rather than silently
-    // seeing nothing.
-    let defs = agent.registry.defs_for(meta.focus);
+    let mut defs = agent.registry.defs_for(meta.focus);
     let mut text = String::new();
     let mut steps = 0usize;
-    // Shared across every `delegate_task` call this role makes this
-    // invocation - see `run_delegate_task`. Decremented by whatever a
-    // sub-task actually spent, so a role that calls it several times still
-    // cannot multiply its own step budget unboundedly.
+
+    let mut cut_after_tools = false;
+
     let mut delegate_budget = lantern_tools::tools::delegate::TOTAL_STEP_BUDGET;
 
     while steps < max_steps {
         if aborted(opts) {
             anyhow::bail!("aborted by operator");
         }
-        // Steering typed mid-flow joins the working set at the next boundary,
-        // so the roles still to run act on it.
+
         if let Some(queue) = &opts.steering {
-            // Drain into a local Vec and drop the lock before the first
-            // `.await`: holding a std::sync::Mutex guard across an await
-            // point blocks whoever next tries to lock it (chat's UI thread
-            // pushing a newly typed steering line) for the duration of a
-            // model/network call rather than a pointer swap.
+
             let lines: Vec<String> = {
                 let mut queued = queue.lock().unwrap_or_else(|e| e.into_inner());
                 queued.drain(..).collect()
@@ -1370,8 +1260,7 @@ async fn role_loop(
         }
 
         if !reply.message.content.trim().is_empty() {
-            // Live deltas already showed this text as it was generated; the
-            // step-final event exists for providers without streaming.
+
             if !streamed.load(Ordering::Relaxed) {
                 emit(
                     opts,
@@ -1388,8 +1277,10 @@ async fn role_loop(
 
         if reply.message.tool_calls.is_empty() {
             window.push(Message::assistant_from(&reply.message));
+            cut_after_tools = false;
             break;
         }
+        cut_after_tools = true;
 
         window.push(Message::assistant_from(&reply.message));
 
@@ -1397,11 +1288,7 @@ async fn role_loop(
             if aborted(opts) {
                 anyhow::bail!("aborted by operator");
             }
-            // `delegate_task` is intercepted here, before the registry: the
-            // real work needs to call the model, which lantern-tools has no
-            // access to. This is the only place a delegated sub-task can be
-            // started - see delegate.rs for why its own registry body fails
-            // closed - and the only place `delegate_budget` is spent.
+
             let body = if call.name == "delegate_task" {
                 run_delegate_task(
                     agent,
@@ -1432,6 +1319,29 @@ async fn role_loop(
                 .await
                 {
                     Ok(out) => {
+
+                        if call.name == "tool_install" && out.ok {
+                            if let Some(binary) = out.data.get("binary").and_then(|v| v.as_str()) {
+                                if out.data.get("verified").and_then(|v| v.as_bool()) == Some(true) {
+                                    agent.registry.register_host_tool(binary);
+
+                                    let host_name =
+                                        lantern_tools::tools::host::host_tool_name(binary);
+                                    if meta.focus.contains(&"tool_install")
+                                        && !defs.iter().any(|d| d.name == host_name)
+                                    {
+                                        if let Some(t) = agent.registry.get(host_name) {
+                                            defs.push(lantern_llm::provider::ToolDef::new(
+                                                t.name(),
+                                                t.description(),
+                                                t.parameters(),
+                                            ));
+                                            defs.sort_by(|a, b| a.name.cmp(&b.name));
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         let data = lantern_core::text_clip(&out.data.to_string(), 500);
                         let combined = format!("{}\n\nDATA: {}", out.summary, data);
                         if out.summary.len() > 40 {
@@ -1467,8 +1377,7 @@ async fn role_loop(
                     }
                 }
             };
-            // Skill bodies are meant to be read, not sampled: give them room
-            // in the working set instead of the 700-char tool-result clip.
+
             let clip = match call.name.as_str() {
                 "skill_load" => 24_000,
                 "skill_list" => 12_000,
@@ -1496,11 +1405,42 @@ async fn role_loop(
         }
         agent.counters.context(window.tokens());
         if window.tokens() >= agent.config.token_budget {
-            // The cap ends the role here, whatever it still had left to say.
-            // Counted so a budget set too low shows up as stops instead of as
-            // quietly shorter answers.
+
             agent.counters.budget_stop();
             break;
+        }
+    }
+
+    let ended_on_tool_call = cut_after_tools;
+    if meta.emits_findings && ended_on_tool_call {
+        window.push(Message::user(format!(
+            "STEP LIMIT REACHED. Conclude now, no more tool calls. From the tool results \
+             already collected, write your final answer: a short summary of what was tested, \
+             then the findings block for every candidate your tools confirmed \
+             ({{\"findings\":[{{\"title\",\"description\",\"severity\",\"confidence\",...}}]}}). \
+             A confirmed probe hit is a finding even if the next step of exploitation was cut \
+             short; if nothing was confirmed, say so explicitly in the same block as \
+             {{\"findings\":[]}}."
+        )));
+        let request = ChatRequest::new(window.render(&system))
+            .max_tokens(agent.config.llm.max_output_tokens)
+            .temperature(agent.config.llm.temperature);
+        match abortable(opts, agent.chat(request)).await {
+            Ok(reply) => {
+                if let Some(u) = reply.usage {
+                    emit(opts, ProgressEvent::Tokens {
+                        input: u.input_tokens,
+                        output: u.output_tokens,
+                    });
+                }
+                if !reply.message.content.trim().is_empty() {
+                    text.push_str(&reply.message.content);
+                    text.push('\n');
+                }
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "wrap-up call failed; keeping collected text");
+            }
         }
     }
 
@@ -1508,10 +1448,6 @@ async fn role_loop(
     Ok((text, steps))
 }
 
-/// Validate a `delegate_task` call and, if it passes, run the bounded
-/// sub-task. Always returns a tool-response body (an error string on
-/// refusal, never a hard failure of the parent role) - the same contract
-/// every other tool call in this loop has.
 #[allow(clippy::too_many_arguments)]
 async fn run_delegate_task(
     agent: &AgentCtx,
@@ -1539,12 +1475,7 @@ async fn run_delegate_task(
     if requested.is_empty() {
         return "TOOL ERROR: delegate_task's `tools` array is empty - name at least one".into();
     }
-    // The sub-task's tool set can only ever be a subset of what the parent
-    // already has - and can never include delegate_task itself, however the
-    // parent's own focus is defined, so a delegated sub-task can never
-    // delegate again. This check is what makes that true; it does not rely
-    // on the sub-loop's own tool defs happening to exclude it (though they
-    // do too - see delegated_loop).
+
     let mut tools: Vec<&str> = Vec::new();
     for want in &requested {
         if want == "delegate_task" {
@@ -1582,14 +1513,7 @@ async fn run_delegate_task(
             objective: lantern_core::text_clip(&objective, 140),
         },
     );
-    // A delegated call skips Registry::execute entirely (see the comment at
-    // its call site in role_loop), which is also where every other tool
-    // call's audit event gets written - so without this, the one fact that
-    // a delegation happened at all, to whom, and with what outcome would
-    // exist only in this process's live progress stream, never in the
-    // database every other tool call lands in. Logged the same way
-    // Registry::execute logs everything else (`ctx.event`, same "tool"
-    // kind), not a parallel audit mechanism of its own.
+
     tool_ctx.event(
         "info",
         "tool",
@@ -1638,14 +1562,6 @@ async fn run_delegate_task(
     }
 }
 
-/// The bounded sub-loop itself. Structurally a smaller copy of `role_loop`,
-/// not a call to it: a delegated sub-task is not a `Role` (no findings
-/// contract, no static focus list, no mission beyond the objective it was
-/// given), and keeping the two loops textually separate means the one
-/// property that matters most - this loop's own tool defs never include
-/// `delegate_task`, so a sub-task cannot delegate again - is visible by
-/// reading this function alone, not by tracing a shared one with branches.
-/// Returns (condensed answer, steps actually spent).
 #[allow(clippy::too_many_arguments)]
 async fn delegated_loop(
     agent: &AgentCtx,
@@ -1674,8 +1590,7 @@ async fn delegated_loop(
         if aborted(opts) {
             anyhow::bail!("aborted by operator");
         }
-        // Live steering reaches sub-tasks too, at their next step boundary
-        // (same drain discipline as `role_loop`: lock dropped before await).
+
         if let Some(queue) = &opts.steering {
             let lines: Vec<String> = {
                 let mut queued = queue.lock().unwrap_or_else(|e| e.into_inner());
@@ -1730,9 +1645,7 @@ async fn delegated_loop(
             if aborted(opts) {
                 anyhow::bail!("aborted by operator");
             }
-            // Defense in depth: `defs` above never includes delegate_task,
-            // so the model has no schema for it here - but refuse by name
-            // too rather than trust that alone.
+
             if call.name == "delegate_task" {
                 window.push(Message::tool(
                     &call.id,
@@ -1785,8 +1698,7 @@ async fn delegated_loop(
                     format!("TOOL ERROR: {e:#}")
                 }
             };
-            // Skill bodies are meant to be read, not sampled: give them room
-            // in the working set instead of the 700-char tool-result clip.
+
             let clip = match call.name.as_str() {
                 "skill_load" => 24_000,
                 "skill_list" => 12_000,
@@ -1795,9 +1707,6 @@ async fn delegated_loop(
             window.push(Message::tool(&call.id, ContextWindow::clip(&body, clip)));
         }
 
-        // Same bounds as the role loop (X10): summarize instead of growing
-        // past the token budget, and stop when the budget is spent. The
-        // step cap alone did not bound a 24k skill body.
         if window.needs_summary() {
             emit(opts, ProgressEvent::Compaction { started: true });
             let transcript = window.material_for_summary();
@@ -1826,8 +1735,6 @@ async fn delegated_loop(
     Ok((clipped, steps))
 }
 
-/// Review every finding for evidence quality and severity accuracy. Never
-/// fatal: the report ships either way.
 async fn reflect_phase(
     agent: &AgentCtx,
     flow_id: &str,
@@ -1845,7 +1752,7 @@ async fn reflect_phase(
     }
 
     let mut reviewed = 0usize;
-    // A scripted run makes no model calls, the same as every other phase here.
+    
     if !agent.dry_run {
         let prompt = format!(
             "Review these findings for evidence quality and severity accuracy. \
@@ -1977,9 +1884,7 @@ mod tests {
         assert!(out.report.is_some(), "report path: {:?}", out.warnings);
         let body = std::fs::read_to_string(out.report.unwrap()).unwrap();
         assert!(body.contains("Closed port 1"));
-        // The report describes a finished flow: final status, the counters the
-        // run measured and what it spent - not what the rows held before the
-        // last role returned.
+
         assert!(
             body.contains("Status: completed"),
             "not still running: {body}"
@@ -2017,8 +1922,7 @@ mod tests {
             "plan: {}",
             out.plan
         );
-        // The default plan has five steps: the amendment lands as the sixth,
-        // and the whole list is renumbered rather than appended to blindly.
+
         assert!(
             out.plan
                 .ends_with("6. crack the captured hash with host_john"),
@@ -2092,7 +1996,7 @@ mod tests {
             "warnings: {:?}",
             out.warnings
         );
-        // The second role never ran: the abort stopped the pipeline.
+        
         assert!(
             !out.roles.iter().any(|r| r.role == RoleId::Coder),
             "roles: {:?}",
@@ -2126,13 +2030,9 @@ mod tests {
         assert!(log.contains("RoleFinished"), "{log}");
     }
 
-    // --- delegate_task -----------------------------------------------------
-
     #[tokio::test]
     async fn a_role_can_delegate_a_bounded_sub_task_end_to_end() {
-        // researcher's own call -> delegate_task; the delegated sub-loop's
-        // one call -> plain text, no further tool calls, ending the
-        // sub-task at 1 step; back in the role's own loop -> findings.
+
         let agent = scripted(vec![
             Scripted::ToolCall {
                 name: "delegate_task".into(),
@@ -2151,11 +2051,6 @@ mod tests {
             "the role still reaches its own findings: {out:?}"
         );
 
-        // A delegation skips Registry::execute, which is also where every
-        // other tool call's audit event gets written - so this is the one
-        // thing that has to be asserted directly rather than inherited for
-        // free: the database, not just the live progress stream, must show
-        // that a delegation happened and how it ended.
         let events = agent.db.events_for_flow(&out.flow_id).unwrap();
         assert!(
             events
@@ -2275,7 +2170,7 @@ mod tests {
         let tool_ctx = agent.tool_ctx(None, false).unwrap();
         let memory = agent.memory("test");
         let opts = FlowOptions::new("127.0.0.1", "127.0.0.1");
-        let mut budget = 0usize; // already exhausted by earlier (hypothetical) calls
+        let mut budget = 0usize; 
 
         let body = run_delegate_task(
             &agent,

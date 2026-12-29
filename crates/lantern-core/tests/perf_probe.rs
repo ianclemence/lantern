@@ -1,10 +1,4 @@
-//! Empirical probe for the storage hot paths.
-//!
-//! Run with:
-//!   cargo test -p lantern-core --release --test perf_probe -- --ignored --nocapture
-//!
-//! The fixture inserts rows through the schema directly so the probe measures
-//! the read path the application uses, not ten thousand individual writes.
+
 
 use lantern_core::config::{Config, Paths};
 use lantern_core::storage::Db;
@@ -207,8 +201,7 @@ fn probe_storage_scaling() {
     db.delete_flow(FLOW).unwrap();
     let delete_ms = t.elapsed().as_secs_f64() * 1_000.0;
     println!("delete_flow (explicit)    {delete_ms:9.2} ms");
-    // Cascade-per-row was ~172 ms; explicit child deletes with FK suspended
-    // are ~49 ms. 100 ms leaves headroom for slower disks.
+
     assert!(
         delete_ms < 100.0,
         "delete_flow regressed to {delete_ms:.1} ms"

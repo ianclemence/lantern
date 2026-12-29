@@ -1,27 +1,16 @@
-//! Model routing and retry policy.
-//!
-//! Two decisions the agent makes on every model call:
-//!
-//! * **which model** — cheap models for decomposition and planning, strong
-//!   models for tool work and validation (`CallClass`);
-//! * **whether to retry** — a 429, 5xx, overload, or timeout is worth another
-//!   attempt with backoff; a 400 or auth failure is not.
-//!
-//! The provider itself may also retry HTTP failures; this layer covers the
-//! errors it surfaces and gives every caller one place to see the policy.
+
 
 use std::time::Duration;
 
-/// What a model call is for. Routing maps this to a fast or strong model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallClass {
-    /// Break the directive into goals.
+    
     Decompose,
-    /// Order work, compact context, write prose.
+    
     Plan,
-    /// Tool-driven assessment turns.
+    
     Work,
-    /// Proof, retest, and finding validation.
+    
     Validate,
 }
 
@@ -35,18 +24,16 @@ impl CallClass {
         }
     }
 
-    /// Classes that only need a cheap model.
     pub fn is_cheap(self) -> bool {
         matches!(self, CallClass::Decompose | CallClass::Plan)
     }
 }
 
-/// Retry policy for a model call.
 #[derive(Debug, Clone, Copy)]
 pub struct RetryPolicy {
-    /// Total attempts, including the first.
+    
     pub attempts: u32,
-    /// Base backoff; attempt *n* waits `base_ms * 2^(n-1)`, capped.
+    
     pub base_ms: u64,
 }
 
@@ -60,7 +47,7 @@ impl Default for RetryPolicy {
 }
 
 impl RetryPolicy {
-    /// No sleeping: used by tests and by an operator who wants a fast failure.
+    
     pub fn immediate() -> Self {
         Self {
             attempts: 3,
@@ -81,11 +68,6 @@ impl RetryPolicy {
     }
 }
 
-/// True when an error string looks like a transient endpoint or transport
-/// failure. Deliberately conservative: a 400, 401, 403, or 404 is not retried.
-/// Provider-side exhaustion (HTTP 402 / insufficient balance or credit):
-/// retrying cannot help, and callers should degrade to finishing with the
-/// evidence already recorded instead of failing the whole flow.
 pub fn is_provider_exhausted(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
     lower.contains("402")

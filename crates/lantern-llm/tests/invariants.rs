@@ -1,8 +1,4 @@
-//! Property tests for the context window.
-//!
-//! The historical fixes here were a provider rejecting a tool reply whose
-//! request had been trimmed away, and a summary that left an orphan reply.
-//! The invariants are stated over arbitrary valid transcripts.
+
 
 use lantern_llm::provider::{Message, Role, ToolCall};
 use lantern_llm::ContextWindow;
@@ -16,8 +12,6 @@ fn call(id: &str) -> ToolCall {
     }
 }
 
-/// Every tool reply follows the assistant message that requested it, and the
-/// request's call id matches the reply's id.
 fn assert_pairs_intact(messages: &[Message]) {
     let mut open: Vec<&str> = Vec::new();
     for (i, m) in messages.iter().enumerate() {
@@ -86,8 +80,7 @@ proptest! {
         let cw = transcript(ops);
         let out = cw.render("SYSTEM PROMPT");
         let used: usize = out.iter().map(Message::estimate_tokens).sum();
-        // The algorithm accounts for the system prompt and the summary before
-        // fitting live messages, so the whole request must fit.
+
         prop_assert!(used <= 400, "rendered {used} tokens into a 400-token window");
     }
 
@@ -96,8 +89,7 @@ proptest! {
         ops in prop::collection::vec((0u8..4, 0u8..8), 1..80),
     ) {
         let mut cw = transcript(ops);
-        // A summary is only claimed to shrink a window that actually crossed
-        // the threshold; on a tiny window, adding a summary can add tokens.
+
         prop_assume!(cw.needs_summary());
         let before = cw.tokens();
         cw.apply_summary("short summary".into());

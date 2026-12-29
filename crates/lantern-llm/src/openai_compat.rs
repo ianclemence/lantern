@@ -1,5 +1,4 @@
-//! OpenAI-compatible chat client (DeepSeek is the default endpoint; any
-//! compatible base URL works). Reads the key from memory only.
+
 
 use crate::provider::{
     BoxFuture, ChatProvider, ChatReply, Effort, Message, Role, StreamEvent, StreamSink, ToolCall,
@@ -9,21 +8,19 @@ use anyhow::{anyhow, bail, Context};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-/// How a provider spells reasoning controls. The normalized `Effort` is
-/// translated into exactly the field that provider documents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dialect {
-    /// OpenAI and most compatible endpoints: `reasoning_effort`.
+    
     OpenAi,
-    /// DeepSeek: `thinking: {type: enabled|disabled}` plus `reasoning_effort`.
+    
     DeepSeek,
-    /// OpenRouter: a single `reasoning: {effort}` object.
+    
     OpenRouter,
-    /// Alibaba/Qwen: `enable_thinking` plus `thinking_budget`.
+    
     Qwen,
-    /// Moonshot/Kimi and Zhipu/GLM: `thinking: {type: enabled|disabled}`.
+    
     ThinkingToggle,
-    /// Mistral publishes no reasoning-effort field.
+    
     NoReasoning,
 }
 
@@ -173,7 +170,10 @@ impl OpenAiCompat {
         self.model.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    /// Translate the normalized effort into the fields this provider expects.
+    fn cumulative_tool_args(&self) -> bool {
+        matches!(self.dialect, Dialect::NoReasoning)
+    }
+
     fn reasoning_fields(&self, effort: Option<Effort>) -> ReasoningFields {
         let mut out = ReasoningFields::default();
         let Some(effort) = effort else { return out };
@@ -258,7 +258,7 @@ impl OpenAiCompat {
 
             let retryable = status.as_u16() == 429
                 || status.is_server_error()
-                || status.as_u16() == 402 /* provider-specific quota blip */;
+                || status.as_u16() == 402 ;
             if retryable && attempt <= self.retries {
                 let delay = Duration::from_millis(400 * u64::from(attempt) * u64::from(attempt));
                 tracing::warn!(
@@ -271,15 +271,11 @@ impl OpenAiCompat {
                 continue;
             }
 
-            // Never echo the key; the body may quote request metadata only.
             let snippet: String = text.chars().take(400).collect();
             bail!("llm http {status}: {snippet}");
         }
     }
 
-    /// POST with `stream: true` and hand the live response to `on_line` per
-    /// SSE line. Retries happen only before the first byte of a 2xx body, so
-    /// a retry can never replay deltas the caller already displayed.
     async fn post_stream<F: FnMut(&str)>(
         &self,
         body: &WireRequest<'_>,
@@ -323,20 +319,20 @@ impl OpenAiCompat {
     }
 }
 
-/// Accumulation state for one streamed OpenAI-compat reply.
 #[derive(Default)]
 struct StreamState {
     text: String,
     reasoning: String,
     calls: Vec<ToolCall>,
+
+    /// Provider tool-args convention, set from the dialect when the stream
+    /// opens (never guessed per chunk: identical wire bytes are ambiguous).
+    cumulative: bool,
     finish_reason: Option<String>,
     usage: Option<Usage>,
     model: Option<String>,
 }
 
-/// Fold one SSE data payload (`{...}` after `data: `, or `[DONE]`) into the
-/// state, invoking `sink` for each delta it carries. Pure over the parsed
-/// JSON so the wire shape is testable without a network.
 fn apply_stream_chunk(state: &mut StreamState, payload: &str, sink: &StreamSink) {
     if payload == "[DONE]" {
         return;
@@ -386,9 +382,7 @@ fn apply_stream_chunk(state: &mut StreamState, payload: &str, sink: &StreamSink)
     }
     if let Some(calls) = delta.get("tool_calls").and_then(|c| c.as_array()) {
         for call in calls {
-            // Compat endpoints that omit `index` stream one call at a time:
-            // a new non-empty name on an occupied slot starts the next call
-            // instead of folding two calls into one (X6).
+
             let frag_name = call
                 .get("function")
                 .and_then(|f| f.get("name"))
@@ -440,20 +434,37 @@ fn apply_stream_chunk(state: &mut StreamState, payload: &str, sink: &StreamSink)
                 .unwrap_or_default();
             if slot.name.is_empty() && !frag.0.is_empty() {
                 slot.name = frag.0.to_string();
-            } else if !frag.0.is_empty()
-                && slot.arguments.is_empty()
-                && !slot.name.ends_with(frag.0)
-                && slot.name.len() < frag.0.len()
-            {
-                // Split-name providers: a longer name fragment replaces.
+            } else if !frag.0.is_empty() && slot.name.len() < frag.0.len() {
+
                 slot.name = frag.0.to_string();
             }
-            slot.arguments.push_str(frag.1);
+
+            let cumulative = state.cumulative;
+            let args_delta: String = if frag.1.is_empty() {
+                String::new()
+            } else if slot.arguments.is_empty() {
+                frag.1.to_string()
+            } else if cumulative {
+                if frag.1.starts_with(slot.arguments.as_str()) {
+                    frag.1[slot.arguments.len()..].to_string()
+                } else {
+                    frag.1.to_string()
+                }
+            } else {
+                frag.1.to_string()
+            };
+            if cumulative && frag.1.len() > slot.arguments.len()
+                && frag.1.starts_with(slot.arguments.as_str())
+            {
+                slot.arguments = frag.1.to_string();
+            } else if !args_delta.is_empty() {
+                slot.arguments.push_str(&args_delta);
+            }
             sink(StreamEvent::ToolCallDelta {
                 index,
                 id: slot.id.clone(),
                 name: slot.name.clone(),
-                args_fragment: frag.1.to_string(),
+                args_fragment: args_delta,
             });
         }
     }
@@ -567,7 +578,10 @@ impl ChatProvider for OpenAiCompat {
                 stream_options: Some(serde_json::json!({"include_usage": true})),
             };
 
-            let mut state = StreamState::default();
+            let mut state = StreamState {
+                cumulative: self.cumulative_tool_args(),
+                ..Default::default()
+            };
             let mut on_line = |line: &str| {
                 if let Some(payload) = line.strip_prefix("data:") {
                     apply_stream_chunk(&mut state, payload.trim(), &sink);
@@ -680,9 +694,47 @@ mod tests {
         let f = client(Dialect::NoReasoning).reasoning_fields(Some(Effort::High));
         assert!(f.reasoning_effort.is_none() && f.thinking.is_none());
 
-        // No effort means "provider default" and must add nothing.
         let f = client(Dialect::DeepSeek).reasoning_fields(None);
         assert!(f.reasoning_effort.is_none() && f.thinking.is_none());
+    }
+
+    #[test]
+    fn cumulative_tool_args_resend_emits_only_new_tail() {
+
+        use std::sync::Mutex;
+        let seen: std::sync::Arc<Mutex<Vec<StreamEvent>>> = Default::default();
+        let sink: StreamSink = {
+            let seen = seen.clone();
+            std::sync::Arc::new(move |ev| seen.lock().unwrap().push(ev))
+        };
+        let mut state = StreamState {
+            cumulative: true,
+            ..Default::default()
+        };
+        let full = r#"{"target":"127.0.0.1","port":80,"stealth":true}"#;
+        
+        let prefixes = [
+            &full[..12],  
+            &full[..24],  
+            full,
+        ];
+        for p in prefixes {
+            let quoted = serde_json::to_string(p).unwrap();
+            let payload = format!(
+                r#"{{"choices":[{{"delta":{{"tool_calls":[{{"index":0,"id":"c1","function":{{"name":"port_scan","arguments":{quoted}}}}}]}}}}]}}"#
+            );
+            apply_stream_chunk(&mut state, &payload, &sink);
+        }
+        assert_eq!(state.calls.len(), 1);
+        assert_eq!(state.calls[0].arguments, full);
+
+        let mut joined = String::new();
+        for ev in seen.lock().unwrap().iter() {
+            if let StreamEvent::ToolCallDelta { args_fragment, .. } = ev {
+                joined.push_str(args_fragment);
+            }
+        }
+        assert_eq!(joined, full);
     }
 
     #[test]
@@ -741,16 +793,6 @@ mod tests {
         assert_eq!(c.unwrap().name, "openai-compat:https://example.invalid");
     }
 
-    // --- stream assembly property tests ------------------------------------
-    //
-    // `apply_stream_chunk` is payload-granular: SSE line framing happens
-    // upstream (`fetch::read_sse_lines` handing whole `data:` lines to the
-    // closure in `chat_stream`). A payload split mid-JSON is therefore
-    // dropped, not buffered — byte-split equivalence does not apply (the
-    // deterministic test below pins that contract). What must hold is that
-    // assembling a payload sequence, however the deltas are grouped or
-    // interleaved, yields exactly the concatenation of its fragments.
-
     fn collecting_sink() -> (
         std::sync::Arc<std::sync::Mutex<Vec<StreamEvent>>>,
         StreamSink,
@@ -764,8 +806,7 @@ mod tests {
     }
 
     fn garbage_without_open_brace() -> impl Strategy<Value = String> {
-        // No '{' means the input can never parse as a JSON object, so it can
-        // carry no choices/deltas: a true garbage oracle.
+
         prop::collection::vec(
             (0u32..0x300).prop_filter("not a brace", |&c| c != '{' as u32),
             0..40,
@@ -888,7 +929,6 @@ mod tests {
             prop_assert_eq!(usage.output_tokens, 7);
             prop_assert_eq!(state.finish_reason.as_deref(), Some("tool_calls"));
 
-            // Sink events are the same fragments, per channel.
             let events = seen.lock().unwrap();
             let concat = |pick: &dyn Fn(&StreamEvent) -> Option<String>| -> String {
                 events.iter().filter_map(pick).collect()
@@ -920,8 +960,6 @@ mod tests {
                 prop_assert_eq!(args, expected[2 + i].clone());
             }
 
-            // Grouping invariance: feeding the sequence in two batches into
-            // one state lands on exactly the whole-sequence assembly.
             let mid = payloads.len() / 2;
             let whole = assemble(&payloads);
             let split = assemble(&[payloads[..mid].to_vec(), payloads[mid..].to_vec()].concat());
@@ -951,9 +989,7 @@ mod tests {
 
     #[test]
     fn openai_stream_wrong_shapes_and_truncated_payloads_emit_nothing() {
-        // Every proper prefix of a valid payload is incomplete JSON (the
-        // opening braces stay unclosed): dropped wholesale, never partially
-        // applied. This pins the payload-granular contract of the folders.
+
         let payload = r#"{"choices":[{"delta":{"content":"hello"}}]}"#;
         for end in 0..payload.len() {
             let (seen, sink) = collecting_sink();

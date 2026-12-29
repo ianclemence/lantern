@@ -1,6 +1,4 @@
-//! End-to-end checks for the supervisor graph: a flow records durable phase
-//! checkpoints, and resuming an existing flow continues from that checkpoint
-//! instead of restarting the assessment.
+
 
 use lantern_agent::graph::{Phase, Supervisor};
 use lantern_agent::{run_flow, AgentCtx, FlowOptions};
@@ -79,7 +77,7 @@ async fn resume_from_assess_skips_the_assessment_and_writes_the_report() {
         .db
         .add_goal(flow_id, "Map the reachable surface", 5)
         .unwrap();
-    // Simulate a crash after the assessment node but before the report node.
+    
     let mut sup = Supervisor::load_or_start(&agent.db, flow_id).unwrap();
     sup.complete(&agent.db, Phase::Assess, 0, 4, "assessment done")
         .unwrap();
@@ -99,7 +97,7 @@ async fn resume_from_assess_skips_the_assessment_and_writes_the_report() {
         Supervisor::load_or_start(&agent.db, flow_id).unwrap().at(),
         Phase::Done
     );
-    // The open goal keeps the run `partial`, not `completed`.
+    
     assert_eq!(
         agent.db.get_flow(flow_id).unwrap().unwrap().status,
         "partial"

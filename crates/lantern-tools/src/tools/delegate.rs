@@ -1,37 +1,11 @@
-//! `delegate_task`: one bounded, auditable sub-investigation a role can spin
-//! off mid-flow, rather than the fixed pipeline's only unit of work being a
-//! whole role.
-//!
-//! This is registered like any other tool - so it shows up in `lantern
-//! tools`, carries a normal JSON schema, and is scope/offensive-gated the
-//! same way - but it has no real body here. The actual sub-conversation
-//! needs to call the model, which this crate has no access to
-//! (`lantern-tools` does not depend on the orchestration loop in
-//! `lantern-agent`); `lantern_agent::runtime::role_loop` intercepts a call
-//! to this tool *before* it ever reaches `Registry::execute` and runs the
-//! bounded sub-loop itself.
-//!
-//! `execute` here exists purely as a fail-closed safety net: if some future
-//! code path ever calls the registry directly with this tool name instead
-//! of going through that interception, it refuses rather than silently
-//! doing nothing or - worse - attempting something unbounded. The real
-//! safety properties (no recursive delegation, the tool subset a delegated
-//! sub-task gets can never exceed what the calling role already had, a hard
-//! cap on steps per call and in total across one role's invocation) live in
-//! `runtime.rs`, next to the model calls they bound, and are documented and
-//! tested there.
+
 
 use crate::ctx::ToolCtx;
 use crate::registry::{Tool, ToolOutput};
 use serde_json::json;
 
-/// Hard ceiling on one delegated sub-task's own step budget. The caller may
-/// ask for less; it can never get more by asking.
 pub const MAX_STEPS_PER_CALL: usize = 5;
 
-/// Hard ceiling on total delegated steps across every `delegate_task` call
-/// within one role's own invocation - stops a role multiplying its own step
-/// budget unboundedly by calling this repeatedly.
 pub const TOTAL_STEP_BUDGET: usize = 10;
 
 pub struct DelegateTask;

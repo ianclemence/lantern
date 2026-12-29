@@ -1,5 +1,4 @@
-//! `triage_finding`: the seven-question gate as an agent tool, so a role can
-//! check a candidate before it writes it into the findings block.
+
 
 use crate::ctx::ToolCtx;
 use crate::registry::{Tool, ToolOutput};

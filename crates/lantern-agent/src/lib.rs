@@ -1,9 +1,4 @@
-//! Lantern agent runtime: roles, prompts, the tool-calling loop, review and
-//! deterministic reporting. Cross-role memory lives in `lantern-tools` so
-//! prompts and the memory tools read one store.
-//!
-//! The crate has no HTTP server and no threads of its own - everything runs on
-//! the caller's tokio runtime so the device stays responsive.
+
 
 pub mod autonomy;
 pub mod ctx;

@@ -1,9 +1,4 @@
-//! Passive, outside-in cloud storage exposure checks: S3, Azure Blob, GCS.
-//!
-//! No credentials of any kind - every request is exactly what an anonymous
-//! visitor's browser would send. A 200 with a listing body means the bucket
-//! itself is configured to let anyone enumerate its contents; nothing here
-//! downloads an object, only (at most) a list of their names.
+
 
 use crate::ctx::ToolCtx;
 use crate::registry::{Tool, ToolOutput};
@@ -51,11 +46,7 @@ impl Tool for CloudBucketCheck {
             if !valid_bucket_name(&name) {
                 anyhow::bail!("invalid bucket/account name");
             }
-            // The declared scope names the asset itself (the bucket/account
-            // name), the same way `amass` scope-checks a domain even though
-            // the DNS resolution it drives lands on third-party
-            // infrastructure: the operator is attesting ownership of the
-            // name, not of AWS's/Microsoft's/Google's own servers.
+
             ctx.check_scope(&name)?;
 
             let (url, provider_label) = match provider.as_str() {

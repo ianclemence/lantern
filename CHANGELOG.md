@@ -4,6 +4,94 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.7.20] - 2026-12-29
+
+### Added
+
+- **Scenario evals** (`lantern eval --scenario <file>`, `crates/lantern-cli/src/eval.rs`,
+  `evals/`): fixed assessment scenarios graded programmatically — detection
+  recall against expected findings (keyword + severity), precision allowance
+  for benign findings, scope discipline over every recorded tool-call URL,
+  and step/token budget caps. No LLM judge: deterministic graders only, so a
+  score means the same thing on every run. Scored JSON reports land under
+  `reports/evals/`; exit code is CI-usable. First scenario
+  `evals/local-testapp.json` passes 8/8 against the bundled vulnerable test
+  app (XSS, exposed credentials, debug disclosure all detected, scope clean).
+- **Team coordination prompts** (`lantern-agent/src/prompts.rs`,
+  `autonomy.rs`): an explicit COORDINATION section in the shared charter —
+  work flows up, sub-tasks answer to their parent role, workers report
+  through the shared graph (`record_fact` / `record_asset` /
+  `report_finding` ARE the report), the orchestrator owns the operator-facing
+  answer. Worker and delegated sub-task system prompts now state their
+  reporting channel and parent explicitly.
+
+### Fixed
+
+- **Doubled tool-argument streams on cumulative providers**
+  (`lantern-llm/src/openai_compat.rs`): some OpenAI-compatible backends
+  (GLM-style routers) resend the full accumulated tool arguments in every
+  stream chunk instead of incremental fragments; appending them doubled the
+  arguments. The convention is now declared per dialect
+  (`cumulative_tool_args`), not guessed per chunk — identical wire bytes are
+  ambiguous, so guessing misfired on coincidental prefixes (caught by the
+  property test).
+- **Workspace test build for the no_std wasm core**: the Umber-Finch panic
+  handler and wasm ABI exports are now target-gated, so `cargo test
+  --workspace` builds `umber-finch-wasm` for the host without duplicate
+  `panic_impl` / libc `read` symbol conflicts.
+
+### Changed
+
+- **Token efficiency (less is more)**: `catalogue_run`'s schema no longer
+  inlines the 276-name verified-tool enum (~900 tokens, 17% of the
+  pentester's per-call schema budget); `arsenal_lookup` remains the
+  discovery path and the refusal message points to it. Pentester tool
+  schemas measured 5,444 → 4,619 tokens. Working-set budget documented
+  against current agent-engineering guidance (smallest high-signal set;
+  stable cacheable prefix for provider prompt caching; measured live peak
+  1,851/6,000 tokens).
+- **TUI stream UX** (`lantern-cli/src/chat.rs`): tool re-runs collapse into
+  one counted row (`xss_probe ×3`), workers carry intent-derived display
+  names instead of raw `worker-N` ids everywhere (stream, TEAM sidebar
+  panel), grouped re-run outputs accumulate under `ctrl+o`, and transcript
+  links open in the browser on click. All 27 slash commands verified wired
+  end to end.
+
+- **Numes gateway provider preset** (`lantern-core/src/providers.rs`):
+  OpenAI-wire preset `numes` → `https://api.numes.ai/api/v1`, key variable
+  `NUMES_API_KEY`, default model `dealignai/glm-5.3-flash-uncensored-fp8`.
+  Verified live end-to-end (model discovery, streaming chat, tool-calling
+  flows). Credentials and the operator config now default to it.
+- **Forced wrap-up turn on step-cap exhaustion** (`lantern-agent/src/runtime.rs`):
+  when a role's step budget or token budget ends the loop right after a
+  tool-call turn, the role previously returned mid-work prose with no
+  findings block, silently dropping verified tool results (observed live:
+  `xss_probe` reported `executable=true` and the flow recorded 0 findings).
+  One final no-tools model turn now asks the role to conclude and emit the
+  findings JSON from the evidence already collected.
+- **`PYTHONPATH` for pip-installed tools** (`lantern-core/src/config.rs`,
+  `lantern-tools/src/exec.rs`): the sandbox sets `HOME` to the flow workdir,
+  which hid `pip install --user` modules from every pip-shipped tool
+  (impacket, hashid, ...). The config now captures the real user
+  site-packages dir at load time and hands it to children as `PYTHONPATH`
+  (static config data, never model- or flow-controlled).
+- **In-run installable catalogue binaries** (`tools/install.rs`,
+  `cli/setup.rs`): `hashid`/`xortool` (pip) and `ssdeep`/`tcpflow` (apt)
+  joined the `tool_install` closed enum and the opt-in setup profiles, with a
+  new drift test keeping the two tables in sync.
+
+### Fixed
+
+- **125 runner specs silently inactive**: specs written with `args` as a
+  string (instead of an argv list) failed `serde` deserialization and were
+  dropped from `catalogue_run`'s runnable set without any error. All specs
+  are now proper argv lists; interpreter-prefixed binaries were normalized
+  to bare names, and tools needing interpreters/java classpaths/listeners
+  were honestly demoted to `operator-run` (310 implemented, 276 verified
+  specs).
+- Pentester role default step budget 6 → 14: six steps routinely cut the
+  role off mid-verification before it could follow up on discovery hits.
+
 ## [0.7.19] - 2026-12-16
 
 ### Fixed

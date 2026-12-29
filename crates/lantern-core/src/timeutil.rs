@@ -1,5 +1,4 @@
-//! Small time helpers. Unix epoch seconds are the storage format everywhere;
-//! RFC3339 is produced only for human-facing output (reports, CLI).
+
 
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
@@ -24,8 +23,6 @@ pub fn rfc3339_now() -> String {
     rfc3339(now())
 }
 
-/// A filename-safe local timestamp: `2026-11-28_16-30-05`. Used for report
-/// names so a folder of reports sorts chronologically on its own.
 pub fn filename_stamp(ts: i64) -> String {
     let t = OffsetDateTime::from_unix_timestamp(ts).unwrap_or_else(|_| OffsetDateTime::now_utc());
     format!(

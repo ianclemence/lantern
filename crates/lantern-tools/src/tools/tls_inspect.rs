@@ -1,5 +1,4 @@
-//! TLS certificate inspection using the system OpenSSL (via native-tls) and
-//! x509-parser. No `openssl s_client` child process needed.
+
 
 use crate::ctx::ToolCtx;
 use crate::registry::{Tool, ToolOutput};
@@ -7,7 +6,6 @@ use serde_json::json;
 use std::time::Duration;
 use tokio_native_tls::native_tls;
 
-/// Does `name` match the certificate's SAN/CN?
 pub fn name_matches(name: &str, sans: &[String], subject_cn: Option<&str>) -> bool {
     let name = name.trim().trim_end_matches('.').to_ascii_lowercase();
     if name.is_empty() {
@@ -22,7 +20,7 @@ pub fn name_matches(name: &str, sans: &[String], subject_cn: Option<&str>) -> bo
 
     for c in candidates {
         if let Some(suffix) = c.strip_prefix("*.") {
-            // Wildcard matches exactly one label, and not the apex itself.
+            
             let name_labels: Vec<&str> = name.split('.').collect();
             let suffix_labels: Vec<&str> = suffix.split('.').collect();
             if name_labels.len() == suffix_labels.len() + 1 && name.ends_with(&format!(".{suffix}"))
@@ -74,8 +72,6 @@ impl Tool for TlsInspect {
             let servername =
                 super::opt_str_field(&input, "servername").unwrap_or_else(|| host.clone());
 
-            // Certificates are validated for parsing, not for trust: an
-            // assessment tool must see expired/untrusted certs too.
             let connector = native_tls::TlsConnector::builder()
                 .danger_accept_invalid_certs(true)
                 .danger_accept_invalid_hostnames(true)
@@ -161,9 +157,7 @@ impl Tool for TlsInspect {
             let serial = parsed.raw_serial_as_string();
 
             let days_left = expires_in_days;
-            // A2/A3: disclose what was actually negotiated and whether the
-            // presented chain validates. This is what makes a broken chain an
-            // observable fact instead of a mysterious transport failure.
+
             let (host_for_tls, sni_for_tls) = (host.clone(), servername.clone());
             let negotiation = tokio::task::spawn_blocking(move || {
                 crate::tools::tls_probe::handshake_default(
@@ -261,7 +255,6 @@ impl Tool for TlsInspect {
     }
 }
 
-/// `CN=Foo, O=Bar` -> `Foo` for compact summaries.
 fn short(dn: &str) -> String {
     dn.split(',')
         .next()

@@ -1,24 +1,4 @@
-//! `lantern update` - deploy a published release over this install.
-//!
-//! The release channel is the only thing that may replace the running binary,
-//! and it fails closed at every step:
-//!
-//! 1. Resolve the latest GitHub release (`LANTERN_VERSION` pins a tag).
-//! 2. If the release carries a prebuilt binary for this platform, download it
-//!    and verify it: `checksums.txt` must carry a signature that checks out
-//!    under a key this binary already trusts, and the binary must hash to the
-//!    checksum that signed list gives it. A release that fails either is
-//!    refused - it is never replaced by a source build, because that would let
-//!    a tampered release choose the weaker path.
-//! 3. Only then swap it in, keeping the previous binary as `lantern.prev` so a
-//!    release that does not run can be put back.
-//! 4. If the release carries no binary for this platform, fetch the release
-//!    tag into a throwaway checkout and build it there. The build lands in a
-//!    temp directory that is removed afterwards, so it never leaves a
-//!    `target/` behind on a device where the disk budget is the design.
-//!
-//! Everything is staged while the current binary keeps running; only the swap
-//! touches the installed file.
+
 
 use anyhow::{bail, Context, Result};
 use lantern_release::{
@@ -29,40 +9,31 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// Public keys, hex, that sign lantern releases.
-///
-/// The private half lives with whoever cuts releases (`lantern-release
-/// keygen`). More than one may be listed, comma separated, so the key can be
-/// rotated: ship a release signed by the old key that also trusts the new one,
-/// then switch this constant over.
 pub const EMBEDDED_RELEASE_KEYS: &str =
     "9deadc1faf014370c893a89ac7d0e8d9e59cdfd349b4870b5daa0bd1d9510846";
 
-/// The release repository.
 const DEFAULT_REPO: &str = "ianclemence/lantern";
-/// The binary this build produces.
+
 const BINARY: &str = "lantern";
-/// API and download timeout: a stalled mirror must not hang the CLI.
+
 const TIMEOUT_SECS: u64 = 120;
-/// Free space required before staging a release.
+
 const STAGING_RESERVE: u64 = 64 * 1024 * 1024;
-/// Refuse a single download larger than this; a release binary is ~10 MB and
-/// a checksum list is a few hundred bytes.
+
 const MAX_BINARY: u64 = 512 * 1024 * 1024;
 const MAX_LIST: u64 = 1 << 20;
 
-/// Flags of `lantern update`.
 #[derive(Debug, Default, Clone)]
 pub struct Args {
-    /// Only report the installed and available versions.
+    
     pub check: bool,
-    /// Show what would be installed without touching the installed binary.
+    
     pub dry_run: bool,
-    /// Install even when the installed version is not older.
+    
     pub force: bool,
-    /// Deploy a specific tag (e.g. `v0.1.7`) instead of the latest release.
+    
     pub version: Option<String>,
-    /// Print the changelog entries this binary was built with and exit.
+    
     pub notes: bool,
 }
 
@@ -79,13 +50,11 @@ struct Asset {
     browser_download_url: String,
 }
 
-/// Where the installed binary lives, and therefore what an update must
-/// replace. No services are involved, so this is only about the file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Scope {
-    /// `~/.local/bin`, owned by the invoking user. No root required.
+    
     User,
-    /// `/usr/local/bin`; replaced through `sudo` when it is not writable.
+    
     System,
 }
 
@@ -98,7 +67,6 @@ impl std::fmt::Display for Scope {
     }
 }
 
-/// The resolved install layout.
 #[derive(Debug, Clone)]
 struct Layout {
     scope: Scope,
@@ -110,16 +78,11 @@ impl Layout {
         self.bin_dir.join(BINARY)
     }
 
-    /// An update needs root only when the directory itself is not writable by
-    /// the invoking user - replacing a file takes a rename, and a rename
-    /// needs write permission on the directory, not on the file.
     fn needs_root(&self) -> bool {
         !dir_writable(&self.bin_dir)
     }
 }
 
-/// Can this process create a file in `dir`? The only reliable answer is to
-/// try: permission bits, ownership and read-only mounts all disagree.
 fn dir_writable(dir: &Path) -> bool {
     if !dir.is_dir() {
         return match dir.parent() {
@@ -142,7 +105,6 @@ fn dir_writable(dir: &Path) -> bool {
     }
 }
 
-/// An environment override, trimmed and with whitespace treated as unset.
 fn env_or(key: &str, default: &str) -> String {
     std::env::var(key)
         .ok()
@@ -170,13 +132,6 @@ fn system_bin_dir() -> PathBuf {
     PathBuf::from(env_or("LANTERN_SYSTEM_BIN_DIR", "/usr/local/bin"))
 }
 
-/// Decide where an update must land.
-///
-/// What is actually running wins: a binary in the system bin dir is a system
-/// install, a binary in the user bin dir is a user install. A development
-/// build (`target/release/lantern`) updates whichever layout the machine
-/// already has, and defaults to the unprivileged one on a fresh machine - a
-/// stray copy in `~/.local/bin` must not outvote a real system install.
 fn decide_scope(exe: &Path, user_bin: &Path, sys_bin: &Path) -> Scope {
     let exe_dir = exe.parent().unwrap_or_else(|| Path::new(""));
     if same_dir(exe_dir, sys_bin) {
@@ -212,13 +167,10 @@ fn detect_layout() -> Layout {
     }
 }
 
-/// Asset name for this platform: `lantern-v0.1.7-aarch64-linux-gnu`.
 fn asset_name(tag: &str) -> String {
     format!("{BINARY}-{tag}-{}-linux-gnu", std::env::consts::ARCH)
 }
 
-/// The Rust target triple this build uses, so the source fallback builds the
-/// same thing.
 fn target_triple() -> String {
     format!("{}-unknown-linux-gnu", std::env::consts::ARCH)
 }
@@ -255,8 +207,6 @@ fn client() -> Result<reqwest::Client> {
         .context("building the HTTP client")
 }
 
-/// Resolve the release to deploy: the pinned `LANTERN_VERSION` tag, or the
-/// latest published one.
 async fn resolve_release(http: &reqwest::Client, pinned: Option<&str>) -> Result<Release> {
     if offline() {
         bail!("LANTERN_OFFLINE is set; the release channel is not being consulted");
@@ -283,7 +233,6 @@ async fn resolve_release(http: &reqwest::Client, pinned: Option<&str>) -> Result
         .with_context(|| format!("parsing the release at {url}"))
 }
 
-/// Download `url` to `dst`, refusing anything larger than `max_bytes`.
 async fn download(http: &reqwest::Client, url: &str, dst: &Path, max_bytes: u64) -> Result<()> {
     let resp = http
         .get(url)
@@ -312,7 +261,6 @@ async fn download(http: &reqwest::Client, url: &str, dst: &Path, max_bytes: u64)
     std::fs::write(dst, &bytes).with_context(|| format!("writing {}", dst.display()))
 }
 
-/// Free space must comfortably cover what is about to be staged.
 fn ensure_disk_space(dir: &Path, need: u64) -> Result<()> {
     let st = lantern_core::budget::FsStat::for_path(dir)
         .with_context(|| format!("measuring free space on {}", dir.display()))?;
@@ -326,8 +274,6 @@ fn ensure_disk_space(dir: &Path, need: u64) -> Result<()> {
     Ok(())
 }
 
-/// Verify a downloaded checksum list: signature first (it authenticates the
-/// list), then let the list bind the files.
 fn verify_list(list_bytes: &[u8], sig_hex: &str) -> Result<BTreeMap<String, String>> {
     let keys = trusted_keys()?;
     if keys.is_empty() {
@@ -340,8 +286,6 @@ fn verify_list(list_bytes: &[u8], sig_hex: &str) -> Result<BTreeMap<String, Stri
     parse_checksums(text)
 }
 
-/// The version a binary reports, from `<bin> --version` output such as
-/// `lantern 0.1.7` (clap prints `<name> <version>`).
 fn reported_version(output: &str) -> Option<String> {
     let mut words = output.split_whitespace();
     match (words.next(), words.next()) {
@@ -353,9 +297,6 @@ fn reported_version(output: &str) -> Option<String> {
     }
 }
 
-/// Compare releases (`v0.1.7` or `0.1.7`) for "is `a` newer than `b`".
-/// Components that are absent or unreadable count as 0, so an odd tag is
-/// offered as older rather than blocking an update.
 fn is_newer(a: &str, b: &str) -> bool {
     fn parts(v: &str) -> Vec<u64> {
         v.trim()
@@ -382,7 +323,6 @@ fn is_newer(a: &str, b: &str) -> bool {
     false
 }
 
-/// Run a binary's `--version` and return what it says.
 fn binary_version(path: &Path) -> Result<String> {
     let out = std::process::Command::new(path)
         .arg("--version")
@@ -404,9 +344,6 @@ fn version_matches_tag(reported: &str, tag: &str) -> bool {
     reported.trim().trim_start_matches('v') == tag.trim().trim_start_matches('v')
 }
 
-/// Replace `target` by writing beside it and renaming. The copy-to-`.new`-
-/// then-`rename` dance is what keeps `lantern update` from hitting "Text file
-/// busy" on the binary it is running from.
 fn atomic_install(src: &Path, target: &Path) -> Result<()> {
     let tmp = target.with_extension("new");
     std::fs::copy(src, &tmp).with_context(|| format!("writing {}", tmp.display()))?;
@@ -426,7 +363,6 @@ fn set_executable(_path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Copy the current binary aside so it can be put back.
 fn keep_previous(target: &Path) -> Option<PathBuf> {
     if !target.exists() {
         return None;
@@ -449,7 +385,6 @@ fn restore_previous(prev: &Path, target: &Path) {
     }
 }
 
-/// Install `src` at `target`, escalating only when the directory needs it.
 fn install(src: &Path, target: &Path, needs_root: bool) -> Result<()> {
     if needs_root {
         let status = std::process::Command::new("sudo")
@@ -476,9 +411,6 @@ fn which(tool: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// Build the release tag from source, for a platform the release carries no
-/// binary for. The build happens in a temp checkout, so the owner's working
-/// tree is never touched and no `target/` survives the update.
 async fn stage_source(tag: &str, staging: &Path) -> Result<PathBuf> {
     for tool in ["git", "cargo"] {
         if which(tool).is_none() {
@@ -538,13 +470,12 @@ async fn stage_source(tag: &str, staging: &Path) -> Result<PathBuf> {
     Ok(built)
 }
 
-/// The whole update: stage, confirm, swap, confirm again.
 async fn deploy(release: Release, layout: &Layout, force: bool) -> Result<()> {
     let tag = release.tag_name.clone();
     let staging = std::env::temp_dir().join(format!("lantern-rel-{}", std::process::id()));
     std::fs::create_dir_all(&staging).with_context(|| format!("creating {}", staging.display()))?;
     let result = stage_and_install(&release, layout, force, &staging).await;
-    // Nothing staged is wanted afterwards: the installed copy is the answer.
+    
     let _ = std::fs::remove_dir_all(&staging);
     result.with_context(|| format!("updating to {tag}"))
 }
@@ -560,14 +491,11 @@ async fn stage_and_install(
     let target = layout.target();
     let current = env!("CARGO_PKG_VERSION");
 
-    // 1. stage while the current binary keeps running
     let staged = match release.assets.iter().find(|a| a.name == asset_name(tag)) {
         Some(asset) => stage_assets(&http, release, asset, staging).await?,
         None => stage_source(tag, staging).await?,
     };
 
-    // 2. confirm the staged binary is what the tag says it is. The tag name
-    //    is not signed; the binary is.
     let reported = match binary_version(&staged) {
         Ok(v) => v,
         Err(e) => {
@@ -585,7 +513,6 @@ async fn stage_and_install(
         return Ok(());
     }
 
-    // 3. swap it in, keeping the previous binary
     let needs_root = layout.needs_root();
     println!(
         "  Installing {}{}{BINARY}",
@@ -600,7 +527,6 @@ async fn stage_and_install(
         return Err(e);
     }
 
-    // 4. confirm what is now installed really runs
     match binary_version(&target) {
         Ok(got) if version_matches_tag(&got, tag) => {
             println!("  Installed {BINARY} {got} -> {}", target.display());
@@ -630,8 +556,6 @@ async fn stage_and_install(
     Ok(())
 }
 
-/// Download the release's own checksum list and signature, verify them, then
-/// download the binary and check it against the list.
 async fn stage_assets(
     http: &reqwest::Client,
     release: &Release,
@@ -648,7 +572,6 @@ async fn stage_assets(
     let list_asset = find(CHECKSUMS_ASSET)?;
     let sig_asset = find(SIGNATURE_ASSET)?;
 
-    // The download, the verified copy and the swap all need room at once.
     ensure_disk_space(staging, STAGING_RESERVE)?;
 
     let list_path = staging.join(CHECKSUMS_ASSET);
@@ -672,13 +595,8 @@ async fn stage_assets(
     Ok(bin_path)
 }
 
-/// `lantern update` entry point.
-/// The changelog embedded at build time, so `lantern update --notes` works
-/// even when the checkout is gone.
 pub const CHANGELOG: &str = include_str!("../../../CHANGELOG.md");
 
-/// Verify that the running binary is byte-identical to the signed release
-/// asset for its own version. Read-only: nothing is downloaded into place.
 pub async fn verify_install() -> Result<()> {
     let current = env!("CARGO_PKG_VERSION");
     let tag = format!("v{current}");
@@ -810,7 +728,7 @@ mod tests {
     fn the_running_install_decides_the_scope() {
         let user = Path::new("/home/op/.local/bin");
         let sys = Path::new("/usr/local/bin");
-        // What is running wins.
+        
         assert_eq!(
             decide_scope(Path::new("/usr/local/bin/lantern"), user, sys),
             Scope::System
@@ -820,7 +738,6 @@ mod tests {
             Scope::User
         );
 
-        // A development build: update the layout this machine already has...
         let tmp = std::env::temp_dir();
         let exe = tmp.join("target/release/lantern");
         let ghost = tmp.join(format!("lantern-nosuch-{}", std::process::id()));
@@ -831,7 +748,7 @@ mod tests {
         let sys_bin = dir.join("bin");
         std::fs::create_dir_all(&sys_bin).unwrap();
         std::fs::write(sys_bin.join("lantern"), b"x").unwrap();
-        // ...and never let a user copy outvote a real system install.
+        
         assert_eq!(decide_scope(&exe, user, &sys_bin), Scope::System);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -851,12 +768,10 @@ mod tests {
 
     #[test]
     fn only_a_signature_under_a_trusted_key_passes() {
-        // A malformed signature is refused outright.
+        
         let err = verify_list(b"deadbeef  lantern\n", "00").unwrap_err();
         assert!(format!("{err:#}").contains("signature"), "{err:#}");
 
-        // A well-formed signature from a key this build does not trust is
-        // refused too - that is the whole point of the embedded key.
         let key = SigningKey::from_bytes(&[5u8; 32]);
         let list = b"0000000000000000000000000000000000000000000000000000000000000000  lantern\n";
         let sig = hex::encode(key.sign(&lantern_release::sha256_bytes(list)).to_bytes());
@@ -865,8 +780,6 @@ mod tests {
             "an untrusted signer must be refused"
         );
 
-        // Trusting it as an additional key (how rotation works) makes the
-        // same list verify, and the list then binds the file it names.
         std::env::set_var(
             "LANTERN_RELEASE_PUBKEY",
             hex::encode(key.verifying_key().to_bytes()),

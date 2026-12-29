@@ -1,8 +1,4 @@
-//! Embeddings with an explicit "not available" state.
-//!
-//! If Ollama is reachable and the model is present we get free local semantic
-//! memory. If not, the runtime falls back to keyword search and says so loudly —
-//! it never pretends semantic memory is on.
+
 
 use crate::provider::BoxFuture;
 use anyhow::Context;
@@ -15,7 +11,6 @@ pub trait Embedder: Send + Sync {
     fn embed<'a>(&'a self, text: &'a str) -> BoxFuture<'a, anyhow::Result<Vec<f32>>>;
 }
 
-/// Disabled state: callers must surface a warning, not a crash.
 #[derive(Debug, Default, Clone)]
 pub struct NoEmbedder;
 
@@ -76,8 +71,6 @@ impl OllamaEmbedder {
         &self.model
     }
 
-    /// Returns `Some` only when the endpoint answers and the model is present.
-    /// Any failure yields `None`; the caller logs the reason.
     pub async fn probe(url: &str, model: &str) -> Option<String> {
         let url = url.trim_end_matches('/');
         let tags = reqwest::Client::builder()
@@ -139,9 +132,6 @@ impl Embedder for OllamaEmbedder {
     }
 }
 
-/// The embedder the configuration asks for: local Ollama when it is enabled,
-/// the explicit "nothing available" state otherwise. Synchronous and cheap -
-/// the client only talks to the network when it is actually used.
 pub fn embedder_from(cfg: &lantern_core::config::EmbedConfig) -> std::sync::Arc<dyn Embedder> {
     match cfg.mode {
         lantern_core::config::EmbedMode::Ollama => {
@@ -157,7 +147,7 @@ mod tests {
 
     #[tokio::test]
     async fn probe_reports_missing_model() {
-        // Point at a closed port: must be None, never a panic.
+        
         assert!(
             OllamaEmbedder::probe("http://127.0.0.1:1", "nomic-embed-text")
                 .await
@@ -174,7 +164,7 @@ mod tests {
 
     #[tokio::test]
     async fn probes_live_ollama_if_present() {
-        // This device runs Ollama with nomic-embed-text; tolerate absence.
+        
         if let Some(name) =
             OllamaEmbedder::probe("http://127.0.0.1:11434", "nomic-embed-text").await
         {

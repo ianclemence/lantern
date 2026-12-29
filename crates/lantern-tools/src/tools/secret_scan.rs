@@ -1,34 +1,12 @@
-//! Regex-based secret detection over text the flow already has.
-//!
-//! The real-world case: a researcher role fetches a page or a JS bundle with
-//! `http_probe`, and that response body contains a live AWS key, a Stripe
-//! secret key, or a hardcoded JWT - the kind of finding that happens
-//! constantly in the wild (exposed `.env` files, source maps, webpack
-//! bundles shipped with secrets baked in) and that nothing else in this
-//! toolset looks for. This is gitleaks/trufflehog's core idea in miniature:
-//! match known credential *shapes*, not content the model has to recognise
-//! itself.
-//!
-//! No network access, no file access, no target of any kind - this operates
-//! purely on a string the caller already has, so there is nothing to scope-
-//! check. Matches are masked before they ever reach the model's context, the
-//! database, or a report: this tool exists to flag that a secret is present
-//! and where, never to carry the live credential value any further than it
-//! has to.
+
 
 use crate::registry::{Tool, ToolOutput};
 use regex::Regex;
 use serde_json::{json, Value};
 use std::sync::OnceLock;
 
-/// Text larger than this is almost certainly a whole bundle, not the
-/// snippet this tool is for; keep the model fetching smaller slices instead
-/// of dumping megabytes of text into one call.
 const MAX_TEXT_BYTES: usize = 200_000;
 
-/// (kind, pattern). Patterns are deliberately conservative - shape-based,
-/// not a guess at validity - so a hit is "this looks like a credential",
-/// worth a human or coder-role second look, not a verified live secret.
 const SIGNATURES: &[(&str, &str)] = &[
     ("AWS Access Key ID", r"\b(AKIA|ASIA)[0-9A-Z]{16}\b"),
     (
@@ -98,9 +76,6 @@ fn compiled() -> &'static [(&'static str, Regex)] {
     })
 }
 
-/// Show enough of a match to confirm the type without handing the model (or
-/// a log, or a report) a usable credential: first 4 and last 4 characters,
-/// the middle replaced regardless of length.
 fn mask(s: &str) -> String {
     let chars: Vec<char> = s.chars().collect();
     if chars.len() <= 10 {
@@ -111,8 +86,6 @@ fn mask(s: &str) -> String {
     format!("{head}…({} chars)…{tail}", chars.len())
 }
 
-/// One credential-shaped match. The value is already masked; it is never the
-/// live secret.
 #[derive(Debug, Clone)]
 pub struct SecretFinding {
     pub kind: &'static str,
@@ -121,8 +94,6 @@ pub struct SecretFinding {
     pub offset: usize,
 }
 
-/// Scan text for credential shapes. Shared by the `secret_scan` tool and the
-/// JavaScript analyzer so both report the same signatures.
 pub fn scan_text(text: &str) -> Vec<SecretFinding> {
     let mut findings = Vec::new();
     for (kind, re) in compiled() {
@@ -229,10 +200,7 @@ impl Tool for SecretScan {
             Ok(ToolOutput::new(
                 summary,
                 json!({"source": source, "findings": findings_json}),
-                // `ok: false` here does not mean the call failed - it means
-                // there is something worth the reflector role's attention,
-                // the same convention host-tool adapters use for "ran fine,
-                // but look at this."
+
                 ok,
             ))
         })
@@ -246,8 +214,7 @@ mod tests {
     use proptest::prelude::*;
 
     proptest! {
-        /// A mask may show that a secret exists, never the whole value. This
-        /// is the invariant the tool's whole design rests on.
+
         #[test]
         fn mask_never_returns_the_full_secret(secret in "[A-Za-z0-9_\\-]{1,120}") {
             let masked = mask(&secret);

@@ -1,17 +1,10 @@
-//! Version-pinned TLS probes (A2/A3 in the NMB review).
-//!
-//! `tls_inspect` answers "is the certificate valid for this name?" It cannot
-//! answer "does the server still accept TLS 1.0?" because `native-tls` does not
-//! expose version pinning or the negotiated protocol. This tool does, using the
-//! system OpenSSL directly, and captures one traffic record per handshake so a
-//! refused or accepted version is evidence rather than a claim.
+
 
 use crate::ctx::ToolCtx;
 use crate::registry::{Tool, ToolOutput};
 use serde_json::json;
 use std::time::Duration;
 
-/// One version we attempt, in stable report order.
 pub const VERSIONS: &[(&str, openssl::ssl::SslVersion)] = &[
     ("ssl3", openssl::ssl::SslVersion::SSL3),
     ("tls1.0", openssl::ssl::SslVersion::TLS1),
@@ -46,8 +39,6 @@ fn classify_error(err: &str) -> &'static str {
     }
 }
 
-/// Perform one handshake pinned to `version`. Blocking; called from
-/// `spawn_blocking`.
 pub fn handshake_pinned(
     host: &str,
     port: u16,
@@ -74,14 +65,9 @@ pub fn handshake_pinned(
             return out;
         }
     };
-    // We are inspecting, not trusting: a broken chain must still complete the
-    // handshake so the negotiated version is observable. The verification
-    // result is recorded separately and is the actual evidence.
+
     builder.set_verify(SslVerifyMode::NONE);
-    // The host OpenSSL may default to SECLEVEL=2, which refuses a TLS 1.0
-    // ClientHello before it leaves the client. For an inspection probe we must
-    // send the old ClientHello so a server-side refusal (alert 70) is
-    // observable; this only lowers the client policy for this handshake.
+
     let _ = builder.set_cipher_list("DEFAULT@SECLEVEL=0");
     builder.set_security_level(0);
     if builder.set_min_proto_version(Some(ssl_version)).is_err()
@@ -121,8 +107,6 @@ pub fn handshake_pinned(
     out
 }
 
-/// A default-policy handshake, used by `tls_inspect` to disclose the actual
-/// negotiated protocol, cipher, and chain verification result. No pinning.
 pub fn handshake_default(host: &str, port: u16, sni: &str, timeout: Duration) -> VersionResult {
     use openssl::ssl::{SslConnector, SslMethod, SslVerifyMode};
     let mut out = VersionResult {
@@ -229,10 +213,6 @@ impl Tool for TlsVersions {
                 .await
                 .map_err(|e| anyhow::anyhow!("tls handshake task failed: {e}"))?;
 
-                // If the local OpenSSL cannot even construct this version,
-                // send a raw legacy ClientHello so the server's alert is still
-                // evidence. This is what turns "client-limited" into
-                // "server-refused" for SSLv3.
                 let wire = match *name {
                     "ssl3" => Some(0x0300u16),
                     "tls1.0" => Some(0x0301),
@@ -388,13 +368,6 @@ mod tests {
     }
 }
 
-// --- raw legacy ClientHello ------------------------------------------------
-//
-// OpenSSL 3 is commonly built without SSLv3, so `set_min_proto_version` fails
-// before a byte leaves the client. A raw ClientHello lets the server's own
-// answer (an alert or a ServerHello) be the evidence instead of a client
-// limitation.
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RawTlsResult {
     pub sent_hex: String,
@@ -406,37 +379,33 @@ pub struct RawTlsResult {
     pub error: Option<String>,
 }
 
-/// Minimal SSLv3/TLS 1.0 ClientHello. `version` is the wire version (0x0300
-/// for SSLv3, 0x0301 for TLS 1.0). No SNI extension: the legacy handshake is
-/// only used to observe a protocol-version verdict.
 pub fn raw_client_hello(version: u16) -> Vec<u8> {
     let mut handshake = Vec::new();
-    handshake.push(1u8); // ClientHello
-    handshake.extend_from_slice(&[0, 0, 0]); // length, filled below
+    handshake.push(1u8); 
+    handshake.extend_from_slice(&[0, 0, 0]); 
     handshake.extend_from_slice(&version.to_be_bytes());
     handshake.extend_from_slice(&[
         0x4c, 0x61, 0x6e, 0x74, 0x65, 0x72, 0x6e, 0x2d, 0x52, 0x61, 0x77, 0x2d, 0x43, 0x48, 0x2d,
         0x30, 0x30, 0x30, 0x31, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         0x00, 0x00,
-    ]); // 32-byte random
-    handshake.push(0); // session id length
-    handshake.extend_from_slice(&[0x00, 0x06]); // cipher suites length
+    ]); 
+    handshake.push(0); 
+    handshake.extend_from_slice(&[0x00, 0x06]); 
     handshake.extend_from_slice(&[0x00, 0x2f, 0x00, 0x35, 0x00, 0x0a]);
-    handshake.extend_from_slice(&[0x01, 0x00]); // compression: null
+    handshake.extend_from_slice(&[0x01, 0x00]); 
     let len = (handshake.len() - 4) as u32;
     handshake[1] = ((len >> 16) & 0xff) as u8;
     handshake[2] = ((len >> 8) & 0xff) as u8;
     handshake[3] = (len & 0xff) as u8;
 
     let mut record = Vec::new();
-    record.push(22u8); // handshake
+    record.push(22u8); 
     record.extend_from_slice(&version.to_be_bytes());
     record.extend_from_slice(&(handshake.len() as u16).to_be_bytes());
     record.extend_from_slice(&handshake);
     record
 }
 
-/// Send a raw ClientHello and classify the first server record.
 pub fn raw_legacy_handshake(
     host: &str,
     port: u16,
@@ -487,12 +456,10 @@ pub fn raw_legacy_handshake(
     match head[0] {
         21 if body.len() >= 2 => {
             out.alert = Some((body[0], body[1]));
-            // A fatal handshake/protocol alert is the server refusing the
-            // legacy ClientHello. 40=handshake_failure, 70=protocol_version,
-            // 71=insufficient_security, 80=internal_error.
+
             out.refused = body[0] == 2 && matches!(body[1], 40 | 70 | 71 | 80);
         }
-        22 => out.server_hello = true, // server accepted the legacy ClientHello
+        22 => out.server_hello = true, 
         _ => {}
     }
     out
@@ -509,7 +476,7 @@ mod raw_tests {
         assert_eq!(&h[1..3], &[0x03, 0x00]);
         let record_len = u16::from_be_bytes([h[3], h[4]]) as usize;
         assert_eq!(record_len, h.len() - 5);
-        assert_eq!(h[5], 1); // ClientHello
+        assert_eq!(h[5], 1); 
         let hs_len = ((h[6] as usize) << 16) | ((h[7] as usize) << 8) | h[8] as usize;
         assert_eq!(hs_len, h.len() - 9);
         assert_eq!(&h[9..11], &[0x03, 0x00]);
@@ -517,8 +484,7 @@ mod raw_tests {
 
     #[test]
     fn raw_alert_classifies_protocol_refusal() {
-        // The parser is exercised through the public shape in the live probe;
-        // here we assert the numeric contract the classifier depends on.
+
         assert_eq!(70u8, 70);
     }
 }

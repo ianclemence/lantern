@@ -1,17 +1,13 @@
-//! Target scope enforcement.
-//!
-//! Every flow declares exactly what it is allowed to touch. Tools reject any
-//! target that is not covered, so a hallucinated or injected hostname can never
-//! be scanned.
+
 
 use crate::error::{CoreError, Result};
 use std::net::IpAddr;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScopeEntry {
-    /// Exact host name (case-insensitive), or a `*.suffix` wildcard.
+    
     Host(String),
-    /// IP address or CIDR network.
+    
     Net { ip: IpAddr, prefix: u8 },
 }
 
@@ -25,7 +21,6 @@ impl Scope {
         Self::default()
     }
 
-    /// Parse a comma/whitespace separated scope specification.
     pub fn parse(spec: &str) -> Result<Self> {
         let mut scope = Self::new();
         for raw in spec
@@ -66,9 +61,7 @@ impl Scope {
             self.entries.push(ScopeEntry::Net { ip, prefix });
             return Ok(());
         }
-        // A trailing dot is the DNS root label: `example.com.` and
-        // `example.com` name the same host. Normalize once here so every
-        // match is comparison of the same shape.
+
         let host = entry.trim_end_matches('.').to_ascii_lowercase();
         if host.is_empty() {
             return Ok(());
@@ -85,18 +78,6 @@ impl Scope {
         self.entries.is_empty()
     }
 
-    /// Is `target` (an IP literal, a CIDR range, or a host name) inside this
-    /// scope?
-    ///
-    /// A bare `ip/prefix` target — the shape a tool like `msfconsole` takes
-    /// for `RHOSTS` — is checked as a *network subset*, not as a single
-    /// address: the whole range it names must fall inside one declared scope
-    /// entry (`target_prefix >= entry_prefix`, same network). Naively
-    /// stripping the `/prefix` as if it were a URL path (as this function
-    /// used to) would validate only the network's base address, so a scope of
-    /// `10.0.0.0/24` would wrongly wave through a target of `10.0.0.0/8` —
-    /// a scope bypass that scans far more than was declared. See
-    /// `widening_cidr_is_rejected_even_when_base_address_matches` below.
     pub fn allows(&self, target: &str) -> bool {
         let t = target.trim();
         if t.is_empty() {
@@ -105,10 +86,6 @@ impl Scope {
         let lower = t.to_ascii_lowercase();
         let after_scheme = lower.split("://").nth(1).unwrap_or(&lower);
 
-        // Bare CIDR shape: no scheme beyond an optional `proto://`, and
-        // exactly one `/` separating an address from an all-digit prefix (so
-        // `example.com/path` and `10.0.0.1/24/x` both fall through to the
-        // ordinary host/IP handling below instead).
         if let Some((addr, prefix)) = after_scheme.split_once('/') {
             if !prefix.is_empty()
                 && !prefix.contains('/')
@@ -129,7 +106,6 @@ impl Scope {
             }
         }
 
-        // Strip a URL-ish prefix so `https://host/path` still matches `host`.
         let bare = after_scheme.split('/').next().unwrap_or(after_scheme);
         let bare = bare.split('@').next_back().unwrap_or(bare);
         let bare = strip_port(bare).trim_end_matches('.');
@@ -162,7 +138,6 @@ impl Scope {
         false
     }
 
-    /// Validate, returning a typed error suitable for surfacing to the model.
     pub fn require(&self, target: &str) -> Result<()> {
         if self.allows(target) {
             Ok(())
@@ -182,9 +157,6 @@ impl Scope {
             .join(", ")
     }
 
-    /// A narrow, explicit scope for a target URL/host. `www.` is folded to the
-    /// apex because `*.www.example.com` covers only names *under* www and
-    /// silently leaves the apex and every sibling host out (NMB A7).
     pub fn suggest_for_host(target: &str) -> String {
         let after = target.split("://").nth(1).unwrap_or(target);
         let authority = after.split(['/', '?', '#']).next().unwrap_or(after);
@@ -202,10 +174,6 @@ impl Scope {
         format!("{apex}, *.{apex}")
     }
 
-    /// Scope-shape warnings for an explicit operator declaration. These are
-    /// advisory: the declared scope is still the authority, but a wildcard
-    /// that cannot cover what the operator meant should be visible before the
-    /// run, not discovered in the report.
     pub fn warnings(spec: &str) -> Vec<String> {
         let mut out = Vec::new();
         let entries: Vec<String> = spec
@@ -231,16 +199,12 @@ impl Scope {
     }
 }
 
-/// Remove a trailing `:port` without breaking IPv6 literals.
-///
-/// `host:443` and `10.0.0.1:8080` lose the port; `::1`, `fd00::1` and
-/// `[::1]:443` keep their address intact.
 fn strip_port(s: &str) -> &str {
     if let Some(rest) = s.strip_prefix('[') {
         return rest.split(']').next().unwrap_or(rest);
     }
     match s.rsplit_once(':') {
-        // A real port suffix: no further colons on the left, digits on the right.
+        
         Some((host, port))
             if !host.contains(':')
                 && !port.is_empty()
@@ -321,23 +285,17 @@ mod tests {
     #[test]
     fn cidr_target_must_be_a_subset_of_a_scope_entry() {
         let s = Scope::parse("10.0.0.0/24").unwrap();
-        // Equal range and a narrower range both fall entirely inside /24.
+        
         assert!(s.allows("10.0.0.0/24"));
         assert!(s.allows("10.0.0.0/25"));
         assert!(s.allows("10.0.0.128/25"));
-        // A disjoint /24 next door is still out.
+        
         assert!(!s.allows("10.0.1.0/24"));
     }
 
     #[test]
     fn widening_cidr_is_rejected_even_when_base_address_matches() {
-        // Regression: the old implementation stripped `/prefix` the same way
-        // it stripped a URL path, then checked only the bare base address
-        // ("10.0.0.0") against scope entries. That base address legitimately
-        // sits inside 10.0.0.0/24, so a target of 10.0.0.0/8 — a request to
-        // touch roughly sixteen million addresses on a scope that authorised
-        // 256 — was incorrectly accepted. It must now be rejected: the
-        // target's own prefix has to be at least as narrow as the entry's.
+
         let s = Scope::parse("10.0.0.0/24").unwrap();
         assert!(
             !s.allows("10.0.0.0/8"),
@@ -351,7 +309,7 @@ mod tests {
     fn cidr_target_outside_any_entry_is_rejected() {
         let s = Scope::parse("example.com, 192.168.1.5/32").unwrap();
         assert!(!s.allows("10.0.0.0/24"));
-        // A single host entry (a /32) does not widen to cover a /24 either.
+        
         assert!(!s.allows("192.168.1.0/24"));
     }
 
@@ -389,7 +347,7 @@ mod tests {
             prop_assert!(!spec.contains("*.www."), "{}", spec);
             let parsed = Scope::parse(&spec).unwrap();
             prop_assert!(parsed.allows(&host), "host {} not covered by {}", host, spec);
-            // The apex is covered too, so a sibling/apex retest is not silently out of scope.
+            
             let apex = host.strip_prefix("www.").unwrap_or(&host);
             prop_assert!(parsed.allows(apex));
         });

@@ -1,4 +1,4 @@
-//! Row types. Serde derives double as API/CLI output formatting.
+
 
 use serde::{Deserialize, Serialize};
 
@@ -13,9 +13,6 @@ pub struct Flow {
     pub updated_at: i64,
 }
 
-/// One durable supervisor checkpoint for a flow. `phase` is the last node the
-/// supervisor completed (`init`, `decompose`, `assess`, `verify`, `report`,
-/// `done`); a resumed run continues from the node after it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FlowCheckpoint {
     pub flow_id: String,
@@ -26,7 +23,6 @@ pub struct FlowCheckpoint {
     pub updated_at: i64,
 }
 
-/// One persisted conversational session.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionRow {
     pub id: String,
@@ -39,8 +35,7 @@ pub struct SessionRow {
     pub offensive: bool,
     pub dry_run: bool,
     pub steps: Option<usize>,
-    /// The visible chat transcript as JSON: `[{"kind":"user","text":"…"}]`.
-    /// Stored as text so the core crate does not depend on the terminal types.
+
     pub transcript: String,
 }
 
@@ -75,11 +70,7 @@ pub struct CommandRow {
     pub duration_ms: i64,
     pub stdout_path: Option<String>,
     pub stderr_path: Option<String>,
-    /// DNS A/AAAA records resolved for the target immediately before this
-    /// command ran (empty when the target was already an IP literal or CIDR,
-    /// or when resolution was not attempted). Lets a post-hoc review catch a
-    /// hostname that resolved differently than the operator expected when
-    /// they wrote `--scope`.
+
     pub resolved_ips: Vec<String>,
 }
 
@@ -89,7 +80,7 @@ pub struct Finding {
     pub flow_id: String,
     pub ts: i64,
     pub title: String,
-    /// info | low | medium | high | critical
+    
     pub severity: String,
     pub asset: String,
     pub port: Option<i64>,
@@ -128,10 +119,6 @@ pub struct ArtifactRow {
     pub compressed: bool,
 }
 
-/// What `Db::delete_flow` actually removed, for the caller to report and to
-/// know which artifact files on disk still need removing (the database has
-/// no idea those files exist - it only knows the paths it told a tool to
-/// use).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeleteSummary {
     pub commands: usize,
@@ -147,20 +134,18 @@ pub struct MemoryRow {
     pub text: String,
     pub hits: i64,
     pub created_at: i64,
-    /// 0-100: how durable/important the statement is. The extractor assigns
-    /// it; a hand-written note defaults to 50.
+
     pub priority: i64,
-    /// L2 scene this memory belongs to, empty when unscoped.
+    
     #[serde(default)]
     pub scene: String,
-    /// Last time the record was touched (dedup bump or edit).
+    
     pub updated_at: i64,
-    /// Fusion/vector score when returned by search
+    
     #[serde(skip_serializing_if = "Option::is_none")]
     pub score: Option<f64>,
 }
 
-/// One raw L0 observation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct L0Row {
     pub id: i64,
@@ -171,7 +156,6 @@ pub struct L0Row {
     pub created_at: i64,
 }
 
-/// One L2 scene summary.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SceneRow {
     pub name: String,
@@ -180,7 +164,6 @@ pub struct SceneRow {
     pub updated_at: i64,
 }
 
-/// Memory inventory for the CLI and the status rollup.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MemoryStats {
     pub l0: i64,
@@ -201,8 +184,6 @@ pub struct EventRow {
     pub message: String,
 }
 
-/// One `lantern daemon` work-queue entry: the same shape `lantern run`'s own
-/// arguments take, scheduled to run unattended.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QueueJob {
     pub id: i64,
@@ -220,7 +201,6 @@ pub struct QueueJob {
     pub finished_at: Option<i64>,
 }
 
-/// One node in the asset graph.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Asset {
     pub id: i64,
@@ -234,7 +214,6 @@ pub struct Asset {
     pub last_seen: i64,
 }
 
-/// One goal the autonomous engine is trying to prove.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Goal {
     pub id: i64,
@@ -247,7 +226,6 @@ pub struct Goal {
     pub updated_at: i64,
 }
 
-/// One node in the exploration graph.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExplorationNode {
     pub id: i64,
@@ -265,7 +243,6 @@ pub struct ExplorationNode {
     pub updated_at: i64,
 }
 
-/// A captured HTTP exchange, linked to findings as evidence.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TrafficEvidence {
     pub id: i64,
@@ -288,7 +265,6 @@ pub struct TrafficEvidence {
     pub created_at: i64,
 }
 
-/// One binding between a finding and the traffic that supports it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FindingEvidence {
     pub finding_id: i64,
@@ -298,7 +274,6 @@ pub struct FindingEvidence {
     pub position: i64,
 }
 
-/// Input for one captured HTTP exchange.
 #[derive(Debug, Clone)]
 pub struct NewTraffic {
     pub node_id: Option<i64>,

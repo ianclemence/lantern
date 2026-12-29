@@ -1,8 +1,4 @@
-//! Native TCP connect scan (no raw sockets, no root).
-//!
-//! Runs as an ordinary unprivileged process: SYN scanning is impossible without
-//! privileges, so this is a connect scan with per-connection timeouts and a
-//! bounded worker pool.
+
 
 use crate::ctx::ToolCtx;
 use crate::registry::{Tool, ToolOutput};
@@ -14,12 +10,8 @@ use tokio::net::TcpStream;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
-/// Every TCP port is a valid target. The scan is bounded by the worker pool,
-/// per-connection timeout, and the operator's explicit range - not by an
-/// arbitrary subset of the address space.
 pub const MAX_PORTS: usize = 65_535;
 
-/// Well-known ports scanned when the caller does not specify a set.
 pub const DEFAULT_PORTS: &[u16] = &[
     21, 22, 23, 25, 53, 80, 81, 88, 110, 111, 135, 139, 143, 389, 443, 445, 465, 587, 631, 873,
     993, 995, 1080, 1433, 1521, 2049, 2082, 2083, 2086, 2087, 2095, 2096, 2181, 2375, 2376, 3000,
@@ -87,7 +79,6 @@ pub fn service_for(port: u16) -> &'static str {
         .unwrap_or("unknown")
 }
 
-/// Parse `1-1024,8080,9000-9010` (or `top` for the built-in list).
 pub fn parse_ports(spec: Option<&str>, limit: usize) -> anyhow::Result<Vec<u16>> {
     let spec = match spec {
         None | Some("") | Some("top") => {
@@ -153,7 +144,7 @@ async fn banner(ip: IpAddr, port: u16) -> Option<String> {
             .ok()
             .and_then(|r| r.ok())?;
     let mut buf = [0u8; 256];
-    // Some services speak first; HTTP services need a nudge.
+    
     let n = match tokio::time::timeout(Duration::from_millis(400), stream.read(&mut buf)).await {
         Ok(Ok(n)) if n > 0 => Some(n),
         _ => {
@@ -210,8 +201,7 @@ impl Tool for PortScan {
         ctx: &'a ToolCtx,
     ) -> crate::exec::BoxFutureTool<'a, anyhow::Result<ToolOutput>> {
         Box::pin(async move {
-            // Older prompts sometimes use `target` or `domain`; accept the
-            // same address under any of the three names.
+
             let host = super::opt_str_field(&input, "host")
                 .or_else(|| super::opt_str_field(&input, "target"))
                 .or_else(|| super::opt_str_field(&input, "domain"))
@@ -224,7 +214,7 @@ impl Tool for PortScan {
             let concurrency = super::opt_u64(&input, "concurrency", 128).clamp(1, 512) as usize;
 
             let started = Instant::now();
-            // Resolve once; scan every port against the first answer.
+            
             let addr = format!("{host}:0");
             let addrs: Vec<IpAddr> = tokio::net::lookup_host(&addr)
                 .await?
@@ -255,7 +245,6 @@ impl Tool for PortScan {
             }
             open.sort_unstable();
 
-            // Banners for the first few open ports only (bounded work).
             let mut services = Vec::new();
             for &port in open.iter().take(12) {
                 let b = banner(ip, port).await;
@@ -344,8 +333,7 @@ mod tests {
 
     #[tokio::test]
     async fn scans_localhost() {
-        // Nothing listens on 1 (tcpmux), so the scan must return an empty list
-        // and still complete.
+
         let out = PortScan
             .execute(
                 json!({"host": "127.0.0.1", "ports": "1", "timeout_ms": 200}),
@@ -360,7 +348,7 @@ mod tests {
 
     #[tokio::test]
     async fn refuses_out_of_scope_target() {
-        // Narrow scope: the check must reject before any packet leaves the box.
+        
         let err = PortScan
             .execute(
                 json!({"host": "10.99.99.99"}),

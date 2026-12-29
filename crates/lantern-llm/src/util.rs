@@ -1,9 +1,5 @@
-//! Small parsing helpers shared by the model clients.
 
-/// Extract the first balanced JSON object/array from a model response.
-///
-/// Models wrap JSON in prose, markdown fences, or both. Anything unparseable
-/// returns `None` — callers decide whether that is fatal.
+
 pub fn extract_json<T: serde::de::DeserializeOwned>(text: &str) -> Option<T> {
     let bytes = text.as_bytes();
     let mut best: Option<&str> = None;
@@ -48,7 +44,6 @@ pub fn extract_json<T: serde::de::DeserializeOwned>(text: &str) -> Option<T> {
     serde_json::from_str(candidate).ok()
 }
 
-/// Strip markdown code fences from a response body.
 pub fn strip_fences(text: &str) -> String {
     let t = text.trim();
     let Some(rest) = t.strip_prefix("```") else {
@@ -64,7 +59,6 @@ pub fn strip_fences(text: &str) -> String {
     rest.trim().to_string()
 }
 
-/// Fold a model response into a bare text answer (drop fences, trim).
 pub fn plain_text(text: &str) -> String {
     strip_fences(text).trim().to_string()
 }

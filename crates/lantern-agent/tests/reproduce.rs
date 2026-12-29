@@ -1,5 +1,4 @@
-//! Reproduce-twice: a finding whose captured exchange replays byte-for-byte
-//! stays open; one that does not is downgraded to needs-review.
+
 
 use lantern_agent::{verify, AgentCtx};
 use lantern_core::config::{Config, Paths};
@@ -108,7 +107,7 @@ async fn an_unreproducible_finding_is_downgraded() {
         .create_flow(flow, "127.0.0.1", "127.0.0.1", &json!({}))
         .unwrap();
     let id = agent.db.add_finding(flow, &finding()).unwrap();
-    // Port 1 refuses the replay, so neither attempt can match.
+    
     let t = agent
         .db
         .add_traffic(flow, &traffic("http://127.0.0.1:1/", "ok"))

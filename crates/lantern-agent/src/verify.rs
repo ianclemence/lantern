@@ -1,30 +1,15 @@
-//! Reproduce-twice verification.
-//!
-//! A finding is only proof if the exchange that revealed it still produces the
-//! same result. This module replays a finding's bound GET/HEAD request twice
-//! through the normal scoped `http_request` tool and compares the response
-//! signature with the captured one:
-//!
-//! * both replays match → `judge = "reproduced 2/2"`, status stays `open`;
-//! * anything else → status `needs-review` and a judge note saying why.
-//!
-//! Failures are conservative on purpose. A page with a per-request nonce will
-//! not reproduce byte-for-byte and is marked for a human, which is the honest
-//! outcome rather than a false confirmation.
+
 
 use crate::ctx::AgentCtx;
 use lantern_tools::ctx::ToolCtx;
 use serde_json::json;
 
-/// A stable response fingerprint: status plus an FNV-1a hash of the body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Signature {
     pub status: i64,
     pub body: u64,
 }
 
-/// FNV-1a. Not cryptographic; used only to compare one response with another
-/// within the same run.
 pub fn body_hash(body: &str) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in body.as_bytes() {
@@ -41,8 +26,6 @@ pub fn signature(status: i64, body: &str) -> Signature {
     }
 }
 
-/// Call `replay` twice and require both to equal `original`. Test-only: the
-/// live path inline-loops `replay_once` to avoid a captured-borrow future.
 #[cfg(test)]
 async fn reproduces<F, Fut>(original: Signature, mut replay: F) -> anyhow::Result<bool>
 where
@@ -86,17 +69,13 @@ pub struct VerifySummary {
     pub skipped: usize,
 }
 
-/// Verify every finding in a flow that has a replayable bound exchange.
 pub async fn verify_flow(
     agent: &AgentCtx,
     flow_id: &str,
     tool_ctx: &ToolCtx,
 ) -> anyhow::Result<VerifySummary> {
     let findings = agent.db.findings_for_flow(flow_id)?;
-    // Jev (when configured) is the swarm's findings judge: a second,
-    // independent read on whether the quoted evidence supports the claim.
-    // It can only send a reproduced finding to review, never confirm one —
-    // reproduce-twice stays the authority that opens a finding.
+
     let jev = crate::jev::JevClient::from_env();
     let mut summary = VerifySummary::default();
     for finding in &findings {

@@ -1,12 +1,4 @@
-//! `lantern queue` and `lantern daemon`: an unattended work queue.
-//!
-//! This is a polling loop, never an HTTP server or a long-lived listening
-//! socket - consistent with the rest of the project ("no shell, no
-//! background service, no web UI" becomes "no *network-facing* background
-//! service": the daemon only reads its own SQLite queue table and runs
-//! flows through the exact same `run::run` path `lantern run` already uses).
-//! `lantern queue add` from one invocation and `lantern daemon` running in
-//! another talk to each other only through that one database file.
+
 
 use crate::run;
 use lantern_core::config::Config;
@@ -23,8 +15,7 @@ pub fn queue_add(
     dry_run: bool,
     steps: Option<usize>,
 ) -> anyhow::Result<()> {
-    // Fail fast on a malformed roles list rather than queuing a job the
-    // daemon can only discover is broken once it is claimed.
+
     run::parse_roles(roles.as_deref())?;
     let db = Db::open(&config.paths.db())?;
     let job = db.enqueue(
@@ -77,12 +68,6 @@ pub fn queue_remove(config: &Config, id: i64) -> anyhow::Result<()> {
     }
 }
 
-/// Poll the queue, running one job at a time to completion before claiming
-/// the next - the same reasoning `lantern run` already applies to a single
-/// invocation's own concurrency cap, just at the level of whole flows
-/// instead of tasks inside one flow. Exits cleanly on SIGINT/SIGTERM: the
-/// current job is allowed to finish (or fail) and record its own result;
-/// nothing is killed mid-flow.
 pub async fn run_daemon(config: Config, poll_interval_secs: u64) -> anyhow::Result<()> {
     println!(
         "lantern daemon: polling {} every {poll_interval_secs}s (Ctrl-C to stop after the \
@@ -111,8 +96,6 @@ pub async fn run_daemon(config: Config, poll_interval_secs: u64) -> anyhow::Resu
     }
 }
 
-/// Claim and run exactly one queued job, if one is waiting. `Ok(None)` means
-/// the queue was empty - the caller sleeps before polling again.
 async fn claim_one(config: &Config) -> anyhow::Result<Option<()>> {
     let db = Db::open(&config.paths.db())?;
     let Some(job) = db.claim_next_queued()? else {
@@ -128,7 +111,7 @@ async fn claim_one(config: &Config) -> anyhow::Result<Option<()>> {
         offensive: job.offensive,
         dry_run: job.dry_run,
         steps: job.steps.map(|s| s as usize),
-        interactive: false, // nobody is watching an unattended daemon job
+        interactive: false, 
         autonomous: false,
         workers: 2,
         rounds: 6,
@@ -146,11 +129,7 @@ async fn claim_one(config: &Config) -> anyhow::Result<Option<()>> {
 
     match run::run(config.clone(), args).await {
         Ok(()) => {
-            // `run::run` creates its own flow id but does not hand it back;
-            // the most recent flow for this exact target is close enough
-            // for the queue row to point somewhere useful, and is never
-            // load-bearing - `lantern flows`/`report` remain the source of
-            // truth for the assessment itself.
+
             let flow_id = db
                 .list_flows(50)?
                 .into_iter()
@@ -247,7 +226,7 @@ mod tests {
             "example.com".into(),
             None,
             false,
-            true, // dry-run: no model calls, nothing is spent
+            true, 
             Some(1),
         )
         .unwrap();

@@ -1,23 +1,7 @@
-//! Bounded reads for model-provider HTTP responses.
-//!
-//! The same shape as `lantern_tools::fetch` (not reused directly - these two
-//! crates sit on opposite sides of the dependency graph: `lantern-tools`
-//! depends on `lantern-core`, which `lantern-llm` also depends on, but
-//! `lantern-llm` cannot depend on `lantern-tools` without a cycle). A
-//! model-provider endpoint is operator-configured and generally trusted far
-//! more than a pentest target is, but "trusted" is not the same as "cannot
-//! return something huge" - a misbehaving provider, a `custom` endpoint
-//! pointed at the wrong place, or a proxy in between can still serve an
-//! oversized or endlessly-chunked response, and none of this process's
-//! model-client code runs under any rlimit. Bounding it here costs little
-//! and closes the same class of gap `lantern-tools::fetch` closes on the
-//! target-facing side.
+
 
 use reqwest::Response;
 
-/// Read `resp`'s body up to `cap` bytes, lossily decoded as UTF-8. Stops the
-/// instant the cap is hit rather than continuing to buffer a response
-/// already decided against.
 pub async fn read_capped_text(mut resp: Response, cap: usize) -> String {
     let mut buf = Vec::with_capacity(cap.min(64 * 1024));
     loop {
@@ -40,11 +24,6 @@ pub async fn read_capped_text(mut resp: Response, cap: usize) -> String {
     String::from_utf8_lossy(&buf).into_owned()
 }
 
-/// Feed complete SSE lines from a streaming response to `on_line` as they
-/// arrive, so token deltas reach the display while the model is still
-/// generating. Bounded by `cap` total bytes, same rationale as
-/// `read_capped_text`. The callback receives lines without their terminator;
-/// a trailing partial line at EOF is delivered too.
 pub async fn read_sse_lines<F: FnMut(&str)>(
     mut resp: Response,
     cap: usize,

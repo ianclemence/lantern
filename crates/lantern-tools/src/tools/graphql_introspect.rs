@@ -1,17 +1,9 @@
-//! GraphQL schema introspection: maps the real query/mutation surface an
-//! in-scope GraphQL endpoint exposes, and reports whether introspection
-//! itself is enabled (most production deployments should disable it).
-//! Passive: introspection is a read-only query against the schema, not
-//! against application data, and this tool never calls a discovered field.
+
 
 use crate::ctx::ToolCtx;
 use crate::registry::{Tool, ToolOutput};
 use serde_json::{json, Value};
 
-/// The standard introspection query, trimmed to what this tool actually
-/// reports (type names/kinds and the query/mutation/subscription root
-/// fields) rather than the full recursive field-and-arg tree every GraphQL
-/// IDE requests - smaller request, smaller response, same verdict.
 const INTROSPECTION_QUERY: &str = r#"{"query":"query LanternIntrospect { __schema { queryType { name } mutationType { name } subscriptionType { name } types { name kind } } }"}"#;
 
 pub struct GraphQlIntrospect;
@@ -120,9 +112,7 @@ impl Tool for GraphQlIntrospect {
                     types
                         .iter()
                         .filter_map(|t| t.get("name").and_then(|n| n.as_str()))
-                        // GraphQL's own introspection/meta types (`__Schema`,
-                        // `__Type`, ...) are implementation plumbing, not
-                        // application surface worth reporting.
+
                         .filter(|n| !n.starts_with("__"))
                         .map(|s| s.to_string())
                         .collect()

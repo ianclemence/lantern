@@ -1,8 +1,4 @@
-//! Model clients: the chat providers and an embedding client with an
-//! explicit disabled state.
-//!
-//! Credentials reach these clients in memory only: nothing here writes a key
-//! anywhere.
+
 
 pub mod anthropic;
 pub mod context;

@@ -1,24 +1,7 @@
-//! Bounded reads for in-process network fetches.
-//!
-//! `exec::read_capped` bounds what a sandboxed *child process* can hand
-//! back, on top of its own `RLIMIT_AS`. A tool that talks HTTP/DNS/WHOIS
-//! directly from this process (`http_probe`, `waf_fingerprint`,
-//! `subdomain_enum`, `whois`) has no such rlimit protecting it - it is this
-//! process's own heap. Lantern's target is, by definition, something the
-//! operator does not yet fully trust; a compromised or simply hostile target
-//! (or a man-in-the-middle) serving a multi-gigabyte or infinite-chunked
-//! response is a real DoS surface against the agent itself unless every
-//! in-process fetch is bounded the same deliberate way a child process's
-//! output already is. This is that bound for HTTP.
+
 
 use reqwest::Response;
 
-/// Read `resp`'s body up to `cap` bytes. Unlike `exec::read_capped` (which
-/// keeps draining a child's pipe after the cap so the child never blocks),
-/// this stops reading the moment the cap is hit: there is no child process
-/// to unblock, and continuing to download a response we have already
-/// decided not to use would just be handing a hostile target more of this
-/// process's bandwidth and time for nothing.
 pub async fn read_capped_body(mut resp: Response, cap: usize) -> (Vec<u8>, bool) {
     let mut buf = Vec::with_capacity(cap.min(64 * 1024));
     let mut truncated = false;
@@ -44,8 +27,29 @@ pub async fn read_capped_body(mut resp: Response, cap: usize) -> (Vec<u8>, bool)
     (buf, truncated)
 }
 
-/// `read_capped_body`, lossily decoded as UTF-8 text (the common case for an
-/// HTML/JSON body we only need to pattern-match against).
+pub async fn get(url: &str, cap: usize) -> anyhow::Result<Vec<u8>> {
+    if !url.starts_with("https://api.github.com/") && !url.starts_with("https://github.com/") {
+        anyhow::bail!("refusing to fetch provisioning asset from non-GitHub host");
+    }
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(300))
+        .connect_timeout(std::time::Duration::from_secs(20))
+        .user_agent(concat!("lantern/", env!("CARGO_PKG_VERSION")))
+        .build()?;
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| anyhow::anyhow!("fetching {url}: {e}"))?
+        .error_for_status()
+        .map_err(|e| anyhow::anyhow!("fetching {url}: {e}"))?;
+    let (bytes, truncated) = read_capped_body(resp, cap).await;
+    if truncated {
+        anyhow::bail!("asset at {url} exceeds the {cap}-byte cap");
+    }
+    Ok(bytes)
+}
+
 pub async fn read_capped_text(resp: Response, cap: usize) -> (String, bool) {
     let (bytes, truncated) = read_capped_body(resp, cap).await;
     (String::from_utf8_lossy(&bytes).into_owned(), truncated)
@@ -57,12 +61,10 @@ mod tests {
 
     #[tokio::test]
     async fn stays_under_cap_against_a_response_larger_than_it() {
-        // A local server is the only honest way to test "the client never
-        // buffers more than the cap" without actually reaching a network
-        // target - this spins up nothing but a loopback TCP listener.
+
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let big = vec![b'a'; 2_000_000]; // 2 MB body
+        let big = vec![b'a'; 2_000_000]; 
         tokio::spawn(async move {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
             let (mut sock, _) = listener.accept().await.unwrap();
@@ -134,7 +136,6 @@ mod tests {
         addr
     }
 
-    /// The cap is a hard bound at every boundary, not only for a 2 MB body.
     #[tokio::test]
     async fn every_body_cap_pair_is_bounded() {
         let client = reqwest::Client::new();

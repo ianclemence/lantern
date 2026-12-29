@@ -1,8 +1,4 @@
-//! `lantern trace export|replay` - observability over a finished flow.
-//!
-//! Export writes one deterministic JSON document (flow row, supervisor
-//! checkpoint, events, findings, traffic, goals). Replay prints the same
-//! evidence as a chronological timeline. Neither touches the network.
+
 
 use anyhow::{anyhow, Context, Result};
 use lantern_core::config::Config;
@@ -24,7 +20,6 @@ fn clock(ts: i64) -> String {
     )
 }
 
-/// The export document, without writing it.
 pub fn export_doc(db: &Db, flow: &str) -> Result<Value> {
     let f = db
         .get_flow(flow)?
@@ -87,7 +82,6 @@ pub fn export_doc(db: &Db, flow: &str) -> Result<Value> {
     }))
 }
 
-/// Replay lines: a header, the checkpoint, then every event in order.
 pub fn replay_lines(db: &Db, flow: &str) -> Result<Vec<String>> {
     let f = db
         .get_flow(flow)?

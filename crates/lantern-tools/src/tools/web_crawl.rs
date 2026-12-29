@@ -1,8 +1,4 @@
-//! Bounded same-scope crawl for route, parameter, JavaScript, and API mapping.
-//!
-//! One GET per discovered page, capped by `max_pages` and `depth`, with a
-//! short delay between requests. Every page is captured as evidence. Links to
-//! out-of-scope hosts are reported but never fetched.
+
 
 use crate::ctx::ToolCtx;
 use crate::registry::{Tool, ToolOutput};
@@ -163,8 +159,6 @@ impl Tool for WebCrawl {
                     continue;
                 }
 
-                // `scraper::Html` is not Send; finish all DOM work before the
-                // rate-limit await so the tool future stays Send.
                 {
                     let document = Html::parse_document(&body);
                     let base = response_base(&document, &url);

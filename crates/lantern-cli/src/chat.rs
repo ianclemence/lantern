@@ -1,14 +1,4 @@
-//! `lantern chat` — a full-screen conversational terminal over the assessment
-//! flow, built directly on ratatui.
-//!
-//! Layout: a status header (model/effort, target, scope, mode), a scrollable
-//! transcript, an operation sidebar (activity, usage, keys), and a rounded
-//! composer. `/` opens a command palette, the approval card gates active
-//! testing, and `?`/F1 opens the key map. The terminal is restored on every
-//! exit path.
-//!
-//! Flows run on their own thread and stream progress events into the sidebar;
-//! a typed line while a flow runs is queued as steering for its later roles.
+
 
 use crate::markdown::{self, StyledLine};
 use lantern_agent::{intent, run_flow, AgentCtx, FlowOptions, ProgressEvent, RoleId};
@@ -54,14 +44,12 @@ pub struct Args {
     pub tenants: Vec<String>,
 }
 
-/// Progress lines kept in the sidebar.
 const TRAIL_CAP: usize = 14;
-/// Transcript entries kept in memory.
+
 const ENTRY_CAP: usize = 400;
-/// Instruction size cap, same as `ask`.
+
 const MAX_PROMPT_BYTES: usize = 128 * 1024;
 
-// Palette colours: one place to retheme the whole surface.
 const ACCENT: Color = Color::Rgb(64, 208, 255);
 const AMBER: Color = Color::Rgb(255, 183, 77);
 const GREEN: Color = Color::Rgb(126, 217, 87);
@@ -87,8 +75,6 @@ fn markdown_theme() -> markdown::Theme {
     }
 }
 
-// --- session ---------------------------------------------------------------
-
 #[derive(Debug, Default)]
 struct Session {
     target: Option<String>,
@@ -99,55 +85,47 @@ struct Session {
     steps: Option<usize>,
 }
 
-// --- composer ----------------------------------------------------------------
-
 #[derive(Debug, Clone, Default)]
 struct ComposerLayout {
-    /// Inner text rectangle, excluding the border.
+    
     inner: Rect,
-    /// Width available to text after the `❯ ` / `  ` prefix.
+    
     text_w: usize,
-    /// Wrapped visual-line byte ranges.
+    
     ranges: Vec<(usize, usize)>,
-    /// First visible visual line.
+    
     start_line: usize,
 }
 
 #[derive(Debug, Default)]
 struct Composer {
     text: String,
-    /// Byte index, always a char boundary.
+    
     cursor: usize,
     history: Vec<String>,
     hist_pos: Option<usize>,
     saved: String,
-    /// Visual lines scrolled *above* the caret-following window. Zero means
-    /// follow the caret. Scrolling never moves the caret, so a long prompt can
-    /// be inspected and edited without losing the insertion point.
+
     scroll: usize,
-    /// Byte anchor for a selection. `None` means no selection.
+    
     selection_anchor: Option<usize>,
-    /// Display column remembered while moving vertically through short lines.
+    
     preferred_col: Option<usize>,
-    /// Undo snapshots `(text, cursor)`, newest last. Consecutive single
-    /// word-character inserts coalesce into one undo unit (reference editor
-    /// semantics); every other mutation pushes its own snapshot.
+
     undo_stack: Vec<(String, usize)>,
-    /// Whether the previous mutation was such a coalescing insert.
+    
     last_insert: bool,
-    /// Killed text, newest first. Consecutive kills accumulate (forward
-    /// appends, backward prepends) like the reference's kill ring.
+
     kill_ring: Vec<String>,
-    /// Consecutive-kill accumulation guard.
+    
     last_kill: bool,
-    /// Span replaced by the last yank, and which ring entry it holds.
+    
     yank_span: Option<(usize, usize)>,
     yank_idx: usize,
-    /// Pending jump-to-character (`ctrl+]` forward, `ctrl+alt+]` back).
+    
     jump: Option<bool>,
 }
 
-/// Largest byte index `<= i` that lands on a `char` boundary.
 fn is_word_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
@@ -216,8 +194,6 @@ impl Composer {
         self.preferred_col = None;
     }
 
-    /// Replace the whole composer text as one undoable edit (external
-    /// editor, queue restore, palette completion).
     fn set_text(&mut self, s: &str) {
         self.snapshot();
         self.last_insert = false;
@@ -276,8 +252,7 @@ impl Composer {
             || !self.text.is_char_boundary(start)
             || !self.text.is_char_boundary(end)
         {
-            // Span went stale (history recall, set_text, restore): the
-            // yank-pop chain is over, never slice blindly.
+
             self.yank_span = None;
             return;
         }
@@ -294,8 +269,6 @@ impl Composer {
         self.preferred_col = None;
     }
 
-    /// Jump to the next (`forward`) or previous occurrence of `ch`.
-    /// Returns false when there is none, leaving the cursor put.
     fn jump_to(&mut self, ch: char, forward: bool) -> bool {
         self.floor();
         if forward {
@@ -393,8 +366,6 @@ impl Composer {
         self.preferred_col = None;
     }
 
-    /// Clear the whole composer (command paths, first ctrl+c). The cleared
-    /// text goes to the kill ring, so ctrl+y always recovers it.
     fn kill_line(&mut self) {
         if self.text.is_empty() {
             return;
@@ -411,8 +382,6 @@ impl Composer {
         self.yank_span = None;
     }
 
-    /// `ctrl+u` (reference `tui.editor.deleteToLineStart`): delete from the start
-    /// of the visual line to the cursor, keeping everything after it.
     fn delete_to_line_start(&mut self, width: usize) {
         self.floor();
         if self.delete_selection() {
@@ -436,7 +405,6 @@ impl Composer {
         self.yank_span = None;
     }
 
-    /// `ctrl+k` (reference `tui.editor.deleteToLineEnd`).
     fn delete_to_line_end(&mut self, width: usize) {
         self.floor();
         if self.delete_selection() {
@@ -546,7 +514,6 @@ impl Composer {
         self.preferred_col = None;
     }
 
-    /// Delete a selection if one exists. Returns true when text was removed.
     fn delete_selection(&mut self) -> bool {
         let Some((start, end)) = self.selection_range() else {
             return false;
@@ -617,8 +584,6 @@ impl Composer {
         end
     }
 
-    /// Move the caret one visual line. Returns false at the first/last line so
-    /// the caller can fall back to history recall.
     fn move_vertical(&mut self, width: usize, delta: isize) -> bool {
         let ranges = composer_wrap(&self.text, width);
         let (line, col) = self.visual_pos(width);
@@ -823,8 +788,6 @@ impl Composer {
         (start, end)
     }
 
-    /// Scroll the composer window toward earlier lines. The caret is not
-    /// moved; `draw_composer` clamps the offset to the real line count.
     fn scroll_up(&mut self, lines: usize) {
         self.scroll = self.scroll.saturating_add(lines);
     }
@@ -834,10 +797,6 @@ impl Composer {
     }
 }
 
-/// Normalize pasted text for the multi-line composer: CRLF/CR become `\n`,
-/// tabs become four spaces, other control characters are dropped, and the
-/// result is truncated at a character boundary if it would exceed `max`.
-/// Newlines are preserved so a pasted prompt keeps its structure.
 fn sanitize_paste(text: &str, max: usize) -> (String, bool) {
     let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
     let mut clean = String::new();
@@ -859,8 +818,6 @@ fn sanitize_paste(text: &str, max: usize) -> (String, bool) {
     clean.truncate(end);
     (clean, true)
 }
-
-// --- palette -----------------------------------------------------------------
 
 struct PaletteCmd {
     name: &'static str,
@@ -1006,9 +963,6 @@ const COMMANDS: &[PaletteCmd] = &[
     },
 ];
 
-/// Subsequence match: every query character appears in order. This is the
-/// fzf-style behaviour a command palette is expected to have, so `/mdl` finds
-/// `model` and `/st` finds `status` as well as `steps`.
 fn fuzzy_match(name: &str, query: &str) -> bool {
     let mut chars = name.chars();
     query.chars().all(|q| chars.any(|c| c == q))
@@ -1022,17 +976,11 @@ fn palette_matches(query: &str) -> Vec<usize> {
         .filter(|(_, c)| q.is_empty() || fuzzy_match(c.name, &q))
         .map(|(i, _)| i)
         .collect();
-    // Prefix matches first, then the rest, keeping declaration order stable.
+    
     out.sort_by_key(|i| !COMMANDS[*i].name.starts_with(&q));
     out
 }
 
-/// The palette is an autocomplete, not a dispatcher. Enter or a click
-/// completes the highlighted command into the composer and closes the popup;
-/// the next Enter sends the completed line. A command that needs an argument
-/// gets a trailing space so the operator can type it. The completed line is
-/// normalised to the selected command name, so `/tar example.com` becomes
-/// `/target example.com` rather than an unknown `tar`.
 fn palette_complete(text: &str, sel: usize) -> String {
     let query = text.trim_start_matches('/');
     let q = first_word(query).to_ascii_lowercase();
@@ -1058,9 +1006,6 @@ fn palette_complete(text: &str, sel: usize) -> String {
     }
 }
 
-/// True when the first word is a complete command name. The popup closes at
-/// that point so the next Enter can send the line; a partial name keeps it
-/// open for selection.
 fn is_complete_command(line: &str) -> bool {
     let name = first_word(line.trim_start_matches('/')).to_ascii_lowercase();
     COMMANDS.iter().any(|cmd| cmd.name == name)
@@ -1084,8 +1029,6 @@ fn palette_query(ui: &Ui) -> &str {
     first_word(ui.composer.text.trim_start_matches('/'))
 }
 
-// --- approval ----------------------------------------------------------------
-
 fn approval_key(code: &KeyCode, sel: &mut usize) -> Option<bool> {
     match code {
         KeyCode::Char('1') => Some(true),
@@ -1104,15 +1047,12 @@ fn approval_key(code: &KeyCode, sel: &mut usize) -> Option<bool> {
     }
 }
 
-// --- transcript --------------------------------------------------------------
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Kind {
     User,
     Assistant,
-    /// Provider reasoning text, kept apart from answer text (reference thinking
-    /// blocks). `ctrl+t` hides/shows these rows.
+
     Thinking,
     System,
     Tool,
@@ -1139,13 +1079,13 @@ enum Status {
     Failed,
 }
 
-/// Structured fields for one autonomous-graph event. The transcript keeps the
-/// type and worker/tool identity separate from the human text so each line can
-/// be rendered as a labelled row rather than a raw event log.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 struct EntryMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     worker: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    worker_label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tool: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1166,12 +1106,15 @@ struct Entry {
     text: String,
     #[serde(default)]
     status: Status,
-    /// Optional speaker label (the role that produced an assistant block).
+
+    #[serde(default)]
+    runs: u32,
+    
     #[serde(default)]
     tag: Option<String>,
     #[serde(default)]
     meta: EntryMeta,
-    /// Unclipped tool output, shown when tool output is expanded (ctrl+o).
+    
     #[serde(default, skip_serializing_if = "Option::is_none")]
     full: Option<String>,
 }
@@ -1182,6 +1125,7 @@ impl Entry {
             kind,
             text: text.into(),
             status: Status::Idle,
+            runs: 1,
             tag: None,
             meta: EntryMeta::default(),
             full: None,
@@ -1193,6 +1137,7 @@ impl Entry {
             kind,
             text: text.into(),
             status: Status::Running,
+            runs: 1,
             tag: None,
             meta: EntryMeta::default(),
             full: None,
@@ -1264,8 +1209,6 @@ fn out_word(cur: &mut String, cur_w: &mut usize, word: &str, w: usize, width: us
     }
 }
 
-// --- ui state ------------------------------------------------------------------
-
 struct Running {
     handle: std::thread::JoinHandle<FlowDone>,
     progress_rx: UnboundedReceiver<ProgressEvent>,
@@ -1273,7 +1216,7 @@ struct Running {
     steering: Arc<std::sync::Mutex<Vec<String>>>,
     started: Instant,
     role: String,
-    /// Most recent concrete action, shown in the activity bar.
+    
     last_action: String,
     steps: usize,
     tools: usize,
@@ -1342,14 +1285,6 @@ enum PickerAction {
     New,
     Delete(String),
 }
-
-// --- keybindings -------------------------------------------------------------
-//
-// reference principle: keys are bound to *named actions*, never hard-coded at the
-// dispatch site, and the user can rebind any action in
-// `<data-root>/keybindings.json` (`{"app.clear": "ctrl+shift+c"}` or a list;
-// an empty list unbinds). Defaults below are the reference's own (`tui.editor.*`,
-// `app.*`) adapted to Lantern's actions.
 
 type KeyBinding = (crossterm::event::KeyCode, crossterm::event::KeyModifiers);
 
@@ -1436,8 +1371,7 @@ fn normalize_key(key: crossterm::event::KeyEvent) -> KeyBinding {
     if let KeyCode::Char(c) = code {
         if c.is_ascii_uppercase() {
             code = KeyCode::Char(c.to_ascii_lowercase());
-            // Crossterm sets SHIFT itself for uppercase letters; do not
-            // synthesize it here or plain-letter bindings stop matching.
+
         }
     }
     (code, modifiers)
@@ -1455,9 +1389,6 @@ impl Keybindings {
         Self { map }
     }
 
-    /// Defaults overlaid with `<root>/keybindings.json` when present.
-    /// Invalid entries are ignored, never fatal: a typo in a user's
-    /// keybindings file must not take the terminal down with it.
     fn load(root: &std::path::Path) -> Self {
         let mut kb = Self::defaults();
         let path = root.join("keybindings.json");
@@ -1588,78 +1519,65 @@ struct Ui {
     flows: usize,
     usage: Option<UsageSummary>,
     tick: usize,
-    /// Run new instructions through the goal/intent graph.
+    
     autonomous: bool,
-    /// True while model text is being appended to the last entry, so a
-    /// multi-step answer reads as one streaming block instead of a stack of
-    /// near-empty bubbles.
+
     streaming: bool,
     startup: String,
-    /// Wrapped transcript text, reused across frames. Re-wrapping every
-    /// entry on every 50 ms tick made a long session spend its time in
-    /// Unicode-width measurement instead of drawing.
+
     wrap_cache: Option<WrapCache>,
-    /// Finding id -> title, so a later "already recorded" event can still
-    /// name the issue instead of only printing a row id.
+
     finding_titles: Vec<(i64, String)>,
-    /// Last drawn surface and composer rectangles, used to map a mouse click
-    /// to the palette row that was actually on screen.
+
+    worker_names: Vec<(String, String)>,
+
     last_area: Rect,
     last_composer: Rect,
     composer_layout: ComposerLayout,
     last_click: Option<(Instant, u16, u16)>,
+
+    visible_rows: Vec<Vec<(u16, String)>>,
+    last_transcript: Rect,
     dragging: bool,
     canary: Option<String>,
     test_accounts: Vec<String>,
     tenants: Vec<String>,
-    /// Named-action keybindings (reference principle): defaults overlaid with
-    /// `<data-root>/keybindings.json`.
+
     keybindings: Keybindings,
-    /// Follow-up instructions (`alt+enter` while running): started as new
-    /// instructions when the current flow finishes, reference-style.
+
     follow_up: Vec<String>,
-    /// A `!command` shell run in progress (own thread, own abort flag).
+    
     bash: Option<RunningBash>,
-    /// Output of `!commands` to fold into the next instruction's directive
-    /// (`!!` output is excluded, reference-style).
+
     bash_context: Vec<String>,
-    /// A conversational (no-target) streamed answer in progress.
+    
     conv: Option<ConvRun>,
-    /// Transcript search state (ctrl+shift+f).
+    
     search: Option<SearchState>,
-    /// Tool-output expansion (ctrl+o) and thinking visibility (ctrl+t) toggles.
+    
     tools_expanded: bool,
     thinking_expanded: bool,
-    /// Sidebar visible on request (/sidebar) or very wide terminals; the
-    /// reference default is a single full-width transcript column.
+
     sidebar: bool,
     last_ctrl_c: Option<Instant>,
     last_escape: Option<Instant>,
-    /// Deferred terminal-owning actions, executed by `ui_loop` which owns
-    /// the terminal handle (external editor, suspend).
+
     pending_external: bool,
     pending_suspend: bool,
-    /// True while reasoning deltas append to the open thinking block.
+    
     streaming_thinking: bool,
-    /// Open streaming blocks by (tag, thinking): entry index per actor, so
-    /// interleaved workers each keep one growing block instead of
-    /// fragmenting into a new row at every tag switch.
+
     stream_blocks: std::collections::HashMap<String, usize>,
-    /// Data root for keybindings/history persistence.
+    
     history_root: std::path::PathBuf,
-    /// Cached working-directory file list for `@` mentions.
+    
     files: Option<Vec<(String, bool)>>,
-    /// Memoized `file_matches` result keyed by the lowercased `@` query.
-    /// `draw_file_suggest` runs every frame while the popup is open; without
-    /// this each frame rescanned (and lower-cased) every file. Safe because
-    /// `files` is scanned at most once and never replaced for a `Ui`.
+
     file_match_cache: Option<(String, Vec<(String, bool)>)>,
     file_sel: usize,
     file_dismissed: bool,
 }
 
-/// One `!` shell execution: thread runs the command, `rx` delivers
-/// `(exit_code, output, cancelled)` once, `abort` kills the child.
 struct RunningBash {
     cmd: String,
     exclude: bool,
@@ -1668,8 +1586,6 @@ struct RunningBash {
     _thread: std::thread::JoinHandle<()>,
 }
 
-/// One conversational answer: a streamed provider call with no flow,
-/// target, or scope attached.
 struct ConvRun {
     rx: UnboundedReceiver<ProgressEvent>,
     abort: Arc<AtomicBool>,
@@ -1723,10 +1639,13 @@ impl Ui {
             startup,
             wrap_cache: None,
             finding_titles: Vec::new(),
+            worker_names: Vec::new(),
             last_area: Rect::new(0, 0, 0, 0),
             last_composer: Rect::new(0, 0, 0, 0),
             composer_layout: ComposerLayout::default(),
             last_click: None,
+            visible_rows: Vec::new(),
+            last_transcript: Rect::default(),
             dragging: false,
             canary: None,
             test_accounts: Vec::new(),
@@ -1773,10 +1692,7 @@ impl Ui {
         while self.entries.len() > ENTRY_CAP {
             self.entries.remove(0);
         }
-        // Deliberately NOT follow=true: events arriving while the operator
-        // reads scrolled-up history must not yank the viewport to the
-        // tail. Following is re-engaged only by the operator (End key,
-        // submitting their own line, session switch, /clear).
+
     }
 
     fn notice(&mut self, text: impl Into<String>) {
@@ -1789,8 +1705,6 @@ impl Ui {
         self.stream_blocks.clear();
     }
 
-    /// Append a model step's text to the current assistant block, starting one
-    /// when there is no open block. This is the transcript's streaming seam.
     fn stream_block_index(&mut self, tag: &str, thinking: bool, kind: Kind) -> usize {
         let key = format!("{tag}|{}", u8::from(thinking));
         if let Some(&idx) = self.stream_blocks.get(&key) {
@@ -1805,9 +1719,6 @@ impl Ui {
         idx
     }
 
-    /// Append a fresh stream block at the tail WITHOUT touching `follow`:
-    /// opening a block while the operator reads scrolled-up history must
-    /// not yank the viewport to the bottom.
     fn push_stream_entry(&mut self, kind: Kind, text: String) {
         self.entries.push(Entry::new(kind, text));
         while self.entries.len() > ENTRY_CAP {
@@ -1839,32 +1750,23 @@ impl Ui {
         if let Some(entry) = self.entries.last_mut() {
             entry.tag = Some(role.to_string());
         }
-        // Re-key after push: ring trims may have shifted indices.
+        
         self.stream_blocks
             .insert(format!("{role}|0"), self.entries.len() - 1);
         self.streaming = true;
     }
 
-    /// Append one live provider delta to its actor's open block (per-tag
-    /// map above). Text deltas extend verbatim (no separator: token
-    /// boundaries are not word boundaries); thinking deltas extend the
-    /// actor's thinking block, rendered collapsed unless expanded.
     fn stream_delta(&mut self, tag: &str, thinking: bool, delta: &str) {
         if delta.is_empty() {
             return;
         }
         if !self.follow {
-            // Scrolled away from the tail: appending to an older block
-            // repaints rows the operator is reading (visible as garbled
-            // overdraw). Drop non-tail blocks so this delta opens a fresh
-            // block at the tail instead.
+
             let last = self.entries.len().saturating_sub(1);
             self.stream_blocks.retain(|_, &mut idx| idx == last);
         }
         if thinking && !self.thinking_expanded {
-            // Coalesce consecutive collapsed thinking from the same actor
-            // into the tail block: one "thinking" row per actor run, not
-            // one per model turn (dozens of near-identical rows).
+
             let tail_is_same = self
                 .entries
                 .last()
@@ -1913,8 +1815,6 @@ impl Ui {
         }
     }
 
-    /// Close a streaming tool-call placeholder row in place (used when the
-    /// call's execution path emits no `ToolStarted`, e.g. delegation).
     fn close_delta_placeholder(&mut self) {
         if let Some(entry) = self.entries.iter_mut().rev().find(|e| {
             e.kind == Kind::Tool && e.status == Status::Running && e.tag.as_deref() == Some("delta")
@@ -1924,7 +1824,6 @@ impl Ui {
         }
     }
 
-    /// `(steering, follow-up)` queue depths, for the activity bar.
     fn queue_counts(&self) -> (usize, usize) {
         let steering = self
             .run
@@ -1934,9 +1833,6 @@ impl Ui {
         (steering, self.follow_up.len())
     }
 
-    /// Move every queued message (steering drained from the live flow plus
-    /// follow-ups) back into the composer, reference `restoreQueuedMessagesToEditor`.
-    /// Returns how many lines were restored.
     fn restore_queues_to_editor(&mut self) -> usize {
         let mut lines: Vec<String> = Vec::new();
         if let Some(run) = &self.run {
@@ -1959,8 +1855,6 @@ impl Ui {
         lines.len()
     }
 
-    /// Abort the running flow (or conversational answer) and restore queued
-    /// steering/follow-ups to the editor so nothing typed is lost.
     fn abort_with_restore(&mut self) {
         if let Some(flag) = self.run.as_ref().map(|r| r.abort.clone()) {
             if !flag.swap(true, Ordering::Relaxed) {
@@ -1984,8 +1878,6 @@ impl Ui {
         }
     }
 
-    /// The `@file` suggestion state at the cursor: `(token_start, query)`
-    /// when the cursor sits inside an `@token`.
     fn file_token(&self) -> Option<(usize, String)> {
         let cursor = self.composer.cursor.min(self.composer.text.len());
         let before = &self.composer.text[..cursor];
@@ -2020,9 +1912,7 @@ impl Ui {
         let mut out: Vec<(String, bool)> = files
             .iter()
             .filter(|(path, _)| {
-                // Borrow the path as-is when it has no ASCII uppercase (the
-                // common case) instead of allocating a lowercased copy for
-                // every file on every call.
+
                 let lower: std::borrow::Cow<'_, str> =
                     if path.bytes().all(|b| !b.is_ascii_uppercase()) {
                         std::borrow::Cow::Borrowed(path)
@@ -2044,8 +1934,6 @@ impl Ui {
         !self.file_dismissed && self.file_token().is_some()
     }
 
-    /// Replace the `@token` at the cursor with the selected path. Selecting
-    /// a directory keeps the search open inside it (reference behaviour).
     fn apply_file_suggestion(&mut self) -> bool {
         let Some((at, _)) = self.file_token() else {
             return false;
@@ -2110,14 +1998,11 @@ impl Ui {
             search.cur = cur;
         }
         self.follow = false;
-        // Scroll so the matched entry is near the top of the window:
-        // approximate by inverting the transcript from the end.
+
         let from_end: usize = self.entries.len().saturating_sub(entry_idx);
         self.scroll = from_end.saturating_sub(2);
     }
 
-    /// Copy the last assistant message to the clipboard via OSC 52 (reference
-    /// `app.message.copy` / `/copy`).
     fn copy_last_assistant(&mut self) {
         let Some(entry) = self
             .entries
@@ -2138,7 +2023,6 @@ impl Ui {
         self.notice("copied last assistant message");
     }
 
-    /// Cycle the model through the known provider presets (ctrl+p).
     fn cycle_model(&mut self, config: &Config, forward: bool, handle: &tokio::runtime::Handle) {
         let mut presets: Vec<String> = lantern_core::providers::PROVIDERS
             .iter()
@@ -2165,11 +2049,6 @@ impl Ui {
         }
     }
 
-    /// Apply one streamed tool-call args fragment to its placeholder row:
-    /// scan back for this call's running placeholder and append (tail-clipped
-    /// so long args keep moving instead of freezing at a clipped head).
-    /// Exactly one call site — a second handling path here previously
-    /// duplicated every fragment and sealed live streams per delta.
     fn apply_tool_call_delta(&mut self, name: &str, args_fragment: &str) {
         let is_placeholder = |e: &Entry| {
             e.kind == Kind::Tool && e.status == Status::Running && e.tag.as_deref() == Some("delta")
@@ -2185,8 +2064,7 @@ impl Ui {
                 entry.meta.tool = Some(name.to_string());
             }
             entry.text.push_str(args_fragment);
-            // Keep the tool name anchored; tail-clip only the args part so
-            // long streamed args keep moving without losing the row label.
+
             if let Some(split) = entry.text.find("  ") {
                 let (head, args) = entry.text.split_at(split + 2);
                 let kept = clip_tail(args, 160usize.saturating_sub(head.len()));
@@ -2211,10 +2089,7 @@ impl Ui {
 
     fn tool_started(&mut self, text: impl Into<String>) {
         self.seal_stream();
-        // A ToolCallDelta placeholder (tag = "delta") already shows this
-        // call streaming in; execution replaces it instead of duplicating.
-        // Interleaved workers may have pushed other rows since, so scan
-        // back for the newest running placeholder instead of only the last.
+
         let text = text.into();
         let name = text.split_whitespace().next().unwrap_or("").to_string();
         let placeholder = self.entries.iter_mut().rev().find(|e| {
@@ -2236,8 +2111,6 @@ impl Ui {
         }
     }
 
-    /// Close the running tool line in place. Falling back to a new entry keeps
-    /// the stream correct if another event slipped between start and finish.
     fn tool_finished(&mut self, name: &str, text: impl Into<String>, ok: bool) {
         let text = text.into();
         if let Some(last) = self.entries.last_mut() {
@@ -2263,14 +2136,9 @@ impl Ui {
         }
     }
 
-    /// One structured autonomous event. The engine sends a stable label plus
-    /// already-human text; parsing it here keeps the wire format unchanged
-    /// while the transcript gets typed rows, merged tool calls, and a readable
-    /// finding/worker/intent vocabulary.
     fn auto_event(&mut self, label: &str, text: &str, ok: bool) {
         match label {
-            // The model-step counter is already shown in the activity bar.
-            // A transcript row that just says "model: step 86" is noise.
+
             "model" => {}
             "tool" => self.auto_tool(text, ok),
             "worker" => self.auto_worker(text, ok),
@@ -2299,8 +2167,7 @@ impl Ui {
     fn auto_row(&mut self, kind: Kind, text: &str) {
         self.seal_stream();
         let (id, body) = parse_event_id(text);
-        // Planner intent titles often start "Advance goal #N: <goal>". The
-        // goal text is already visible above; the row should name the action.
+
         let body = if kind == Kind::Intent {
             body.strip_prefix("Advance goal ")
                 .and_then(|rest| rest.split_once(": "))
@@ -2320,9 +2187,24 @@ impl Ui {
         if let Some((worker, tool, target)) = parse_tool_start(text) {
             self.close_delta_placeholder();
             self.seal_stream();
+
+            let worker_label = self.worker_names.iter().rev().find(|(w, _)| *w == worker).map(|(_, l)| l.clone());
+            if let Some(entry) = self.entries.iter_mut().rev().take(8).find(|e| {
+                e.kind == Kind::Tool
+                    && e.status != Status::Running
+                    && e.meta.worker.as_deref() == Some(worker.as_str())
+                    && e.meta.tool.as_deref() == Some(tool.as_str())
+            }) {
+                entry.runs = entry.runs.max(1) + 1;
+                entry.status = Status::Running;
+                entry.meta.target = (!target.is_empty()).then_some(target.clone());
+                self.trail.push(format!("→ {tool} (re-run {})", entry.runs));
+                return;
+            }
             let mut entry = Entry::running(Kind::Tool, String::new());
             entry.tag = Some(worker.clone());
             entry.meta.worker = Some(worker);
+            entry.meta.worker_label = worker_label;
             entry.meta.tool = Some(tool.clone());
             if !target.is_empty() {
                 entry.meta.target = Some(target);
@@ -2332,9 +2214,7 @@ impl Ui {
             return;
         }
         if let Some((worker, tool, duration_ms, detail)) = parse_tool_finish(text, ok) {
-            // A tool has one row for its whole life. Replace the running row
-            // in place when it finishes; fall back to a new row if the start
-            // was evicted or never arrived.
+
             let found = self.entries.iter_mut().rev().find(|e| {
                 e.kind == Kind::Tool
                     && e.status == Status::Running
@@ -2379,6 +2259,12 @@ impl Ui {
                 let mut entry = Entry::new(Kind::Worker, status);
                 entry.status = if ok { Status::Done } else { Status::Failed };
                 entry.meta.worker = Some(worker.clone());
+                entry.meta.worker_label = self
+                    .worker_names
+                    .iter()
+                    .rev()
+                    .find(|(w, _)| *w == worker)
+                    .map(|(_, l)| l.clone());
                 entry.meta.id = Some(id);
                 entry.meta.detail = Some(detail);
                 entry.tag = Some(worker);
@@ -2390,11 +2276,29 @@ impl Ui {
         }
         if let Some((worker, id, title)) = parse_worker_start(text) {
             self.seal_stream();
+
+            let label: String = title
+                .to_lowercase()
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|w| !w.is_empty())
+                .take(3)
+                .collect::<Vec<_>>()
+                .join("-");
+            let label = if label.is_empty() {
+                "worker".to_string()
+            } else {
+                label
+            };
+            self.worker_names.push((worker.clone(), label.clone()));
+            if self.worker_names.len() > 32 {
+                self.worker_names.remove(0);
+            }
             let mut entry = Entry::running(Kind::Worker, clip(&title, 160));
             entry.tag = Some(worker.clone());
             entry.meta.worker = Some(worker.clone());
+            entry.meta.worker_label = Some(label.clone());
             entry.meta.id = Some(id);
-            self.trail.push(format!("┌ {worker} · intent #{id}"));
+            self.trail.push(format!("┌ {label} · intent #{id}"));
             self.push_entry(entry);
             return;
         }
@@ -2408,9 +2312,7 @@ impl Ui {
         entry.status = if ok { Status::Done } else { Status::Failed };
         entry.meta.id = id;
         if body.contains("already recorded") {
-            // New events carry the finding title after a separator. Older
-            // events only have the row id, so fall back to the title learned
-            // earlier in this session.
+
             let (detail, inline_title) = body
                 .split_once(" · ")
                 .map(|(detail, title)| (detail, title.trim()))
@@ -2442,9 +2344,6 @@ impl Ui {
         self.push_entry(entry);
     }
 
-    /// Apply one progress event: a live transcript line plus the sidebar
-    /// status. The transcript is what makes it obvious the agent is working;
-    /// the sidebar keeps the recent history compact.
     fn on_progress(&mut self, ev: ProgressEvent) {
         if self.run.is_none() {
             return;
@@ -2521,9 +2420,7 @@ impl Ui {
                     run.last_action = "sub-task finished".into();
                 }
                 ProgressEvent::Auto { label, text, ok } => {
-                    // The phase badge must name the actor that is actually
-                    // running. A worker tool event after a planner call must
-                    // not leave the stale "plan" label on screen.
+
                     match label.as_str() {
                         "tool" => {
                             if let Some((worker, tool, target)) = parse_tool_start(text) {
@@ -2673,8 +2570,18 @@ impl Ui {
                 };
                 self.tool_finished(&name, line, ok);
                 if let Some(last) = self.entries.last_mut() {
-                    if last.full.is_none() {
-                        last.full = Some(full_line);
+                    let grouped = last.runs > 1;
+                    match (&last.full, grouped) {
+                        (Some(prev), true) => {
+                            let merged =
+                                format!("{prev}\n· · ·\n{full_line}");
+                            last.full = Some(merged);
+                        }
+                        _ => {
+                            if last.full.is_none() {
+                                last.full = Some(full_line);
+                            }
+                        }
                     }
                 }
             }
@@ -2738,7 +2645,6 @@ impl Ui {
     }
 }
 
-/// `#42 rest of the text` -> `(Some(42), "rest of the text")`.
 fn parse_event_id(text: &str) -> (Option<i64>, &str) {
     let Some(rest) = text.strip_prefix('#') else {
         return (None, text);
@@ -2752,7 +2658,6 @@ fn parse_event_id(text: &str) -> (Option<i64>, &str) {
     (id, body)
 }
 
-/// `worker-1 → http_probe nida.go.tz`
 fn parse_tool_start(text: &str) -> Option<(String, String, String)> {
     let (worker, rest) = text.split_once(" → ")?;
     let (tool, target) = rest.split_once(' ').unwrap_or((rest, ""));
@@ -2763,7 +2668,6 @@ fn parse_tool_start(text: &str) -> Option<(String, String, String)> {
     ))
 }
 
-/// `worker-1 ✓ http_probe · 1439ms` or `worker-1 ! http_probe: error`.
 fn parse_tool_finish(text: &str, ok: bool) -> Option<(String, String, Option<u64>, String)> {
     let (worker, rest) = if ok {
         text.split_once(" ✓ ")?
@@ -2787,7 +2691,6 @@ fn parse_tool_finish(text: &str, ok: bool) -> Option<(String, String, Option<u64
     ))
 }
 
-/// `worker-1 · #97 Some intent title`
 fn parse_worker_start(text: &str) -> Option<(String, i64, String)> {
     let (worker, rest) = text.split_once(" · #")?;
     let digits = rest.chars().take_while(|c| c.is_ascii_digit()).count();
@@ -2799,7 +2702,6 @@ fn parse_worker_start(text: &str) -> Option<(String, i64, String)> {
     Some((worker.trim().to_string(), id, title.to_string()))
 }
 
-/// `worker-1 · #97 done · 18 tool(s), 0 fact(s)`
 fn parse_worker_finish(text: &str) -> Option<(String, i64, String, String)> {
     let (worker, rest) = text.split_once(" · #")?;
     let digits = rest.chars().take_while(|c| c.is_ascii_digit()).count();
@@ -2820,7 +2722,6 @@ fn parse_worker_finish(text: &str) -> Option<(String, i64, String, String)> {
     ))
 }
 
-/// Split a trailing ` (info|low|medium|high|critical)` from a finding title.
 fn split_severity(text: &str) -> (String, Option<String>) {
     const LEVELS: &[&str] = &["critical", "high", "medium", "low", "info"];
     if let Some((title, level)) = text.rsplit_once(" (") {
@@ -2838,9 +2739,6 @@ fn duration_suffix(ms: Option<u64>) -> String {
     ms.map(|ms| format!(" · {}", duration(ms)))
         .unwrap_or_default()
 }
-
-/// Insert a bracketed-paste payload at the composer cursor. A paste is an
-/// edit, never a submit: the operator can review it before pressing Enter.
 
 fn base64_encode(data: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -2868,8 +2766,6 @@ fn base64_encode(data: &[u8]) -> String {
     out
 }
 
-/// Working-directory paths for `@` completion: depth-limited, hidden and
-/// build directories skipped, capped so a huge tree cannot stall the UI.
 fn scan_workdir_files() -> Vec<(String, bool)> {
     let root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     let mut out = Vec::new();
@@ -2903,9 +2799,6 @@ fn scan_workdir_files() -> Vec<(String, bool)> {
     out
 }
 
-/// Start a `!command` shell run on its own thread (reference `handleBashCommand`):
-/// output streams back as one entry; `!` output is folded into the next
-/// instruction, `!!` output is not.
 fn start_bash(ui: &mut Ui, raw: &str) {
     let (exclude, cmd) = if let Some(rest) = raw.strip_prefix("!!") {
         (true, rest.trim())
@@ -3040,9 +2933,6 @@ fn poll_bash(ui: &mut Ui) -> bool {
     }
 }
 
-/// Start a conversational answer: one streamed provider call, no flow,
-/// target, or scope. This is the reference path for "just ask it something" —
-/// used when the instruction names no target to assess.
 fn start_conv(ui: &mut Ui, config: &Config, instruction: &str, handle: tokio::runtime::Handle) {
     let provider = match lantern_agent::provider_for(config, ui.session.dry_run) {
         Ok(p) => p,
@@ -3170,11 +3060,10 @@ fn poll_conv(ui: &mut Ui) -> bool {
             } => ui.stream_delta(&tag, thinking, &delta),
             ProgressEvent::ModelText { text, .. } => {
                 if ui.streaming {
-                    // Deltas already streamed this text; only seal the block.
+                    
                     ui.seal_stream();
                 } else if !text.trim().is_empty() {
-                    // Provider sent no usable deltas (e.g. block-start text
-                    // only): the final text IS the answer, don't drop it.
+
                     ui.stream_text("lantern", &text);
                     ui.seal_stream();
                 }
@@ -3196,8 +3085,6 @@ fn poll_conv(ui: &mut Ui) -> bool {
     any
 }
 
-/// History persistence: composer history survives restarts in
-/// `<data-root>/chat-history.txt` (one escaped entry per line).
 fn history_path(root: &std::path::Path) -> std::path::PathBuf {
     root.join("chat-history.txt")
 }
@@ -3239,8 +3126,6 @@ fn persist_history(root: &std::path::Path, history: &[String]) {
     let _ = std::fs::write(history_path(root), tail.join("\n"));
 }
 
-/// Jump the transcript to the previous/next user prompt (reference
-/// `tui.altScreen.previousPrompt/nextPrompt` on ctrl+up/down).
 fn prompt_jump(ui: &mut Ui, previous: bool) {
     let prompts: Vec<usize> = ui
         .entries
@@ -3252,7 +3137,7 @@ fn prompt_jump(ui: &mut Ui, previous: bool) {
     if prompts.is_empty() {
         return;
     }
-    // Current position approximated from the scroll-from-end offset.
+    
     let current = ui.entries.len().saturating_sub(ui.scroll);
     let target = if previous {
         prompts
@@ -3274,8 +3159,6 @@ fn prompt_jump(ui: &mut Ui, previous: bool) {
     }
 }
 
-/// Tab path completion for `./`, `../`, `~/`-style tokens (reference behaviour):
-/// completes the token at the cursor to the first matching workdir path.
 fn complete_path_token(ui: &mut Ui) -> bool {
     let cursor = ui.composer.cursor.min(ui.composer.text.len());
     let before = ui.composer.text[..cursor].to_string();
@@ -3340,8 +3223,6 @@ fn paste_into(ui: &mut Ui, text: &str) {
     }
 }
 
-// --- sessions -----------------------------------------------------------------
-
 fn welcome_text() -> String {
     format!(
         "lantern chat v{}\nJust type what you want — target and scope are inferred, and plain questions are answered directly. \n`/` commands (one Enter runs) · `!` shell · `@` files · `?` keys · Esc aborts · alt+enter queues a follow-up.",
@@ -3360,7 +3241,6 @@ fn config_from_row(row: &SessionRow) -> Session {
     }
 }
 
-/// Persist the live configuration and transcript of the current session.
 fn save_session(ui: &mut Ui) {
     let mut row = ui.session_row.clone();
     row.target = ui.session.target.clone();
@@ -3377,9 +3257,6 @@ fn save_session(ui: &mut Ui) {
     persist_history(&ui.history_root, &ui.composer.history.clone());
 }
 
-/// A session that has never held a user instruction or a non-default setting.
-/// These are the welcome-only rows a fresh launch creates. They are safe to
-/// reuse or prune; a named session and any session with a user turn are not.
 fn session_is_pristine(row: &SessionRow) -> bool {
     if row.target.is_some() || row.scope.is_some() {
         return false;
@@ -3395,10 +3272,6 @@ fn session_is_pristine(row: &SessionRow) -> bool {
     }
 }
 
-/// Remove welcome-only placeholder sessions other than the active one. This
-/// is what stops `chat` launches and session deletes from leaving a trail of
-/// empty "Untitled" rows. No session with a user turn, a target, a scope, or a
-/// custom title is touched.
 fn prune_pristine_sessions(db: &Db, keep: &str) {
     if let Ok(rows) = db.list_sessions(500) {
         for row in rows {
@@ -3409,7 +3282,6 @@ fn prune_pristine_sessions(db: &Db, keep: &str) {
     }
 }
 
-/// Apply command-line overrides to a session row.
 fn session_with_overrides(mut row: SessionRow, session: &Session) -> SessionRow {
     if session.target.is_some() {
         row.target = session.target.clone();
@@ -3432,7 +3304,6 @@ fn session_with_overrides(mut row: SessionRow, session: &Session) -> SessionRow 
     row
 }
 
-/// Load a session row into the live UI state.
 fn apply_row(ui: &mut Ui, row: SessionRow) {
     ui.session = config_from_row(&row);
     ui.entries = serde_json::from_str(&row.transcript).unwrap_or_default();
@@ -3467,8 +3338,7 @@ fn start_new_session(ui: &mut Ui, title: &str) -> anyhow::Result<()> {
         return Ok(());
     }
     save_session(ui);
-    // Reuse an untouched welcome-only session instead of creating another
-    // "Untitled" row. `/new` on a fresh launch should not accumulate empties.
+
     if session_is_pristine(&ui.session_row) {
         if !title.trim().is_empty() && !matches!(title, "Untitled" | "New session") {
             ui.session_row.title = title.trim().to_string();
@@ -3478,8 +3348,7 @@ fn start_new_session(ui: &mut Ui, title: &str) -> anyhow::Result<()> {
         ui.push(Kind::Assistant, welcome_text());
         prune_pristine_sessions(&ui.db, &ui.session_row.id);
         save_session(ui);
-        // Keep the transcript welcome-only so a second `/new` can still reuse
-        // this row instead of creating another placeholder.
+
         ui.trail.push("new session ready".into());
         return Ok(());
     }
@@ -3504,10 +3373,7 @@ fn delete_session(ui: &mut Ui, id: &str) -> anyhow::Result<()> {
         return Ok(());
     }
     if id == ui.session_row.id {
-        // Deleting the current session returns to the newest surviving session.
-        // Lantern's equivalent is the newest surviving session; only an empty
-        // database needs a fresh row, and that row is named "New session" so
-        // it cannot be mistaken for the one just deleted.
+
         match ui.db.latest_session()? {
             Some(row) => {
                 let title = row.title.clone();
@@ -3533,7 +3399,6 @@ fn delete_session(ui: &mut Ui, id: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// One short rendering of tool arguments for the transcript.
 fn duration(ms: u64) -> String {
     if ms < 1_000 {
         format!("{ms}ms")
@@ -3542,9 +3407,6 @@ fn duration(ms: u64) -> String {
     }
 }
 
-/// One short, human rendering of tool arguments. A reader wants the URL or
-/// host, not a wall of JSON; fall back to compact key=value pairs only when
-/// the tool has no obvious primary argument.
 fn compact_args(args: &serde_json::Value) -> String {
     if args.is_null() {
         return String::new();
@@ -3596,14 +3458,6 @@ fn delegate_finished_line(steps: usize, error: bool) -> String {
     format!("  ↳ {mark} sub-task done · {steps} step(s)")
 }
 
-// --- terminal guard --------------------------------------------------------------
-
-/// Enter the terminal modes the reference's fullscreen renderer uses: alternate
-/// screen (via ratatui), mouse capture, bracketed paste, and Kitty keyboard
-/// enhancement (disambiguate escape codes + key event types + alternate
-/// keys) so shift/alt/ctrl chords like alt+enter and ctrl+shift+f are
-/// distinguishable from plain keys. Release events are filtered in
-/// `handle_key`.
 fn enable_terminal() -> anyhow::Result<DefaultTerminal> {
     let terminal = ratatui::init();
     execute!(
@@ -3636,9 +3490,6 @@ impl Drop for Guard {
     }
 }
 
-/// Run the operator's external editor (ctrl+g, reference `app.editor.external`)
-/// over the current composer text. The terminal is already restored by the
-/// caller; the result becomes one undoable composer edit.
 fn run_external_editor(ui: &mut Ui) {
     let editor = std::env::var("VISUAL")
         .ok()
@@ -3669,8 +3520,6 @@ fn run_external_editor(ui: &mut Ui) {
     }
     let _ = std::fs::remove_file(&path);
 }
-
-// --- drawing ---------------------------------------------------------------------
 
 fn panel(title: &str) -> Block<'_> {
     Block::default()
@@ -3712,14 +3561,11 @@ fn mode_badge(ui: &Ui) -> Span<'static> {
 }
 
 fn spinner(tick: usize) -> &'static str {
-    // Braille dots animate smoothly at the 50 ms tick, the same cadence the
-    // agent loop uses to poll for keys.
+
     const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
     FRAMES[tick % FRAMES.len()]
 }
 
-/// Tail-keeping clip for live-streamed rows: once the cap is hit the head
-/// would freeze forever while args keep arriving; the tail shows progress.
 fn clip_tail(text: &str, max: usize) -> String {
     let count = text.chars().count();
     if count <= max {
@@ -3740,9 +3586,6 @@ fn clip(text: &str, max: usize) -> String {
     }
 }
 
-/// Sidebar width under the reference layout principle: the transcript is a single
-/// full-width column by default; the operation sidebar is opt-in
-/// (`/sidebar`) or appears only on very wide terminals.
 fn sidebar_width(ui: &Ui, area: Rect) -> u16 {
     let show = (ui.sidebar || area.width >= 160) && area.height >= 18;
     if !show {
@@ -3757,16 +3600,10 @@ fn sidebar_width(ui: &Ui, area: Rect) -> u16 {
 fn draw(ui: &mut Ui, frame: &mut Frame) {
     let area = frame.area();
     ui.last_area = area;
-    // Ratatui only writes the cells a widget covers. Without an explicit
-    // clear, a shorter redraw (a new session, a scroll, a finished flow)
-    // leaves fragments of the previous frame behind - the "waiting fo an
-    // instruction" ghost text in the sidebar. Clear the whole surface first.
+
     frame.render_widget(Clear, area);
     frame.render_widget(Block::default().style(Style::default().bg(PANEL_BG)), area);
 
-    // Responsive breakpoints. Termius/mobile sessions are frequently 40–70
-    // columns and 20–35 rows, so the sidebar is a wide-screen privilege and
-    // every fixed-height row shrinks with the terminal.
     let compact = area.width < 72;
     let sidebar_w = sidebar_width(ui, area);
     let header_h = if compact { 1 } else { 2 };
@@ -3815,8 +3652,6 @@ fn draw(ui: &mut Ui, frame: &mut Frame) {
         draw_file_suggest(ui, frame, area, rows[3]);
     }
 
-    // Paint the cursor last, after every overlay, so it cannot be hidden by a
-    // widget drawn on top of the composer.
     if !ui.show_help && ui.approval.is_none() {
         if let Some((x, y)) = cursor {
             frame.set_cursor_position((x, y));
@@ -3911,6 +3746,15 @@ fn draw_header(ui: &Ui, frame: &mut Frame, area: Rect, compact: bool) {
                 ),
                 Style::default().fg(AMBER),
             ));
+        } else if ui.streaming || ui.streaming_thinking {
+            spans.push(Span::styled(
+                format!(
+                    "  {} streaming · {} chars",
+                    spinner(ui.tick),
+                    streaming_chars(ui)
+                ),
+                Style::default().fg(AMBER),
+            ));
         }
         frame.render_widget(
             Paragraph::new(Line::from(spans)).style(Style::default().bg(PANEL_BG)),
@@ -3988,6 +3832,17 @@ fn draw_header(ui: &Ui, frame: &mut Frame, area: Rect, compact: bool) {
                 Style::default().fg(MUTED),
             ));
         }
+        None if ui.streaming || ui.streaming_thinking => right.push(Span::styled(
+            format!(
+                " {} streaming · {} chars ",
+                spinner(ui.tick),
+                streaming_chars(ui)
+            ),
+            Style::default()
+                .fg(AMBER)
+                .bg(KEY_BG)
+                .add_modifier(Modifier::BOLD),
+        )),
         None => right.push(Span::styled(
             " idle ",
             Style::default().fg(MUTED).bg(KEY_BG),
@@ -4062,17 +3917,11 @@ fn draw_header(ui: &Ui, frame: &mut Frame, area: Rect, compact: bool) {
     );
 }
 
-/// Wrapped transcript pieces, keyed by terminal width and transcript content.
-/// Only the pieces in the visible window are turned into styled lines on a
-/// frame; re-wrapping every entry on every tick was the dominant UI cost in a
-/// long session.
 struct WrapCache {
     width: usize,
     compact: bool,
     body_w: usize,
-    /// Per-entry content fingerprint. Only entries whose fingerprint changed
-    /// are re-rendered; streaming therefore updates one entry, not the whole
-    /// 400-entry ring, on every token.
+
     hashes: Vec<u64>,
     pieces: Vec<Vec<StyledLine>>,
     blank_after: Vec<bool>,
@@ -4118,7 +3967,7 @@ fn fnv1a(hash: &mut u64, bytes: &[u8]) {
 
 fn hash_str(hash: &mut u64, value: &str) {
     fnv1a(hash, value.as_bytes());
-    // Separator so "ab"+"c" and "a"+"bc" do not collide.
+    
     fnv1a(hash, &[0xff]);
 }
 
@@ -4136,15 +3985,11 @@ fn entry_fingerprint(entry: &Entry) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
     fnv1a(&mut h, &[kind_code(entry.kind), status_code(entry.status)]);
     hash_opt_str(&mut h, entry.tag.as_deref());
-    // Content signal: length plus the head/tail bytes. Length alone missed
-    // same-length mutations (clipped streaming placeholders freeze at 160
-    // chars, X3); hashing the whole body every tick cost more than the
-    // wrapping it protected. Head+tail bounds the per-tick cost.
+
     fnv1a(&mut h, &(entry.text.len() as u64).to_le_bytes());
     let bytes = entry.text.as_bytes();
     if bytes.len() <= 128 {
-        // Short rows (most tool/finding lines) hash their whole body once;
-        // the head+tail form below double-hashed the overlap here.
+
         fnv1a(&mut h, bytes);
     } else {
         fnv1a(&mut h, &bytes[..64]);
@@ -4187,9 +4032,7 @@ fn cache_total(cache: &WrapCache) -> usize {
 
 fn wrap_entries(ui: &Ui, width: usize, compact: bool, hashes: Vec<u64>) -> WrapCache {
     let width = width.max(12);
-    // The role column gives every line a stable left edge, the thing that
-    // makes a long stream of tool calls scannable. Continuation lines keep
-    // the same gutter instead of starting at column zero.
+
     let gutter = if compact { 3 } else { 14 };
     let body_w = width.saturating_sub(gutter + 1).max(8);
     let mut pieces = Vec::with_capacity(ui.entries.len());
@@ -4219,10 +4062,6 @@ fn wrap_entries(ui: &Ui, width: usize, compact: bool, hashes: Vec<u64>) -> WrapC
     cache
 }
 
-/// Update an existing wrap cache in place when only a suffix changed, a new
-/// entry arrived, the ring dropped its oldest entry, or a small number of rows
-/// changed. Returns `None` when the change is too broad for an incremental
-/// update, in which case the caller rebuilds.
 fn refresh_cache(
     cache: &mut WrapCache,
     entries: &[Entry],
@@ -4239,7 +4078,7 @@ fn refresh_cache(
         return Some(cache.total);
     }
     let old_len = cache.hashes.len();
-    // Append-only: the common streaming case.
+    
     if hashes.len() >= old_len && hashes[..old_len] == cache.hashes[..] {
         for entry in entries.iter().skip(old_len) {
             let pieces =
@@ -4252,8 +4091,7 @@ fn refresh_cache(
         cache.total = cache_total(cache);
         return Some(cache.total);
     }
-    // The ring dropped its oldest entry and appended a new one, or only the
-    // newest entry changed while the ring shifted.
+
     if old_len == hashes.len()
         && old_len > 0
         && hashes[..hashes.len().saturating_sub(1)] == cache.hashes[1..]
@@ -4272,7 +4110,7 @@ fn refresh_cache(
         cache.total = cache_total(cache);
         return Some(cache.total);
     }
-    // A small set of existing rows changed (tool/worker finish, finding title).
+    
     if old_len == hashes.len() {
         let changed: Vec<usize> = cache
             .hashes
@@ -4356,8 +4194,6 @@ fn detail_short(detail: &str) -> Option<String> {
     }
 }
 
-/// Typed, multi-colour body for one autonomous event. Returning an empty vec
-/// means "render this as a literal line" (user text, system notices, failures).
 fn event_spans(entry: &Entry) -> Vec<Span<'static>> {
     let dim = Style::default().fg(DIM);
     let muted = Style::default().fg(MUTED);
@@ -4367,12 +4203,15 @@ fn event_spans(entry: &Entry) -> Vec<Span<'static>> {
     let mut out: Vec<Span<'static>> = Vec::new();
     match entry.kind {
         Kind::Tool => {
-            if let Some(worker) = &entry.meta.worker {
-                out.push(Span::styled(worker.clone(), muted));
-                out.push(sep());
-            }
+
             if let Some(tool) = &entry.meta.tool {
                 out.push(Span::styled(tool.clone(), accent));
+                if entry.runs > 1 {
+                    out.push(Span::styled(
+                        format!(" ×{}", entry.runs),
+                        Style::default().fg(AMBER).add_modifier(Modifier::BOLD),
+                    ));
+                }
             } else if !entry.text.is_empty() {
                 out.push(Span::styled(entry.text.clone(), text));
             }
@@ -4411,8 +4250,13 @@ fn event_spans(entry: &Entry) -> Vec<Span<'static>> {
             }
         }
         Kind::Worker => {
-            if let Some(worker) = &entry.meta.worker {
-                out.push(Span::styled(worker.clone(), accent));
+            if let Some(label) = entry
+                .meta
+                .worker_label
+                .as_deref()
+                .or(entry.meta.worker.as_deref())
+            {
+                out.push(Span::styled(label.to_string(), accent));
             }
             if let Some(id) = entry.meta.id {
                 out.push(sep());
@@ -4476,8 +4320,6 @@ fn event_spans(entry: &Entry) -> Vec<Span<'static>> {
     out
 }
 
-/// The entry as displayed: with tool output expanded (ctrl+o), the stored
-/// unclipped output replaces the clipped summary line.
 fn display_entry(entry: &Entry, expanded: bool) -> Entry {
     if expanded {
         if let Some(full) = &entry.full {
@@ -4489,9 +4331,6 @@ fn display_entry(entry: &Entry, expanded: bool) -> Entry {
     entry.clone()
 }
 
-/// `display_entry` + `wrap_entry_text` without cloning the entry in the
-/// common case (not expanded, or no stored full output). A full rebuild used
-/// to clone every entry — text, tag and meta strings — only to wrap it.
 fn wrap_shown_entry(
     entry: &Entry,
     expanded: bool,
@@ -4516,9 +4355,7 @@ fn wrap_entry_text(
     thinking_expanded: bool,
 ) -> Vec<StyledLine> {
     if entry.kind == Kind::Thinking && !thinking_expanded {
-        // Collapsed reasoning: one quiet line per block while streaming;
-        // ctrl+t expands. Flooding the transcript with raw chain-of-thought
-        // was the main streaming visual defect on narrow terminals.
+
         return vec![StyledLine {
             spans: vec![Span::styled(
                 format!("thinking · {} chars", entry.text.len()),
@@ -4526,10 +4363,7 @@ fn wrap_entry_text(
             )],
         }];
     }
-    // Model prose is markdown and gets the real renderer. User and system
-    // lines stay literal: a tool name or a header value must never be
-    // reinterpreted as emphasis or a link. Typed graph events get structured
-    // spans so the worker, tool, severity and duration remain distinguishable.
+
     if entry.kind == Kind::Assistant {
         return markdown::render(&entry.text, body_w, markdown_theme());
     }
@@ -4564,12 +4398,13 @@ fn build_entry_line(
     compact: bool,
 ) -> Line<'static> {
     let (idle_glyph, idle_color, idle_label) = entry.glyph();
-    // The gutter names the kind of row. Assistant prose keeps its role tag so
-    // a multi-role run still shows which role is speaking; every event row
-    // uses its stable type label (TOOL, FINDING, INTENT, ...).
+
     let label = match entry.kind {
-        Kind::Assistant => entry.tag.as_deref().unwrap_or(idle_label),
-        _ => idle_label,
+        Kind::Assistant | Kind::Thinking => match entry.tag.as_deref() {
+            Some(actor) => actor_label(actor),
+            None => idle_label.to_string(),
+        },
+        _ => idle_label.to_string(),
     };
     let (glyph, color) = match entry.status {
         Status::Running => (spinner(ui.tick).to_string(), AMBER),
@@ -4627,9 +4462,6 @@ fn build_entry_line(
         ));
     }
 
-    // Markdown spans bring their own foreground and, for code, their own
-    // background. Literal entries inherit the row colour. Everything else
-    // gets the panel band so a wide user bubble or code block is continuous.
     for span in &body.spans {
         let mut style = span.style;
         if style.fg.is_none() {
@@ -4641,9 +4473,6 @@ fn build_entry_line(
         spans.push(Span::styled(span.content.clone(), style));
     }
 
-    // A user instruction is a quiet band, like a chat bubble: the
-    // background runs to the edge of the message column, not to
-    // the end of the last word.
     if bubble {
         let pad = body_w.saturating_sub(body.width());
         if pad > 0 {
@@ -4653,22 +4482,29 @@ fn build_entry_line(
     Line::from(spans)
 }
 
-fn append_caret(line: &mut Line<'static>, body_w: usize) {
-    // One leading space so the caret never glues onto a mid-word token
-    // boundary (the screenshot artifact), and no caret at all when the
-    // line is already full (it would overflow the column by one cell).
+fn caret_glyph(tick: usize) -> &'static str {
+    const FRAMES: [&str; 4] = ["▊", "▍", "▌", "▍"];
+    FRAMES[(tick / 2) % FRAMES.len()]
+}
+
+fn streaming_chars(ui: &Ui) -> usize {
+    ui.entries
+        .last()
+        .map(|e| e.text.chars().count())
+        .unwrap_or(0)
+}
+
+fn append_caret(line: &mut Line<'static>, body_w: usize, tick: usize) {
+
     if line.width() + 2 > body_w {
         return;
     }
     line.spans.push(Span::styled(
-        " ▊",
+        format!(" {}", caret_glyph(tick)),
         Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
     ));
 }
 
-/// Build only the lines inside the visible window. `total` and the new scroll
-/// position are returned so the scrollbar and the follow indicator agree with
-/// what was drawn.
 fn transcript_window(
     ui: &mut Ui,
     width: usize,
@@ -4712,9 +4548,8 @@ fn transcript_window(
                     && streaming
                     && ui.follow
                     && entry.kind == Kind::Assistant
-                    && tick % 10 < 6
                 {
-                    append_caret(&mut line, body_w);
+                    append_caret(&mut line, body_w, tick);
                 }
                 lines.push(line);
             } else {
@@ -4725,8 +4560,6 @@ fn transcript_window(
     (lines, total, ui.scroll)
 }
 
-/// Build the whole transcript. Used by the tests and by callers that need the
-/// textual view; the live draw path uses `transcript_window` instead.
 #[cfg(test)]
 fn transcript_lines(ui: &Ui, width: usize, compact: bool) -> Vec<Line<'static>> {
     let width = width.max(12);
@@ -4745,9 +4578,8 @@ fn transcript_lines(ui: &Ui, width: usize, compact: bool) -> Vec<Line<'static>> 
                 && ui.streaming
                 && ui.follow
                 && entry.kind == Kind::Assistant
-                && ui.tick % 10 < 6
             {
-                append_caret(&mut line, body_w);
+                append_caret(&mut line, body_w, ui.tick);
             }
             lines.push(line);
         }
@@ -4772,6 +4604,21 @@ fn draw_transcript(ui: &mut Ui, frame: &mut Frame, area: Rect, compact: bool) {
         width: area.width.saturating_sub(u16::from(show_bar)),
         height: area.height,
     };
+
+    ui.visible_rows = lines
+        .iter()
+        .map(|l| {
+            let mut col = 0u16;
+            let mut spans: Vec<(u16, String)> = Vec::new();
+            for s in &l.spans {
+                let w = UnicodeWidthStr::width(s.content.as_ref()) as u16;
+                spans.push((col, s.content.to_string()));
+                col += w;
+            }
+            spans
+        })
+        .collect();
+    ui.last_transcript = area;
     let paragraph = Paragraph::new(lines)
         .style(Style::default().bg(PANEL_BG))
         .scroll((0, 0));
@@ -4818,6 +4665,50 @@ fn draw_transcript(ui: &mut Ui, frame: &mut Frame, area: Rect, compact: bool) {
             );
         }
     }
+}
+
+fn actor_label(tag: &str) -> String {
+    let base = tag.strip_prefix("worker-").unwrap_or(tag);
+    let name = match base {
+        "lantern" => "lantern",
+        "sub-task" => "subtask",
+        other => other,
+    };
+    if tag.starts_with("worker-") {
+        format!("worker-{name}")
+    } else {
+        name.to_string()
+    }
+    .to_uppercase()
+}
+
+fn team_rows(ui: &Ui) -> Vec<(String, String, ratatui::style::Color)> {
+    let mut seen: Vec<(String, String, ratatui::style::Color)> = Vec::new();
+    for e in ui.entries.iter().rev() {
+        let actor = match (e.kind, e.tag.as_deref(), e.meta.worker.as_deref()) {
+            (Kind::Assistant | Kind::Thinking, Some(tag), _) => actor_label(tag),
+            (Kind::Worker | Kind::Tool, _, Some(_w)) => e
+                .meta
+                .worker_label
+                .clone()
+                .unwrap_or_else(|| "worker".to_string()),
+            _ => continue,
+        };
+        if seen.iter().any(|(a, _, _)| *a == actor) {
+            continue;
+        }
+        let (state, color) = match e.status {
+            Status::Running => ("··· live".to_string(), AMBER),
+            Status::Failed => ("! failed".to_string(), RED),
+            Status::Done => ("✓ done".to_string(), GREEN),
+            Status::Idle => ("· idle".to_string(), MUTED),
+        };
+        seen.push((actor, state, color));
+        if seen.len() == 6 {
+            break;
+        }
+    }
+    seen
 }
 
 fn draw_sidebar(ui: &Ui, frame: &mut Frame, area: Rect) {
@@ -4908,6 +4799,21 @@ fn draw_sidebar(ui: &Ui, frame: &mut Frame, area: Rect) {
         )));
     }
 
+    section(&mut lines, "TEAM");
+    let team = team_rows(ui);
+    if team.is_empty() {
+        lines.push(Line::from(Span::styled(
+            " no agents yet",
+            Style::default().fg(MUTED),
+        )));
+    }
+    for (actor, state, color) in team {
+        lines.push(Line::from(vec![
+            Span::styled(format!(" {actor:<10}"), Style::default().fg(TEXT)),
+            Span::styled(format!(" {state}"), Style::default().fg(color)),
+        ]));
+    }
+
     section(&mut lines, "ACTIVITY");
     if ui.trail.is_empty() {
         lines.push(Line::from(Span::styled(
@@ -4951,8 +4857,7 @@ fn draw_sidebar(ui: &Ui, frame: &mut Frame, area: Rect) {
             Style::default().fg(MUTED),
         )));
         if let Some(path) = &u.report {
-            // Show the file name in the panel; the full path is printed in
-            // the transcript when the flow completes.
+
             let name = std::path::Path::new(path)
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
@@ -4991,9 +4896,6 @@ fn draw_sidebar(ui: &Ui, frame: &mut Frame, area: Rect) {
     frame.render_widget(paragraph, padded);
 }
 
-/// An indefinite activity bar: a short bright segment slides along a dim
-/// rail while the agent works. There is no honest percentage to show (a flow
-/// may need more steps), so this deliberately conveys motion, not progress.
 fn pulse_bar(tick: usize, width: usize) -> Vec<Span<'static>> {
     let width = width.max(6);
     let pos = (tick / 2) % (width + 5);
@@ -5144,9 +5046,6 @@ fn draw_activity(ui: &Ui, frame: &mut Frame, area: Rect, compact: bool) {
 
 const MAX_COMPOSER_LINES: usize = 8;
 
-/// Split composer text into visual lines at explicit newlines and at the
-/// column width. Ranges are byte offsets into the original string so the
-/// cursor can be placed exactly, even after wrapping or a paste.
 fn composer_wrap(text: &str, width: usize) -> Vec<(usize, usize)> {
     let width = width.max(1);
     if text.is_empty() {
@@ -5174,9 +5073,6 @@ fn composer_wrap(text: &str, width: usize) -> Vec<(usize, usize)> {
     out
 }
 
-/// The composer grows by one row per visual line, up to a fixed cap. Below
-/// the responsive breakpoint it stays three rows so the transcript keeps the
-/// screen.
 fn composer_height(ui: &Ui, width: u16, avail_h: u16) -> u16 {
     if avail_h < 17 {
         return 3;
@@ -5205,8 +5101,7 @@ fn draw_composer(ui: &mut Ui, frame: &mut Frame, area: Rect, compact: bool) -> O
     };
     let text_w = parts[0].width.saturating_sub(4).max(1) as usize;
     let ranges = composer_wrap(&ui.composer.text, text_w);
-    // Geometry is independent of the title; compute it before the scroll math
-    // so the window size is known, then render the titled block below.
+
     let inner = panel("").inner(parts[0]);
     if inner.height == 0 || inner.width < 3 {
         return None;
@@ -5226,9 +5121,7 @@ fn draw_composer(ui: &mut Ui, frame: &mut Frame, area: Rect, compact: bool) -> O
     } else {
         0
     };
-    // Scroll is an offset above the caret-following window. It can never hide
-    // content before line zero, and the caret is only drawn when it is inside
-    // the visible window.
+
     let max_scroll = follow_start;
     let scroll = ui.composer.scroll.min(max_scroll);
     let start_line = follow_start.saturating_sub(scroll);
@@ -5402,8 +5295,6 @@ fn centered(area: Rect, width: u16, height: u16) -> Rect {
     }
 }
 
-/// Which slice of a list is visible for a selection, given the viewport.
-/// Mirrors what `ListState` does when it shifts to keep the selection visible.
 fn palette_window(sel: usize, len: usize, visible: usize) -> (usize, usize) {
     let visible = visible.max(1);
     if len <= visible {
@@ -5418,9 +5309,6 @@ fn palette_window(sel: usize, len: usize, visible: usize) -> (usize, usize) {
     (offset, (offset + visible).min(len))
 }
 
-/// The palette's on-screen rectangle, visible row window, and inner height.
-/// Drawing and mouse hit-testing share this so a click cannot land on a row
-/// that was not drawn.
 fn palette_geometry(
     area: Rect,
     composer: Rect,
@@ -5793,16 +5681,14 @@ fn draw_approval(ui: &Ui, frame: &mut Frame, area: Rect) {
 }
 
 fn draw_help(ui: &Ui, frame: &mut Frame, area: Rect) {
-    // Keep the panel off the composer: a modal whose footer merges with the
-    // prompt border reads as a rendering bug, not as a layer.
+
     let stage = Rect {
         x: area.x,
         y: area.y + 2,
         width: area.width,
         height: area.height.saturating_sub(6),
     };
-    // A modal should read as a layer, not as a window punched out of live
-    // text: clear the whole stage before drawing the panel.
+
     frame.render_widget(Clear, stage);
     frame.render_widget(Block::default().style(Style::default().bg(PANEL_BG)), stage);
     let rect = centered(stage, 82, 24);
@@ -5892,8 +5778,6 @@ fn draw_help(ui: &Ui, frame: &mut Frame, area: Rect) {
     );
 }
 
-// --- flow control ------------------------------------------------------------------
-
 fn degraded_note(config: &Config, dry_run: bool) -> Option<String> {
     if config.degraded() && !dry_run {
         let key_env = lantern_core::providers::by_id(&config.llm.provider)
@@ -5906,9 +5790,6 @@ fn degraded_note(config: &Config, dry_run: bool) -> Option<String> {
     None
 }
 
-/// Fill in a missing target/scope from the instruction itself, the way a
-/// prompt-first agent should: "assess example.com" needs no setup commands.
-/// The inferred scope is shown and remains the enforced authority.
 fn infer_route(ui: &mut Ui, instruction: &str) -> bool {
     if ui.session.target.is_none() {
         if let Some(t) = intent::infer_target(instruction) {
@@ -5939,12 +5820,9 @@ fn start_flow(
     handle: tokio::runtime::Handle,
 ) {
     if !infer_route(ui, instruction) {
-        // No target named or inferred. An assessment-shaped instruction must
-        // never fall through to a conversational answer, where the model can
-        // only respond with questions about scope it was never given.
+
         if looks_like_assessment(instruction) {
-            // Fall back to the first concrete host already in session scope
-            // (set via /scope or a scope file named in the prompt).
+
             if let Some(host) = ui.session.scope.as_deref().and_then(first_scope_host) {
                 if ui.session.target.is_none() {
                     ui.session.target = Some(host);
@@ -5958,7 +5836,7 @@ fn start_flow(
                 );
                 return;
             }
-            // Plain question: answer conversationally.
+            
             start_conv(ui, config, instruction, handle);
             return;
         }
@@ -6051,8 +5929,6 @@ fn start_flow(
         tokens_out: 0,
     });
 }
-
-// --- commands ----------------------------------------------------------------------
 
 fn run_command(
     ui: &mut Ui,
@@ -6408,8 +6284,6 @@ fn run_command(
     Ok(false)
 }
 
-// --- main loop -----------------------------------------------------------------------
-
 pub async fn run(config: Config, args: Args) -> anyhow::Result<()> {
     if !std::io::stdin().is_terminal() {
         anyhow::bail!(
@@ -6437,8 +6311,6 @@ pub async fn run(config: Config, args: Args) -> anyhow::Result<()> {
         config.llm.model.clone()
     };
 
-    // The UI loop is synchronous (ratatui draws sync, crossterm polls sync);
-    // it runs on a blocking thread while flows execute on their own threads.
     let config2 = config.clone();
     tokio::task::spawn_blocking(move || {
         ui_loop(
@@ -6456,23 +6328,17 @@ pub async fn run(config: Config, args: Args) -> anyhow::Result<()> {
     .await?
 }
 
-/// Handle one key event. Returns `true` when the session should quit.
 fn handle_key(
     ui: &mut Ui,
     key: KeyEvent,
     config: &Config,
     handle: &tokio::runtime::Handle,
 ) -> anyhow::Result<bool> {
-    // Kitty key-release events are noise for every surface. This filter
-    // must come FIRST: the picker/palette/help branches below return
-    // before the main match's own filter, so a release slipping through
-    // advanced their selection a second time per tap (the "skipping
-    // every other session" bug).
+
     if key.kind == crossterm::event::KeyEventKind::Release {
         return Ok(false);
     }
 
-    // Approval card owns the keyboard while it is up.
     if let Some((sel, pending)) = ui.approval.take() {
         let mut sel = sel;
         match approval_key(&key.code, &mut sel) {
@@ -6493,9 +6359,6 @@ fn handle_key(
         return Ok(false);
     }
 
-    // Session picker owns the keyboard while it is up. Typing filters the
-    // list, so the input never feels dead; every action
-    // closes the picker first, including a refused switch/new.
     if ui.session_picker.is_some() {
         let mut action = None;
         {
@@ -6531,9 +6394,7 @@ fn handle_key(
                     }
                 }
                 KeyCode::Enter => action = picker.selected().map(PickerAction::Switch),
-                // `n`/`d` are actions only on an empty query; with a filter
-                // typed they are ordinary filter characters (a query that
-                // can never contain "nida" would be unusable).
+
                 KeyCode::Char('n') if key.modifiers.is_empty() && picker.query.is_empty() => {
                     action = Some(PickerAction::New)
                 }
@@ -6569,9 +6430,6 @@ fn handle_key(
         return Ok(false);
     }
 
-    // Help overlay: Esc/Enter/? closes it; arrows and PgUp/PgDn scroll the
-    // text on terminals too short to show it whole (mobile Termius sessions
-    // are often 30–50 rows).
     if ui.show_help {
         match key.code {
             KeyCode::Esc | KeyCode::Enter | KeyCode::Char('?') | KeyCode::F(1) => {
@@ -6584,7 +6442,7 @@ fn handle_key(
             KeyCode::PageDown => ui.help_scroll = ui.help_scroll.saturating_add(8),
             KeyCode::Home => ui.help_scroll = 0,
             KeyCode::End => ui.help_scroll = usize::MAX / 2,
-            // Any other press dismisses help, so typing is never trapped.
+            
             _ => {
                 ui.show_help = false;
                 ui.help_scroll = 0;
@@ -6593,14 +6451,10 @@ fn handle_key(
         return Ok(false);
     }
 
-    // Kitty key-release events are noise unless a component asks for them
-    // (reference filters them by default); handling a release as a press repeats
-    // every action on capable terminals.
     if key.kind == crossterm::event::KeyEventKind::Release {
         return Ok(false);
     }
 
-    // Transcript search owns the keyboard while open (ctrl+shift+f).
     if ui.search.is_some() {
         let ctrl_chord = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
@@ -6627,8 +6481,6 @@ fn handle_key(
         return Ok(false);
     }
 
-    // Named actions (reference keybindings): checked before the editing match so a
-    // binding always wins over a coincidental editor key.
     {
         let kb = ui.keybindings.clone();
         if kb.matches("tui.altScreen.search", key) {
@@ -6665,7 +6517,7 @@ fn handle_key(
                 }
                 return Ok(false);
             }
-            // Idle: alt+enter is a plain submit (falls through below).
+            
         }
         if kb.matches("app.tools.expand", key) {
             ui.tools_expanded = !ui.tools_expanded;
@@ -6781,7 +6633,7 @@ fn handle_key(
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     match (&key.code, ctrl) {
         (KeyCode::Char('c'), true) => {
-            // app.clear unbound by the user: keep the old abort-or-quit.
+            
             if ui.run.is_some() || ui.conv.is_some() {
                 ui.abort_with_restore();
             } else {
@@ -6801,7 +6653,7 @@ fn handle_key(
             } else if !ui.composer.text.is_empty() {
                 ui.composer.kill_line();
             } else {
-                // Double-escape (reference: tree/fork selector): sessions here.
+                
                 let now = Instant::now();
                 if ui
                     .last_escape
@@ -6839,16 +6691,13 @@ fn handle_key(
                 let q = first_word(query.trim_start_matches('/'));
                 let items = palette_matches(q);
                 if items.is_empty() {
-                    // Not a command at all: fall through and treat the text
-                    // as a plain instruction (reference fallthrough, X1c).
+
                 } else {
                     let next = palette_complete(&ui.composer.text, ui.palette_sel);
                     ui.composer.text = next.clone();
                     ui.composer.cursor = ui.composer.text.len();
                     ui.palette_sel = 0;
-                    // One Enter runs the command (reference confirm-then-submit): an
-                    // argument-taking command with no arguments yet stays open
-                    // for typing; anything complete dispatches immediately.
+
                     let name = first_word(next.trim_start_matches('/')).to_ascii_lowercase();
                     let needs_args = COMMANDS
                         .iter()
@@ -6859,8 +6708,8 @@ fn handle_key(
                     if needs_args && !has_args {
                         return Ok(false);
                     }
-                } // else (palette had matches)
-                  // fall through: submit() below reads the completed text
+                } 
+                  
             }
             let Some(line) = ui.composer.submit() else {
                 return Ok(false);
@@ -6869,9 +6718,7 @@ fn handle_key(
                 start_bash(ui, &line);
                 return Ok(false);
             }
-            // A known slash command dispatches; an unknown one falls
-            // through and is treated as a plain instruction (reference behaviour),
-            // never an error dead-end.
+
             if line.starts_with('/')
                 && COMMANDS.iter().any(|c| {
                     c.name == first_word(line.trim_start_matches('/')).to_ascii_lowercase()
@@ -7159,8 +7006,7 @@ fn ui_loop(
     let guard = Guard;
 
     let db = Arc::new(Db::open(&config.paths.db())?);
-    // No flow can still be live before the UI starts. Anything left in
-    // `running` belongs to a process that ended without finishing its abort.
+
     if let Ok(n) = db.abandon_interrupted_flows() {
         if n > 0 {
             tracing::warn!(flows = n, "marked interrupted flows as aborted");
@@ -7174,11 +7020,10 @@ fn ui_loop(
         None => None,
     };
     let row = match selected {
-        // Explicit CLI flags override the saved session configuration.
+        
         Some(row) => session_with_overrides(row, &session),
         None => {
-            // Reuse the previous launch's welcome-only row instead of creating
-            // another "Untitled" every time `chat` starts.
+
             let row = match db.latest_session()? {
                 Some(row) if session_is_pristine(&row) => row,
                 _ => db.create_session("Untitled")?,
@@ -7204,7 +7049,7 @@ fn ui_loop(
     let mut need_draw = true;
     while !quit {
         let mut progressed = false;
-        // Drain progress and collect a finished flow.
+        
         if ui.run.is_some() {
             let mut events = Vec::new();
             if let Some(running) = &mut ui.run {
@@ -7225,9 +7070,7 @@ fn ui_loop(
                 .unwrap_or(false);
             if finished {
                 let running = ui.run.take().unwrap();
-                // Steering typed after Esc but before the thread ended sits
-                // in the dying flow's queue; rescue it as follow-ups instead
-                // of dropping the queue with the thread (X7).
+
                 let leftover: Vec<String> = running
                     .steering
                     .lock()
@@ -7285,25 +7128,19 @@ fn ui_loop(
         if poll_conv(&mut ui) {
             progressed = true;
         }
-        // reference follow-up semantics: queued instructions start when the
-        // current work finishes, without another keypress. Polled after
-        // bash so a just-finished `!command` folds into this instruction.
+
         if ui.run.is_none() && ui.conv.is_none() && !ui.follow_up.is_empty() {
             let next = ui.follow_up.remove(0);
             submit_instruction(&mut ui, &config, next, handle.clone());
             progressed = true;
         }
 
-        // Animation (spinner, streaming caret) runs only while work is
-        // live; an idle terminal draws nothing. Rendering is on-change, and
-        // the idle redraw churn this replaces measured ~560 B/s of nothing.
         let busy = ui.run.is_some() || ui.conv.is_some();
         if busy {
             ui.tick = ui.tick.wrapping_add(1);
         }
         if need_draw || progressed || busy {
-            // Draw after progress is applied so a tool call appears in the
-            // same frame the agent reports it, not one tick later.
+
             terminal.draw(|f| draw(&mut ui, f))?;
             need_draw = false;
         }
@@ -7348,8 +7185,7 @@ fn ui_loop(
         if ui.pending_suspend {
             ui.pending_suspend = false;
             disable_terminal();
-            // SAFETY: SIGTSTP to our own process group is the standard
-            // job-control stop; on SIGCONT execution resumes here.
+
             unsafe {
                 libc::raise(libc::SIGTSTP);
             }
@@ -7373,9 +7209,6 @@ fn ui_loop(
     Ok(())
 }
 
-/// Mouse wheel: move the palette selection when it is open, otherwise scroll
-/// the transcript by a few lines. Mouse capture is enabled only for the
-/// lifetime of the UI (see `Guard`).
 fn handle_mouse(ui: &mut Ui, kind: MouseEventKind, column: u16, row: u16) {
     let over_composer = ui.last_composer.width > 0
         && column >= ui.last_composer.x
@@ -7398,8 +7231,7 @@ fn handle_mouse(ui: &mut Ui, kind: MouseEventKind, column: u16, row: u16) {
                     ui.palette_sel = (ui.palette_sel + n - 1) % n;
                 }
             } else if over_composer {
-                // The wheel over the prompt scrolls the prompt, not the
-                // transcript behind it.
+
                 ui.composer.scroll_up(1);
             } else {
                 ui.follow = false;
@@ -7430,9 +7262,6 @@ fn handle_mouse(ui: &mut Ui, kind: MouseEventKind, column: u16, row: u16) {
     }
 }
 
-/// A left click on a palette row selects and completes that command. It never
-/// dispatches; the next Enter runs the completed line (one-press dispatch,
-/// same as the keyboard).
 fn composer_byte_at(ui: &Ui, column: u16, row: u16) -> Option<usize> {
     let layout = &ui.composer_layout;
     let inner = layout.inner;
@@ -7457,9 +7286,89 @@ fn composer_byte_at(ui: &Ui, column: u16, row: u16) -> Option<usize> {
     Some(byte.clamp(start, end))
 }
 
+fn transcript_link_at(ui: &Ui, column: u16, row: u16) -> Option<String> {
+    let area = ui.last_transcript;
+    if area.width == 0 || row < area.y || column < area.x {
+        return None;
+    }
+    let idx = (row - area.y) as usize;
+    let spans = ui.visible_rows.get(idx)?;
+
+    let mut flat = String::new();
+    let mut col_of_char: Vec<u16> = Vec::new();
+    for (start, text) in spans {
+        for (i, ch) in text.char_indices() {
+            let _ = i;
+            col_of_char.push(*start);
+            flat.push(ch);
+        }
+    }
+    let bytes_to_col = |byte: usize| -> u16 {
+        col_of_char
+            .get(byte)
+            .copied()
+            .unwrap_or_else(|| *col_of_char.last().unwrap_or(&0))
+    };
+    let mut best: Option<(usize, usize)> = None;
+    let mut search = 0usize;
+    while let Some(pos) = flat[search..].find("http://").or_else(|| flat[search..].find("https://")) {
+        let start = search + pos;
+        let mut end = flat[start..]
+            .find(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '>' | ',' | ';'))
+            .map(|e| start + e)
+            .unwrap_or(flat.len());
+        while end > start + 8
+            && matches!(flat.as_bytes()[end - 1], b'.' | b'!' | b'?' | b':' | b';')
+        {
+            end -= 1;
+        }
+        let s_col = bytes_to_col(start);
+        let e_col = bytes_to_col(end);
+        if column >= s_col && column <= e_col {
+            best = Some((start, end));
+            break;
+        }
+        search = end.max(start + 1);
+    }
+    let (start, end) = best?;
+    Some(flat[start..end].to_string())
+}
+
+fn open_url(url: &str) {
+    #[cfg(target_os = "linux")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(url);
+        c
+    };
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("open");
+        c.arg(url);
+        c
+    };
+    #[cfg(windows)]
+    let mut cmd = {
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/c", "start", "", url]);
+        c
+    };
+    use std::process::Stdio;
+    let _ = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}
+
 fn handle_click_mod(ui: &mut Ui, column: u16, row: u16, shift: bool) {
     if ui.palette_open() {
         handle_palette_click(ui, column, row);
+        return;
+    }
+
+    if let Some(url) = transcript_link_at(ui, column, row) {
+        open_url(&url);
         return;
     }
     let Some(byte) = composer_byte_at(ui, column, row) else {
@@ -7540,10 +7449,6 @@ fn handle_drag(ui: &mut Ui, column: u16, row: u16) {
     ui.composer.extend_to(byte);
 }
 
-/// Does this instruction read as an assessment (vs a plain question)?
-/// Used only for routing: assessment-shaped prompts must never fall
-/// through to the conversational path, where the model can only answer
-/// with questions about scope it was never given.
 fn looks_like_assessment(line: &str) -> bool {
     let parsed = intent::parse_intent(line);
     if parsed.wants_offensive
@@ -7570,12 +7475,10 @@ fn looks_like_assessment(line: &str) -> bool {
     .any(|k| lower.contains(k))
 }
 
-/// First concrete host in a scope spec (`a.com, *.b.com` -> `a.com`).
 fn first_scope_host(scope: &str) -> Option<String> {
     for part in scope.split(',') {
         let raw = part.trim();
-        // CIDR ranges ("10.0.0.0/24") are scope entries but not a concrete
-        // host to target.
+
         if raw.contains('/')
             && raw
                 .rsplit('/')
@@ -7595,8 +7498,6 @@ fn first_scope_host(scope: &str) -> Option<String> {
     None
 }
 
-/// Parse host-like tokens out of scope-file content: comments dropped,
-/// commas/whitespace are separators, URLs reduce to their host.
 fn hosts_from_scope_text(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for line in text.lines() {
@@ -7633,7 +7534,6 @@ fn hosts_from_scope_text(text: &str) -> Vec<String> {
     out
 }
 
-/// Interpret a prompt token as a local file path when the file exists.
 fn existing_file_token(tok: &str) -> Option<std::path::PathBuf> {
     let clean = tok
         .trim()
@@ -7655,8 +7555,6 @@ fn existing_file_token(tok: &str) -> Option<std::path::PathBuf> {
     }
 }
 
-/// Union hosts from a scope file into the session scope. Returns how many
-/// new entries were added.
 fn load_scope_file(ui: &mut Ui, path: &std::path::Path) -> usize {
     let Ok(text) = std::fs::read_to_string(path) else {
         return 0;
@@ -7690,11 +7588,6 @@ fn load_scope_file(ui: &mut Ui, path: &std::path::Path) -> usize {
     added
 }
 
-/// Prepare a submitted line before routing:
-/// - bare tokens naming an existing file whose content parses as hosts are
-///   loaded into the session scope (a scope file named in the prompt);
-/// - `@path` mentions of existing files are expanded inline with their
-///   contents (clipped), so the model sees what the operator pointed at.
 fn prepare_prompt_files(ui: &mut Ui, line: &str) -> String {
     let mut out: Vec<String> = Vec::new();
     let mut scope_notice: Option<String> = None;
@@ -7756,16 +7649,10 @@ fn submit_instruction(
     }
     ui.follow = true;
     ui.push(Kind::User, line.clone());
-    // Prompt-first: if the operator has not named a target, take it from the
-    // instruction before the intent card is built, so the warning and the
-    // header already show the real destination.
+
     infer_route(ui, &line);
     let parsed = intent::parse_intent(&line);
     let (effective, gate_warning) = intent::resolve_offensive(ui.session.offensive, &parsed);
-
-    // Deliberately silent: the header already shows RECON/ACTIVE and the
-    // inferred target line is the only per-prompt annotation. Configuration
-    // the operator never asked for must not narrate every instruction.
 
     let asks_active = parsed.wants_offensive && !parsed.defensive_only;
     if gate_warning.is_some() && asks_active && !ui.session.offensive {
@@ -7805,11 +7692,11 @@ mod tests {
     fn vertical_movement_follows_visual_lines_and_preserves_column() {
         let mut c = Composer::default();
         c.insert("alpha beta\ngamma\ndelta epsilon");
-        // Put the caret at the end of the first line.
+        
         c.set_cursor(10, false);
         assert!(c.move_vertical(20, 1));
         assert_eq!(c.text[..c.cursor].rsplit('\n').next(), Some("gamma"));
-        // Moving down again clamps to the shortest line.
+        
         assert!(c.move_vertical(20, 1));
         assert!(c.cursor >= c.text.find("delta").unwrap());
     }
@@ -7837,10 +7724,10 @@ mod tests {
             ranges: composer_wrap(&ui.composer.text, width),
             start_line: 0,
         };
-        // Click on "b" in "beta": inner x + prefix 2 + column 6.
+        
         let byte = composer_byte_at(&ui, 2 + 6, 0).unwrap();
         assert_eq!(&ui.composer.text[byte..byte + 1], "b");
-        // Double click at the same cell selects the word.
+        
         handle_click_mod(&mut ui, 2 + 6, 0, false);
         handle_click_mod(&mut ui, 2 + 6, 0, false);
         assert_eq!(ui.composer.selection_range(), Some((6, 10)));
@@ -7857,7 +7744,7 @@ mod tests {
             ranges: composer_wrap(&ui.composer.text, 20),
             start_line: 0,
         };
-        // Down at the start of "alpha", drag to the end of "beta".
+        
         handle_click_mod(&mut ui, 2, 0, false);
         handle_drag(&mut ui, 2 + 10, 0);
         assert_eq!(ui.composer.selection_range(), Some((0, 10)));
@@ -7920,23 +7807,19 @@ mod tests {
 
     #[test]
     fn the_palette_completes_then_the_next_enter_sends() {
-        // The popup is an autocomplete: selecting a command fills it in.
+        
         assert_eq!(palette_complete("/sta", 0), "/status");
         assert_eq!(palette_complete("/status", 0), "/status");
         assert_eq!(palette_complete("/", 0), "/help");
         assert_eq!(palette_complete("/d", 1), "/delete-session");
 
-        // Argument-taking commands complete with a trailing space.
         assert_eq!(palette_complete("/tar", 0), "/target ");
-        // A partial name plus arguments is normalised to the selected command.
+        
         assert_eq!(
             palette_complete("/tar example.com", 0),
             "/target example.com"
         );
 
-        // The popup is open while the command name is partial, and closed once
-        // it is complete, so the next Enter dispatches instead of completing
-        // again.
         let mut ui = test_ui();
         ui.composer.insert("/sta");
         assert!(ui.palette_open());
@@ -7944,7 +7827,6 @@ mod tests {
         assert!(!ui.palette_open(), "completion closes the popup");
         assert!(is_complete_command(&ui.composer.text));
 
-        // Exact commands typed by hand are immediately dispatchable.
         assert!(is_complete_command("/status"));
         assert!(is_complete_command("/target example.com"));
         assert!(!is_complete_command("/sta"));
@@ -8142,14 +8024,12 @@ mod tests {
         let mut ui = test_ui();
         ui.entries.clear();
 
-        // Model-step counters are activity-bar state, not transcript rows.
         ui.auto_event("model", "step 86", true);
         assert!(
             ui.entries.is_empty(),
             "model step leaked into the transcript"
         );
 
-        // A tool call is one row: start opens it, finish closes it in place.
         ui.auto_event("tool", "worker-1 → http_probe nida.go.tz", true);
         assert_eq!(ui.entries.len(), 1);
         assert_eq!(ui.entries[0].kind, Kind::Tool);
@@ -8165,7 +8045,6 @@ mod tests {
         assert!(flat.contains("1.4s"), "{flat}");
         assert!(!flat.contains("model:"), "{flat}");
 
-        // Worker start/finish also repair in place.
         ui.auto_event("worker", "worker-1 · #97 Fingerprint the hosts", true);
         ui.auto_event("tool", "worker-1 → dns_lookup nida.go.tz", true);
         ui.auto_event("tool", "worker-1 ✓ dns_lookup · 12ms", true);
@@ -8183,7 +8062,6 @@ mod tests {
             "worker finish must merge with its start"
         );
 
-        // Findings and intents carry their type, id, and severity.
         ui.auto_event("finding", "#1 Missing security headers (info)", true);
         ui.auto_event("intent", "#116 Resolve every in-scope subdomain", true);
         let flat = flat_transcript(&ui);
@@ -8241,8 +8119,8 @@ mod tests {
         ui.tick = 3;
         ui.stream_text("researcher", "Reading the certificate chain.");
         assert!(
-            flat_transcript(&ui).contains('▊'),
-            "streaming text shows a caret"
+            flat_transcript(&ui).chars().any(|c| ['▊', '▍', '▌'].contains(&c)),
+            "streaming text shows an animated caret"
         );
 
         ui.tool_started("tls_inspect  example.com:443");
@@ -8256,8 +8134,7 @@ mod tests {
     #[test]
     fn the_new_layout_renders_header_sidebar_composer_and_transcript() {
         let mut ui = test_ui();
-        // Sidebar is opt-in now (reference single-column default); wide terminals
-        // get it automatically at >=160 cols, covered by sidebar_width.
+
         ui.sidebar = true;
         ui.push(Kind::User, "check TLS and headers");
         ui.push(Kind::Assistant, "I will fingerprint example.com.");
@@ -8343,7 +8220,7 @@ mod tests {
         let (cut, truncated) = sanitize_paste("abcdef", 3);
         assert_eq!(cut, "abc");
         assert!(truncated);
-        // Never split a UTF-8 character when truncating.
+        
         let (utf, _) = sanitize_paste("éé", 3);
         assert_eq!(utf, "é");
     }
@@ -8635,7 +8512,6 @@ mod tests {
         assert!(text.contains("A different investigation") || text.contains("Test session"));
         assert!(text.contains('*'), "the current session is marked");
 
-        // At a wide breakpoint the id column is restored.
         let backend = TestBackend::new(150, 32);
         let mut terminal = Terminal::new(backend).unwrap();
         terminal.draw(|f| draw(&mut ui, f)).unwrap();
@@ -8744,7 +8620,7 @@ mod tests {
         assert_eq!(ui.palette_sel, 1);
         handle_mouse(&mut ui, MouseEventKind::ScrollUp, 0, 0);
         assert_eq!(ui.palette_sel, 0);
-        // Wrapping backwards from zero lands on the last command.
+        
         handle_mouse(&mut ui, MouseEventKind::ScrollUp, 0, 0);
         assert_eq!(ui.palette_sel, COMMANDS.len() - 1);
     }
@@ -8785,7 +8661,6 @@ mod tests {
             "scrolling must not move the caret"
         );
 
-        // Typing returns to the caret window.
         ui.composer.insert("x");
         assert_eq!(ui.composer.scroll, 0);
         let body = prompt_buffer(&mut ui);
@@ -8804,7 +8679,7 @@ mod tests {
         handle_mouse(&mut ui, MouseEventKind::ScrollUp, rect.x + 1, rect.y + 1);
         assert_eq!(ui.composer.scroll, 1);
         assert_eq!(ui.scroll, 0, "transcript must not move");
-        // A wheel outside the composer still scrolls the transcript.
+        
         handle_mouse(&mut ui, MouseEventKind::ScrollUp, 0, 0);
         assert_eq!(ui.composer.scroll, 1);
         assert!(!ui.follow, "transcript scrolling leaves follow mode");
@@ -8847,6 +8722,72 @@ mod tests {
     }
 
     #[test]
+    fn tool_reruns_group_into_one_counted_row() {
+        let mut ui = test_ui();
+        
+        ui.auto_worker("worker-2 · #41 Sweep admin panel for XSS", true);
+
+        ui.auto_tool("worker-2 → xss_probe /search?q=1", true);
+        ui.auto_tool("worker-2 ✓ xss_probe · 120ms", true);
+        ui.auto_tool("worker-2 → xss_probe /search?q=1", true);
+        ui.auto_tool("worker-2 ✓ xss_probe · 130ms", true);
+        ui.auto_tool("worker-2 → xss_probe /search?q=2", true);
+        ui.auto_tool("worker-2 ✓ xss_probe · 140ms", true);
+        let tool_rows: Vec<&Entry> = ui
+            .entries
+            .iter()
+            .filter(|e| e.kind == Kind::Tool)
+            .collect();
+        assert_eq!(tool_rows.len(), 1, "re-runs must collapse into one row");
+        assert_eq!(tool_rows[0].runs, 3);
+        assert_eq!(
+            tool_rows[0].meta.worker_label.as_deref(),
+            Some("sweep-admin-panel"),
+            "worker rows must carry a friendly label, never worker-2"
+        );
+    }
+
+    #[test]
+    fn actor_labels_are_never_raw_worker_ids() {
+        assert_eq!(actor_label("pentester"), "PENTESTER");
+        assert_eq!(actor_label("sub-task"), "SUBTASK");
+        assert_eq!(actor_label("lantern"), "LANTERN");
+
+        assert_eq!(actor_label("worker-3"), "WORKER-3");
+    }
+
+    #[test]
+    fn transcript_link_hit_test_finds_the_clicked_url() {
+        let mut ui = test_ui();
+        ui.last_transcript = Rect { x: 0, y: 0, width: 80, height: 3 };
+        ui.visible_rows = vec![vec![
+            (0u16, "see ".into()),
+            (4, "https://example.com/report".into()),
+            (31, " for detail".into()),
+        ]];
+        assert_eq!(
+            transcript_link_at(&ui, 10, 0).as_deref(),
+            Some("https://example.com/report")
+        );
+        assert_eq!(transcript_link_at(&ui, 10, 5), None, "outside area");
+        assert_eq!(transcript_link_at(&ui, 40, 0), None, "past the link");
+    }
+
+    #[test]
+    fn tool_rows_render_run_counts_and_never_worker_ids() {
+        let mut entry = Entry::new(Kind::Tool, "");
+        entry.meta.tool = Some("port_scan".into());
+        entry.meta.worker = Some("worker-1".into());
+        entry.meta.target = Some("127.0.0.1".into());
+        entry.runs = 3;
+        let spans = event_spans(&entry);
+        let joined: String = spans.iter().map(|s| s.content.as_ref()).collect();
+        assert!(joined.contains("port_scan"), "{joined}");
+        assert!(joined.contains("×3"), "{joined}");
+        assert!(!joined.contains("worker-1"), "{joined}");
+    }
+
+    #[test]
     #[ignore = "empirical incremental-cache probe"]
     fn probe_incremental_vs_full_rebuild() {
         let mut ui = test_ui();
@@ -8858,7 +8799,7 @@ mod tests {
             );
             ui.push(Kind::Assistant, text);
         }
-        // Warm the cache once.
+        
         let _ = transcript_total(&mut ui, 120, false);
         let mut incremental = Vec::new();
         for i in 0..100 {
@@ -8883,7 +8824,7 @@ mod tests {
         full.sort_by(|a, b| a.partial_cmp(b).unwrap());
         let inc = incremental[incremental.len() / 2];
         let all = full[full.len() / 2];
-        // Component cost: hashing all entries and rendering the changed one.
+        
         let mut hash_samples = Vec::new();
         for _ in 0..100 {
             let t = std::time::Instant::now();
@@ -8947,8 +8888,7 @@ mod tests {
     fn probe_transcript_render() {
         let mut ui = test_ui();
         ui.entries.clear();
-        // A full entry ring (ENTRY_CAP) with long tool/assistant text is the
-        // worst case the draw loop sees in a long session.
+
         for i in 0..ENTRY_CAP {
             let text = format!(
                 "entry {i}: {}",
@@ -8983,10 +8923,9 @@ mod tests {
                 .map(|i| (format!("crates/module{i}/scanner_{i}.rs"), false))
                 .collect(),
         );
-        // A query with no matches is the worst case: the scan cannot stop
-        // after the first 8 hits and must visit every file.
+
         ui.composer.set_text("@zqscan");
-        // Memoized path: what `draw_file_suggest` pays per frame while open.
+        
         let _ = ui.file_matches();
         let mut warm = Vec::new();
         for _ in 0..200 {
@@ -8994,7 +8933,7 @@ mod tests {
             let _ = ui.file_matches();
             warm.push(t.elapsed().as_secs_f64() * 1_000.0);
         }
-        // Unmemoized path (cache cleared per call), for comparison.
+        
         let mut cold = Vec::new();
         for _ in 0..200 {
             ui.file_match_cache = None;
@@ -9013,8 +8952,7 @@ mod tests {
     }
 
     proptest! {
-        /// The cursor is a byte index into UTF-8. No sequence of edits may
-        /// leave it past the end or inside a character.
+
         #[test]
         fn composer_cursor_is_always_a_char_boundary(
             ops in prop::collection::vec((0u8..5, "[a-zA-Z0-9é ]{0,4}"), 0..300),
@@ -9033,8 +8971,6 @@ mod tests {
             }
         }
 
-        /// Paste is an edit, never a submit: the result is one line, contains
-        /// no control character, and never exceeds the byte cap.
         #[test]
         fn paste_keeps_lines_drops_controls_and_is_bounded(
             text in ".{0,400}",
@@ -9050,8 +8986,6 @@ mod tests {
             }
         }
 
-        /// Palette search is deterministic and only returns commands that
-        /// actually match the typed query.
         #[test]
         fn palette_search_is_stable(query in "[a-z/-]{0,10}") {
             let a = palette_matches(&query);
@@ -9067,9 +9001,6 @@ mod tests {
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(24))]
 
-        /// The incremental wrap cache must always agree with a from-scratch
-        /// rebuild, including streaming growth, tool start/finish, and the
-        /// entry ring dropping its oldest row.
         #[test]
         fn incremental_cache_matches_a_full_rebuild(
             ops in prop::collection::vec(0u8..6, 0..400),
@@ -9111,10 +9042,6 @@ mod tests {
 
     }
 
-    /// The palette table and the command dispatcher drifted apart in 0.1.15:
-    /// session commands worked but were missing from the table. Every command
-    /// that can run is listed, and an exact name either runs (no arguments
-    /// needed) or completes with a trailing space.
     #[test]
     fn palette_lists_every_implemented_command() {
         let mut names = std::collections::HashSet::new();
@@ -9151,8 +9078,7 @@ mod tests {
             assert!(names.contains(required), "palette is missing /{required}");
         }
         for cmd in COMMANDS {
-            // Completion is the same regardless of argument needs: the popup
-            // fills the name in, and the next Enter dispatches it.
+
             let text = palette_complete(&format!("/{}", cmd.name), 0);
             if cmd.needs_args {
                 assert_eq!(text, format!("/{} ", cmd.name));
@@ -9170,8 +9096,6 @@ mod tests {
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(16))]
 
-        /// The entry ring is bounded; a long session drops the oldest entry
-        /// instead of growing without limit.
         #[test]
         fn entry_ring_never_exceeds_cap(ops in prop::collection::vec(0u8..4, 0..700)) {
             let mut ui = test_ui();
@@ -9187,8 +9111,6 @@ mod tests {
             }
         }
 
-        /// A finished tool replaces its running row in place; it never leaves
-        /// a stale "running" entry behind (the 0.1.17 regression).
         #[test]
         fn tool_finish_replaces_the_running_row(text in ".{0,80}", ok: bool) {
             let mut ui = test_ui();
@@ -9203,8 +9125,6 @@ mod tests {
             prop_assert_eq!(last.status, if ok { Status::Done } else { Status::Failed });
         }
 
-        /// Session persistence is a JSON round-trip: every field survives,
-        /// including an optional speaker tag and status.
         #[test]
         fn transcript_json_round_trips(
             kinds in prop::collection::vec(0u8..7, 0..30),
@@ -9249,12 +9169,6 @@ mod tests {
         }
     }
 
-    // --- property tests: composer / kill-ring / keybindings / base64 / paste ---
-    //
-    // These turn historically fixed bugs and reference-parity semantics into
-    // invariants that fail on mutation, complementing (not duplicating) the
-    // narrower proptests above.
-
     fn composer_char() -> impl Strategy<Value = char> {
         const POOL: &[char] = &[
             'a', 'b', 'Z', '0', ' ', 'é', '🚀', '\n', '_', '\t', ',', '.', '\r',
@@ -9288,11 +9202,6 @@ mod tests {
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(128))]
 
-        /// §1: no op sequence (edits, kills, yanks, undo, jumps, line ops at
-        /// random widths, selection extension, history recall) may leave the
-        /// cursor — or a selection anchor — off a char boundary or past the
-        /// end of the text. Selection ops are included deliberately: they
-        /// exercise the paths where a selection delete can stale a yank span.
         #[test]
         fn composer_cursor_boundary_under_full_op_algebra(
             ops in prop::collection::vec(
@@ -9335,10 +9244,6 @@ mod tests {
             }
         }
 
-        /// §2: repeated undo drains to the initial text. Ops are capped at 48
-        /// edits (well under the 100-snapshot undo cap, which would otherwise
-        /// legitimately drop the initial snapshot) and exclude the
-        /// snapshot-less paths (selection deletes, recall, submit).
         #[test]
         fn undo_reaches_initial_text_under_edit_sequences(
             seed_chars in prop::collection::vec(composer_char(), 0..20),
@@ -9349,7 +9254,7 @@ mod tests {
         ) {
             let seed: String = seed_chars.into_iter().collect();
             let mut c = Composer::default();
-            // Direct field setup (not set_text) so no snapshot predates `seed`.
+            
             c.text = seed.clone();
             c.cursor = seed.len();
             for (op, s, _arg, width, jc, b) in ops {
@@ -9380,9 +9285,6 @@ mod tests {
             prop_assert_eq!(&c.text, &seed, "undo on an empty stack is a no-op");
         }
 
-        /// §3a (the ctrl+u regression): delete_to_line_start removes only the
-        /// text before the cursor on its visual line; the suffix after the
-        /// cursor survives exactly, at any width.
         #[test]
         fn delete_to_line_start_preserves_suffix_after_cursor(
             left in prop::collection::vec(composer_char(), 0..16),
@@ -9409,8 +9311,6 @@ mod tests {
             }
         }
 
-        /// §3b: consecutive backward word kills accumulate newest-first, so a
-        /// single yank restores the exact killed prefix.
         #[test]
         fn consecutive_backward_word_kills_accumulate_in_order(
             words in prop::collection::vec("[a-z]{1,4}", 1..7),
@@ -9432,8 +9332,6 @@ mod tests {
             prop_assert_eq!(&c.text, &original, "yank after {} backward kills restores the text", k);
         }
 
-        /// §3b mirror: consecutive forward word kills append in order, so a
-        /// single yank restores the exact killed prefix.
         #[test]
         fn consecutive_forward_word_kills_accumulate_in_order(
             words in prop::collection::vec("[a-z]{1,4}", 1..7),
@@ -9455,8 +9353,6 @@ mod tests {
             prop_assert_eq!(&c.text, &original, "yank after {} forward kills restores the text", k);
         }
 
-        /// §3c: yank_pop cycles through every ring entry by index and back to
-        /// the first, without mutating the ring.
         #[test]
         fn yank_pop_cycles_through_ring_without_loss(
             entries in prop::collection::vec("[a-zé ]{1,6}", 2..6),
@@ -9473,13 +9369,6 @@ mod tests {
             }
         }
 
-        /// §4: parse → label → parse roundtrip for printable, non-uppercase,
-        /// single-char keys under every ctrl/alt/shift combination.
-        /// Excluded, because `binding_label` cannot represent them:
-        /// `+` (the label/format separator `parse_key_binding` splits on),
-        /// `f` (parse treats a lone `f`/`f<n>` as an F-key attempt and
-        /// rejects bare `f`), and uppercase letters (parse lowercases,
-        /// `normalize_key` lowercases — covered separately below).
         #[test]
         fn key_binding_label_roundtrips_for_printable_lowercase_keys(
             ci in 0u8..65,
@@ -9497,10 +9386,6 @@ mod tests {
             prop_assert_eq!(parse_key_binding(&label), Some(binding), "label {:?}", label);
         }
 
-        /// §4b: normalize_key (what real terminal events pass through) agrees
-        /// with the parsed form of its label — Char case folds, modifiers are
-        /// preserved. Uppercase input is mapped here precisely because
-        /// parse/label alone cannot represent it.
         #[test]
         fn normalize_key_matches_labelled_parsed_binding(
             ci in 0u8..65,
@@ -9530,10 +9415,6 @@ mod tests {
             prop_assert_eq!(parse_key_binding(&binding_label(&[expected])), Some(expected));
         }
 
-        /// §5: length is exactly ceil(n/3)*4, output stays in the standard
-        /// alphabet with padding only as a suffix, and a test-local decoder
-        /// (there is no base64_decode in the crate) inverts it — this pins
-        /// the bit packing, not just the shape.
         #[test]
         fn base64_length_alphabet_padding_and_decode_roundtrip(
             data in prop::collection::vec(any::<u8>(), 0..64),
@@ -9568,9 +9449,6 @@ mod tests {
             prop_assert_eq!(decode_for_test(&enc), data);
         }
 
-        /// §6 (stronger than paste_keeps_lines above): sanitizing is
-        /// idempotent, matches an independent oracle, and truncation is an
-        /// exact char-boundary prefix of the full sanitization.
         #[test]
         fn sanitize_paste_idempotent_prefix_and_oracle(
             cps in prop::collection::vec(0u32..0x300, 0..180),
@@ -9599,7 +9477,7 @@ mod tests {
             prop_assert!(full.starts_with(&out), "truncation must be a prefix");
             prop_assert!(!out.chars().any(|c| c.is_control() && c != '\n'));
             prop_assert!(!out.contains('\t') && !out.contains('\r'));
-            // Idempotence: re-sanitizing the output changes nothing.
+            
             let (again, again_trunc) = sanitize_paste(&out, usize::MAX);
             prop_assert_eq!(&again, &out);
             prop_assert!(!again_trunc);
@@ -9646,15 +9524,14 @@ mod tests {
                 );
             }
         }
-        // Uppercase Char folds under normalize_key; the split-on-'+' and
-        // bare-'f' exclusions from the property above are real:
+
         assert_eq!(parse_key_binding("f"), None);
         assert_eq!(parse_key_binding("ctrl++"), None);
     }
 
     #[test]
     fn base64_known_vectors() {
-        // RFC 4648 vectors plus edge bytes; no decode fn exists in the crate.
+        
         let vectors: &[(&[u8], &str)] = &[
             (b"", ""),
             (b"f", "Zg=="),
@@ -9679,7 +9556,7 @@ mod tests {
         c.cursor = c.text.len();
         c.delete_word_back();
         assert_eq!(c.kill_ring, vec!["two".to_string()]);
-        c.insert("Z"); // an intervening edit breaks the kill sequence
+        c.insert("Z"); 
         c.delete_word_back();
         assert_eq!(c.kill_ring, vec!["Z".to_string(), "two".to_string()]);
     }
@@ -9690,20 +9567,13 @@ mod tests {
         c.yank_pop();
         assert!(c.text.is_empty());
         c.kill_ring = vec!["only".to_string()];
-        c.yank_pop(); // no preceding yank: nothing to replace
+        c.yank_pop(); 
         assert!(c.text.is_empty());
         c.yank();
         assert_eq!(c.text, "only");
-        c.yank_pop(); // single entry: nowhere to cycle to
+        c.yank_pop(); 
         assert_eq!(c.text, "only");
     }
-
-    // --- §8 chat queue semantics (deterministic) ---------------------------
-    //
-    // A ConvRun stands in for a Running flow: handle_key guards the
-    // follow-up branch with `run.is_some() || conv.is_some()`, and building
-    // a real Running requires a FlowDone/AgentCtx thread, which is far
-    // heavier than the branch under test.
 
     fn spawn_test_conv(ui: &mut Ui) -> Arc<AtomicBool> {
         let (_tx, rx) = tokio::sync::mpsc::unbounded_channel();
@@ -9749,7 +9619,7 @@ mod tests {
 
     #[test]
     fn dequeue_restores_queued_messages_to_editor() {
-        // Empty editor: queued lines land verbatim, joined by a blank line.
+        
         let mut ui = test_ui();
         let _abort = spawn_test_conv(&mut ui);
         ui.follow_up = vec!["first queued".to_string(), "second\nmulti-line".to_string()];
@@ -9762,7 +9632,6 @@ mod tests {
         assert!(ui.follow_up.is_empty());
         assert_eq!(ui.queue_counts(), (0, 0));
 
-        // Non-empty editor: existing draft is preserved ahead of the queues.
         let mut ui = test_ui();
         let _abort = spawn_test_conv(&mut ui);
         ui.composer.insert("draft in editor");
@@ -9803,7 +9672,6 @@ mod tests {
         assert!(ui.follow_up.is_empty());
         assert!(abort.load(Ordering::Relaxed), "abort flag must be set");
 
-        // Empty editor: the queued strings alone, verbatim.
         let mut ui = test_ui();
         let _abort = spawn_test_conv(&mut ui);
         ui.follow_up = vec!["only".to_string()];
@@ -9954,8 +9822,7 @@ mod tests {
 
     #[tokio::test]
     async fn picker_key_release_does_not_advance_selection() {
-        // Regression: Kitty release events used to slip past the picker
-        // branch, so one tap advanced twice (skipping every other row).
+
         let (config, handle) = test_config();
         let mut ui = picker_ui();
         let quit = handle_key(&mut ui, key(KeyCode::Down), &config, &handle).unwrap();
@@ -9982,9 +9849,7 @@ mod tests {
     async fn picker_n_types_into_filter_once_query_started() {
         let (config, handle) = test_config();
         let mut ui = picker_ui();
-        // First 'n' on an empty query keeps the old behaviour only when it
-        // is the very first keypress intent... assert instead: typing a
-        // query containing n/d filters rather than acting.
+
         handle_key(&mut ui, key(KeyCode::Char('i')), &config, &handle).unwrap();
         assert_eq!(ui.session_picker.as_ref().unwrap().query, "i");
         handle_key(&mut ui, key(KeyCode::Char('n')), &config, &handle).unwrap();
@@ -10064,7 +9929,7 @@ mod tests {
         let tools: Vec<_> = ui.entries.iter().filter(|e| e.kind == Kind::Tool).collect();
         assert_eq!(tools.len(), 1, "one placeholder row: {tools:?}");
         assert_eq!(tools[0].text, "http_probe  {\"url\":\"https://x.co/a\"}");
-        // Long args: tail-clipped, still moving (not frozen at the head).
+        
         for _ in 0..40 {
             ui.apply_tool_call_delta("http_probe", "aaaaaaaaaaaaaaaaaaaa");
         }

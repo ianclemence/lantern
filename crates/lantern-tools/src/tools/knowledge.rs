@@ -1,14 +1,10 @@
-//! On-demand memory: recall what the engagement already knows, and store what
-//! is worth keeping. `guide` notes are written to the shared namespace and
-//! outlive the flow; every other kind stays inside the current target scope.
+
 
 use crate::ctx::ToolCtx;
 use crate::memory::{Memory, GLOBAL_SCOPE};
 use crate::registry::{Tool, ToolOutput};
 use serde_json::json;
 
-/// Kinds a stored note may carry. A guide is shared across engagements, the
-/// rest are observations about the current target.
 const KINDS: &[&str] = &["guide", "note", "recon", "finding", "technique", "tool"];
 
 pub struct MemorySearch;

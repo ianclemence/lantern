@@ -1,21 +1,14 @@
-//! Validators for the artifacts the audit workflow produces.
-//!
-//! `validate-findings` checks `findings.json` against the embedded report
-//! schema and the contract's semantic rules; `validate-ledger` checks a
-//! coverage ledger's identity, ownership and state invariants. They are the
-//! Rust face of the two validators that ship with the skill, so a run can
-//! prove its own output before it reports.
+
 
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-/// Input size cap, matching the skill's validators.
 pub const MAX_INPUT_BYTES: usize = 5 * 1024 * 1024;
-/// Errors reported before the list is capped.
+
 pub const MAX_ERRORS: usize = 100;
-/// Maximum coverage units.
+
 const MAX_UNITS: usize = 10_000;
-/// Maximum entries in any one list.
+
 const MAX_LIST_ITEMS: usize = 1_000;
 
 const FINGERPRINT_PATTERN: &str = "^[A-Za-z0-9][A-Za-z0-9._:/@+-]*$";
@@ -75,8 +68,6 @@ fn is_windows_reserved(segment: &str) -> bool {
         && stem.as_bytes()[3] != b'0')
 }
 
-/// A repository-relative path that cannot escape its root or collide with a
-/// Windows device name.
 pub fn is_safe_relative_path(s: &str) -> bool {
     if s.is_empty() || has_forbidden_path_char(s) || s.trim() != s {
         return false;
@@ -167,10 +158,6 @@ fn canonical_coverage_id(refs: &Value, errors: &mut Vec<String>, path: &str) -> 
             .join("::"),
     )
 }
-
-// ---------------------------------------------------------------------------
-// Generic JSON Schema subset
-// ---------------------------------------------------------------------------
 
 fn type_matches(v: &Value, t: &str) -> bool {
     match t {
@@ -314,12 +301,6 @@ fn schema_errors(value: &Value, schema: &Value, path: &str, errors: &mut Vec<Str
     }
 }
 
-// ---------------------------------------------------------------------------
-// findings.json
-// ---------------------------------------------------------------------------
-
-/// Validate `findings.json` text. `Ok(count)` on success, the error list on
-/// failure.
 pub fn validate_findings(text: &str) -> Result<usize, Vec<String>> {
     if text.len() > MAX_INPUT_BYTES {
         return Err(vec![format!("input exceeds {MAX_INPUT_BYTES} bytes")]);
@@ -530,10 +511,6 @@ fn semantic_findings(findings: &[Value], errors: &mut Vec<String>) {
     }
 }
 
-// ---------------------------------------------------------------------------
-// coverage-ledger.json
-// ---------------------------------------------------------------------------
-
 const REQUIRED_FIELDS: &[&str] = &[
     "coverage_id",
     "canonical_refs",
@@ -590,7 +567,6 @@ const PRIOR_STATUSES: &[&str] = &[
     "none",
 ];
 
-/// Validate a coverage ledger.
 pub fn validate_ledger(text: &str) -> Result<usize, Vec<String>> {
     if text.len() > MAX_INPUT_BYTES {
         return Err(vec![format!("input exceeds {MAX_INPUT_BYTES} bytes")]);

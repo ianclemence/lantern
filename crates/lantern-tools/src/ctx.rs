@@ -1,6 +1,4 @@
-//! Execution context handed to every tool: scope, budget, storage and the
-//! per-flow working directory. Tools never touch the filesystem outside the
-//! paths this struct hands out.
+
 
 use anyhow::{bail, Context};
 use lantern_core::budget::Budget;
@@ -24,47 +22,38 @@ pub struct ToolCtx {
     pub flow_id: Option<String>,
     pub workdir: PathBuf,
     pub offensive: bool,
-    /// The operator may be asked a question: `lantern run --interactive`.
+    
     pub interactive: bool,
-    /// The plan as it currently stands. Roles amend it with `plan_patch` and
-    /// later roles are handed the amended version.
+
     pub plan: Arc<std::sync::Mutex<Vec<String>>>,
-    /// Tool invocations this flow has made. The report quotes it, so it counts
-    /// attempts, failures included.
+
     pub tool_calls: Arc<std::sync::atomic::AtomicUsize>,
     pub http: reqwest::Client,
-    /// Same client policy, but a redirect is returned to the caller. Auth
-    /// testing needs to see the 3xx, its `Location`, and its `Set-Cookie`.
+
     pub http_no_redirect: reqwest::Client,
-    /// Diagnostic clients that accept an invalid certificate chain. They are
-    /// used only after a strict request fails with a TLS error, so the app
-    /// layer remains testable when a target sends an incomplete chain; the
-    /// tool records `tls_verified: false` and the exact error. Never silent.
+
     pub http_insecure: reqwest::Client,
     pub http_insecure_no_redirect: reqwest::Client,
     pub embedder: Arc<dyn Embedder>,
-    /// Addresses observed by resolving an in-scope hostname in this flow.
-    /// A tool may use one of these IPs directly without widening the declared
-    /// hostname/CIDR scope to the whole address.
+
     pub resolved_ips: Arc<Mutex<HashSet<IpAddr>>>,
-    /// Operator-supplied canary and test identities. `None` means no
-    /// data-access proof is possible; a response is never called clean.
+
     pub canary: Arc<Mutex<Option<lantern_core::canary::Canary>>>,
-    /// Per-flow memo for deterministic, read-only tool calls. A planner that
-    /// asks the same question twice pays for it once.
+
     pub tool_cache: Arc<Mutex<std::collections::HashMap<String, crate::registry::ToolOutput>>>,
     pub cache_hits: std::sync::atomic::AtomicUsize,
-    /// Requests seen per host in this flow. `max_requests_per_host == 0` means
-    /// unlimited (the default); a positive value bounds a runaway planner.
+
     pub host_requests: Arc<Mutex<std::collections::HashMap<String, u32>>>,
     pub max_requests_per_host: std::sync::atomic::AtomicU32,
-    /// Total network operations in this flow (HTTP requests plus one count per
-    /// protocol probe/scan). 0 means unlimited.
+
     pub total_requests: std::sync::atomic::AtomicU32,
     pub max_total_requests: std::sync::atomic::AtomicU32,
+
+    pub installed_tools: Arc<Mutex<Vec<String>>>,
+
+    pub provisioning: Arc<std::sync::atomic::AtomicBool>,
 }
 
-/// Extract an IP literal from a bare address, URL, or host:port shape.
 fn target_ip(target: &str) -> Option<IpAddr> {
     let t = target.trim();
     if let Ok(ip) = t.parse::<IpAddr>() {
@@ -84,16 +73,12 @@ fn target_ip(target: &str) -> Option<IpAddr> {
     None
 }
 
-/// Result of an HTTP send that records whether the certificate chain was
-/// verified. `tls_verified=false` means the app response is real but the chain
-/// was not trusted, which is itself a finding to record.
 pub struct HttpSend {
     pub response: reqwest::Response,
     pub tls_verified: bool,
     pub tls_error: Option<String>,
 }
 
-/// Classify a reqwest error chain as a TLS/certificate failure.
 pub fn is_tls_error(text: &str) -> bool {
     let t = text.to_ascii_lowercase();
     t.contains("certificate")
@@ -176,40 +161,46 @@ impl ToolCtx {
             max_requests_per_host: std::sync::atomic::AtomicU32::new(0),
             total_requests: std::sync::atomic::AtomicU32::new(0),
             max_total_requests: std::sync::atomic::AtomicU32::new(0),
+            installed_tools: Arc::new(Mutex::new(Vec::new())),
+            provisioning: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         })
     }
 
-    /// Replace the live plan (the planner's ordering, or a fresh seed).
+    pub fn installed_tools(&self) -> Vec<String> {
+        self.installed_tools
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn note_installed(&self, binary: &str) {
+        let mut list = self.installed_tools.lock().unwrap_or_else(|e| e.into_inner());
+        if !list.iter().any(|b| b == binary) {
+            list.push(binary.to_string());
+        }
+    }
+
     pub fn set_plan(&self, steps: Vec<String>) {
         *self.plan.lock().unwrap_or_else(|e| e.into_inner()) = steps;
     }
 
-    /// The live plan as numbered text, ready for a prompt.
     pub fn plan_text(&self) -> String {
         crate::tools::plan::render_steps(&self.plan.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
-    /// Record one tool invocation: the report quotes this count.
     pub fn note_tool_call(&self) {
         self.tool_calls
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// Tool invocations so far, failed ones included.
     pub fn tool_call_count(&self) -> usize {
         self.tool_calls.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// Cross-role memory for the flow this context belongs to. The namespace is
-    /// the normalized scope string, which is exactly what the runtime uses, so
-    /// anything a tool stores lands where role prompts read it back.
     pub fn memory(&self) -> crate::memory::Memory {
         crate::memory::Memory::new(self.db.clone(), self.scope.render(), self.embedder.clone())
     }
 
-    /// Refuse any target outside the flow's declared scope. An IP literal is
-    /// also accepted when it was observed resolving from an in-scope host in
-    /// this flow; the hostname remains the authority, not an arbitrary address.
     pub fn check_scope(&self, target: &str) -> anyhow::Result<()> {
         if self.scope.allows(target) {
             return Ok(());
@@ -228,9 +219,6 @@ impl ToolCtx {
         Ok(())
     }
 
-    /// Record addresses that resolved from an in-scope hostname. This is the
-    /// provenance the IP fallback above requires; it never widens scope for a
-    /// hostname that was not itself allowed.
     pub fn note_resolved(&self, host: &str, ips: &[IpAddr]) {
         if !self.scope.allows(host) {
             return;
@@ -241,12 +229,10 @@ impl ToolCtx {
         }
     }
 
-    /// Set the canary for this flow. Called once from the operator's flags.
     pub fn set_canary(&self, canary: lantern_core::canary::Canary) {
         *self.canary.lock().unwrap_or_else(|e| e.into_inner()) = Some(canary);
     }
 
-    /// The configured canary, if any.
     pub fn canary(&self) -> Option<lantern_core::canary::Canary> {
         self.canary
             .lock()
@@ -254,8 +240,6 @@ impl ToolCtx {
             .clone()
     }
 
-    /// Per-flow tool memo. Only deterministic read-only calls are eligible;
-    /// `Registry::execute` owns the eligibility rule.
     pub fn cache_get(&self, key: &str) -> Option<crate::registry::ToolOutput> {
         let hit = self
             .tool_cache
@@ -291,9 +275,6 @@ impl ToolCtx {
             .store(max, std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// Count one network operation against the flow-wide cap. Protocol probes
-    /// call this once per connection; HTTP requests call it through
-    /// `note_host_request`.
     pub fn note_network_op(&self) -> anyhow::Result<()> {
         let count = self
             .total_requests
@@ -313,7 +294,6 @@ impl ToolCtx {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// Count a request against its host and refuse the over-budget one.
     fn note_host_request(&self, host: &str) -> anyhow::Result<()> {
         self.note_network_op()?;
         let max = self
@@ -330,18 +310,12 @@ impl ToolCtx {
         Ok(())
     }
 
-    /// Classify a response body against the configured canary. No canary means
-    /// `NotConfigured`, never a false "clean" result.
     pub fn canary_verdict(&self, body: Option<&str>) -> lantern_core::canary::CanaryVerdict {
         self.canary()
             .map(|c| c.verdict(body))
             .unwrap_or(lantern_core::canary::CanaryVerdict::NotConfigured)
     }
 
-    /// Send a request, and if strict TLS verification fails, retry once with
-    /// the diagnostic client. The retry is explicit in the returned flags, so
-    /// a broken chain becomes recorded evidence instead of an invisible
-    /// transport failure that blocks every app-layer test (NMB A1).
     pub async fn send_http(
         &self,
         request: reqwest::Request,
@@ -387,7 +361,6 @@ impl ToolCtx {
         }
     }
 
-    /// Per-flow artifact directory (always under the data root).
     pub fn artifact_dir(&self) -> PathBuf {
         let dir = self
             .config
@@ -398,8 +371,6 @@ impl ToolCtx {
         dir
     }
 
-    /// Persist one captured HTTP exchange as evidence. Bodies are bounded
-    /// before they reach SQLite; the hashes identify the exact stored bytes.
     #[allow(clippy::too_many_arguments)]
     pub fn capture_http(
         &self,
@@ -455,10 +426,6 @@ impl ToolCtx {
         Ok(Some(evidence.id))
     }
 
-    /// Capture a non-HTTP protocol transcript as a traffic exchange. The
-    /// request and response are stored as text/hex-safe strings so a
-    /// PostgreSQL or SMTP probe can prove what was observed exactly like an
-    /// HTTP exchange can.
     pub fn capture_protocol(
         &self,
         source: &str,
@@ -480,8 +447,6 @@ impl ToolCtx {
         )
     }
 
-    /// Write bytes as a retention-tracked artifact. Path traversal is rejected
-    /// and the write counts against the data-root cap.
     pub fn write_artifact(&self, name: &str, bytes: &[u8]) -> anyhow::Result<PathBuf> {
         if name.contains("..") || name.starts_with('/') || name.contains('\0') {
             bail!("illegal artifact name: {name}");
@@ -489,7 +454,6 @@ impl ToolCtx {
         let dir = self.artifact_dir();
         let path = dir.join(name);
 
-        // Defence in depth: the resolved path must still be inside the data root.
         let root = &self.config.paths.root;
         if !path.starts_with(root) {
             bail!("artifact path escapes data root: {}", path.display());
@@ -510,14 +474,12 @@ impl ToolCtx {
         Ok(path)
     }
 
-    /// Append a command to the audit log.
     pub fn record(&self, row: &CommandRow) {
         if let Err(e) = self.db.add_command(row) {
             tracing::warn!(error = %e, "failed to record command");
         }
     }
 
-    /// Persist a structured event for the flow timeline.
     pub fn event(&self, level: &str, kind: &str, message: &str, data: Option<serde_json::Value>) {
         let _ = self.db.add_event(
             self.flow_id.as_deref(),
@@ -529,7 +491,6 @@ impl ToolCtx {
         );
     }
 
-    /// Reserve a chunk of the output budget for a tool that will emit text.
     pub fn reserve(&self, bytes: u64) -> Result<(), CoreError> {
         self.budget.can_write(bytes)
     }
@@ -547,8 +508,6 @@ fn sanitize(id: &str) -> String {
         .collect()
 }
 
-/// Ensure a path is a regular file the operator supplied (used by tools that
-/// take an input list). Directories and symlinks-to-directories are rejected.
 pub fn require_input_file(path: &Path) -> anyhow::Result<u64> {
     let meta = std::fs::metadata(path)
         .with_context(|| format!("input file {} does not exist", path.display()))?;
@@ -657,7 +616,7 @@ mod tests {
         assert!(c.note_host_request("example.com").is_ok());
         let err = c.note_host_request("example.com").unwrap_err();
         assert!(err.to_string().contains("budget"), "{err}");
-        // Another host has its own counter.
+        
         assert!(c.note_host_request("other.example").is_ok());
     }
 
@@ -710,6 +669,6 @@ mod tests {
     #[test]
     fn input_file_guard() {
         assert!(require_input_file(Path::new("/nonexistent-xyz")).is_err());
-        assert!(require_input_file(Path::new("/tmp")).is_err()); // directory
+        assert!(require_input_file(Path::new("/tmp")).is_err()); 
     }
 }

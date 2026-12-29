@@ -1,5 +1,4 @@
-//! Web search with a configured API when a key is present, otherwise the
-//! native DuckDuckGo HTML endpoint (no key, no third-party SDK).
+
 
 use crate::ctx::ToolCtx;
 use crate::registry::{Tool, ToolOutput};
@@ -8,7 +7,6 @@ use std::time::Instant;
 
 const MAX_RESULTS: usize = 10;
 
-/// Percent-decode (DuckDuckGo wraps outbound links in `uddg=`).
 pub fn percent_decode(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
@@ -41,7 +39,6 @@ pub fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Pull the real destination out of a DuckDuckGo redirect URL.
 pub fn unwrap_ddg(href: &str) -> String {
     if let Some(idx) = href.find("uddg=") {
         let rest = &href[idx + 5..];
@@ -51,7 +48,6 @@ pub fn unwrap_ddg(href: &str) -> String {
     percent_decode(href)
 }
 
-/// Parse `html.duckduckgo.com/html` results.
 pub fn parse_ddg_html(html: &str) -> Vec<serde_json::Value> {
     use scraper::{Html, Selector};
     let doc = Html::parse_document(html);
@@ -88,7 +84,6 @@ pub fn parse_ddg_html(html: &str) -> Vec<serde_json::Value> {
         .collect()
 }
 
-/// Tavily-compatible JSON search (used only when `TAVILY_API_KEY` is set).
 async fn tavily_search(
     client: &reqwest::Client,
     key: &str,
@@ -106,8 +101,7 @@ async fn tavily_search(
         .send()
         .await?;
     let status = resp.status();
-    // A configured search endpoint is operator-trusted, but still an
-    // external response this process must not buffer without bound.
+
     let (text, _truncated) = crate::fetch::read_capped_text(resp, 4 * 1024 * 1024).await;
     if !status.is_success() {
         anyhow::bail!(
@@ -156,7 +150,6 @@ async fn ddg_search(
     Ok(parse_ddg_html(&html))
 }
 
-/// Query-string encoding good enough for search terms.
 pub fn encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len() * 2);
     for c in s.chars() {
@@ -173,11 +166,8 @@ pub fn encode(s: &str) -> String {
     out
 }
 
-/// NVD's public CVE keyword search: no key, one request, enough for a
-/// researcher to match a product version against known CVEs.
 const NVD_ENDPOINT: &str = "https://services.nvd.nist.gov/rest/json/cves/2.0";
 
-/// Base score out of an NVD `metrics` object (newest scheme first).
 fn nvd_score(metrics: &serde_json::Value) -> Option<f64> {
     for key in [
         "cvssMetricV40",
@@ -199,8 +189,6 @@ fn nvd_score(metrics: &serde_json::Value) -> Option<f64> {
     None
 }
 
-/// Turn an NVD 2.0 response into the same shape as every other result,
-/// worst-last so the head of the list is the most severe.
 pub fn parse_nvd(text: &str) -> anyhow::Result<Vec<serde_json::Value>> {
     let parsed: serde_json::Value =
         serde_json::from_str(text).map_err(|e| anyhow::anyhow!("decoding nvd: {e}"))?;
@@ -249,7 +237,6 @@ pub fn parse_nvd(text: &str) -> anyhow::Result<Vec<serde_json::Value>> {
     Ok(out)
 }
 
-/// Score carried by a result row, or -1 when the catalogue published none.
 pub fn row_score(row: &serde_json::Value) -> f64 {
     row.get("score").and_then(|v| v.as_f64()).unwrap_or(-1.0)
 }
@@ -276,8 +263,7 @@ async fn nvd_search(
         );
     }
     let rows = parse_nvd(&text)?;
-    // NVD keyword search is a loose text match: keep the CVEs that actually
-    // talk about the query, and keep everything if none of them do.
+
     let tokens: Vec<String> = query
         .split(|c: char| !c.is_alphanumeric())
         .map(|t| t.to_ascii_lowercase())
@@ -308,7 +294,6 @@ async fn nvd_search(
     }
 }
 
-/// Configured search API when a key is present, otherwise DuckDuckGo.
 async fn web_search(
     ctx: &ToolCtx,
     query: &str,
@@ -384,7 +369,6 @@ impl Tool for WebSearch {
                 return Ok(ToolOutput::failed("web search disabled: offline mode"));
             }
 
-            // Vulnerability mode: known CVEs first, public writeups after.
             let mut nvd_rows = Vec::new();
             if mode == "vulnerability" {
                 match nvd_search(&ctx.http, &query).await {
@@ -482,8 +466,7 @@ mod tests {
 
     #[tokio::test]
     async fn refuses_out_of_scope_queries_gracefully() {
-        // `web_search` is not scope-bound (it queries third parties), but it must
-        // still refuse oversized input and run without a key.
+
         let ctx = super::super::test_ctx();
         let err = WebSearch
             .execute(json!({"query": "x".repeat(400)}), &ctx)
@@ -525,7 +508,7 @@ mod tests {
         }"#;
         let rows = parse_nvd(body).expect("parse");
         assert_eq!(rows.len(), 2);
-        // Severity sorts first, whatever order the catalogue answered in.
+        
         assert_eq!(rows[0]["title"], "CVE-2021-44228 (cvss 10)");
         assert_eq!(rows[0]["score"], 10.0);
         assert_eq!(
@@ -533,7 +516,7 @@ mod tests {
             "https://nvd.nist.gov/vuln/detail/CVE-2021-44228"
         );
         assert!(rows[0]["snippet"].as_str().unwrap().contains("Log4j2"));
-        // No metrics at all: the id alone is still a usable title.
+        
         assert_eq!(rows[1]["title"], "CVE-2014-0160");
         assert!(rows[1]["snippet"].as_str().unwrap().contains("Heartbleed"));
         assert_eq!(row_score(&rows[1]), -1.0);

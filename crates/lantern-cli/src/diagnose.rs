@@ -1,9 +1,4 @@
-//! `lantern diagnose` - answer "is the site down, and at which layer?"
-//!
-//! A down report is only useful if it names the layer: DNS, TCP, TLS, or the
-//! application. This command probes each layer with the same audited tools the
-//! agent uses, captures every exchange, and prints one verdict plus the exact
-//! evidence that supports it.
+
 
 use lantern_core::budget::Budget;
 use lantern_core::config::Config;
@@ -50,7 +45,6 @@ fn explicit_port(target: &str) -> Option<u16> {
     }
 }
 
-/// The human verdict. Pure so the layer rules are property-testable.
 pub fn classify_site(
     dns_ok: bool,
     tcp443: bool,
@@ -129,7 +123,6 @@ pub async fn run(config: Config, args: Args) -> anyhow::Result<()> {
     );
     let registry = Registry::new(&config)?;
 
-    // 1. DNS.
     let dns_started = Instant::now();
     let addrs: Vec<std::net::IpAddr> = tokio::time::timeout(
         Duration::from_secs(8),
@@ -146,7 +139,6 @@ pub async fn run(config: Config, args: Args) -> anyhow::Result<()> {
     }
     let dns_ms = dns_started.elapsed().as_millis() as u64;
 
-    // 2. TCP. The explicit port wins; otherwise check 443 and 80.
     let explicit = explicit_port(&args.target);
     let (tcp443, tcp443_ms) =
         tcp_open(&host, explicit.unwrap_or(443), Duration::from_secs(6)).await;
@@ -156,7 +148,6 @@ pub async fn run(config: Config, args: Args) -> anyhow::Result<()> {
         (false, 0)
     };
 
-    // 3. TLS and HTTP on the first responsive web port.
     let port = explicit.unwrap_or(if tcp443 { 443 } else { 80 });
     let scheme = if port == 443 { "https" } else { "http" };
     let url = if args.target.starts_with("http://") || args.target.starts_with("https://") {
@@ -275,9 +266,7 @@ pub async fn run(config: Config, args: Args) -> anyhow::Result<()> {
         "finding_id": finding_id,
     });
     println!("{}", serde_json::to_string_pretty(&report)?);
-    // DNS/TCP checks are network operations too; a diagnosis with evidence
-    // should not report zero tool invocations just because it skipped the
-    // registry for a closed port.
+
     let calls = ctx
         .tool_call_count()
         .max(usize::from(!traffic_ids.is_empty()));

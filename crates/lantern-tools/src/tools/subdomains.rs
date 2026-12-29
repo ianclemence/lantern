@@ -1,23 +1,4 @@
-//! Passive subdomain discovery via certificate-transparency logs.
-//!
-//! Modern attack-surface mapping starts here: every publicly trusted TLS
-//! certificate is logged (CT, RFC 9162), and a host that was never otherwise
-//! advertised still shows up the moment anyone issues it a certificate - a
-//! staging box, an old marketing site, an internal tool put behind a public
-//! cert by mistake. This queries crt.sh's public index, which aggregates
-//! those logs; it touches no target infrastructure at all - it is a lookup
-//! against a third-party's existing archive, exactly like `whois` or
-//! `web_search` already are.
-//!
-//! What this tool returns is *candidates*, not scope: a name appearing here
-//! was once certified for the domain, nothing more. It may be retired,
-//! parked, or - because a cert can legitimately cover `*.other-domain.com`
-//! as a SAN - naming infrastructure that was never part of this engagement
-//! at all. Every result is labelled against the flow's own scope so the
-//! model (and the operator reading the report) can see at a glance which
-//! ones are already authorised and which would need the scope widened
-//! before any other tool may touch them; nothing here grants that scope
-//! itself.
+
 
 use crate::ctx::ToolCtx;
 use crate::registry::{Tool, ToolOutput};
@@ -25,8 +6,6 @@ use serde::Deserialize;
 use serde_json::json;
 use std::collections::BTreeSet;
 
-/// Hard cap on distinct names returned, so a wildly over-certified domain
-/// (shared hosting, a CDN) cannot blow the token/output budget.
 const MAX_RESULTS: usize = 300;
 
 #[derive(Debug, Deserialize)]
@@ -34,8 +13,6 @@ struct CrtShEntry {
     name_value: String,
 }
 
-/// Fixed DNS fallback labels. Small on purpose: this is not a wordlist brute
-/// force, it is the set a normal assessment checks when CT is unavailable.
 const DNS_CANDIDATES: &[&str] = &[
     "www", "mail", "webmail", "smtp", "portal", "online", "api", "admin", "vpn", "secure",
     "banking", "apps", "support", "dev", "staging", "test",
@@ -93,11 +70,7 @@ impl Tool for SubdomainEnum {
                 match ctx.http.get(&url).send().await {
                     Ok(resp) if resp.status().is_success() => {
                         sources.push("crt.sh (certificate transparency)");
-                        // crt.sh is a trusted third party, not the target itself, but
-                        // still an external response this process must not buffer
-                        // without bound - a heavily-certified domain can legitimately
-                        // return a multi-megabyte response, so the cap here is generous
-                        // (8 MB) rather than tight, but it is still a cap.
+
                         let (body, _truncated) =
                             crate::fetch::read_capped_text(resp, 8 * 1024 * 1024).await;
                         for chunk in split_json_arrays(&body) {
@@ -123,9 +96,6 @@ impl Tool for SubdomainEnum {
                 }
             }
 
-            // A6: certificate transparency is one source, not the only one.
-            // Resolve a small, fixed candidate set so a CT outage does not
-            // turn "enumerate the domain" into an unexplained failure.
             let mut dns_hits = Vec::new();
             for label in DNS_CANDIDATES {
                 let candidate = format!("{label}.{domain}");
@@ -203,9 +173,6 @@ fn urlencode(s: &str) -> String {
     out
 }
 
-/// Split a body that may contain one or more back-to-back `[...]` JSON array
-/// documents into the individual array substrings, tracking bracket depth so
-/// nested arrays inside objects don't trigger an early split.
 fn split_json_arrays(body: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut depth = 0i32;

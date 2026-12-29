@@ -1,35 +1,14 @@
-//! Layered memory consolidation: L0 observations -> L1 atoms -> L2 scenes ->
-//! L3 persona.
-//!
-//! The design is a faithful Rust port of the layered agent-memory model:
-//!
-//! * **L0** is the raw stream every role and tool appends while a flow runs.
-//!   It is cheap, unbounded within retention, and never read straight into a
-//!   prompt.
-//! * **L1** is distilled, standalone statements with a priority and a source
-//!   trail. Extraction is one model call over new L0 rows only (a per-scope
-//!   cursor makes it incremental), then a semantic dedup pass against what is
-//!   already stored.
-//! * **L2** groups L1 atoms into scenes (a target/objective thread) with a
-//!   summary.
-//! * **L3** synthesizes a persona/operating profile from the scene layer, so a
-//!   later engagement starts with the operator's standing rules and the
-//!   organisation's accumulated practice.
-//!
-//! Everything here is best-effort: a failed consolidation never fails the
-//! flow that produced it.
+
 
 use crate::ctx::AgentCtx;
 use lantern_llm::provider::{ChatRequest, Message};
 use serde::Deserialize;
 use serde_json::json;
 
-/// L0 rows distilled in one pass. A larger backlog is handled over several
-/// flows rather than blowing the model's context.
 const BATCH: i64 = 40;
-/// Per-row clip handed to the extractor.
+
 const ROW_CHARS: usize = 600;
-/// Memory types the extractor may emit.
+
 const KINDS: &[&str] = &[
     "target_fact",
     "technique",
@@ -38,11 +17,11 @@ const KINDS: &[&str] = &[
     "instruction",
     "artifact",
 ];
-/// Below this priority an extracted atom is dropped, not stored.
+
 const MIN_PRIORITY: i64 = 55;
-/// Cosine similarity above which a new atom is considered already known.
+
 const DEDUP_COSINE: f32 = 0.93;
-/// Persona is regenerated when it is missing or older than this.
+
 const PERSONA_MAX_AGE_SECS: i64 = 7 * 86_400;
 
 #[derive(Debug, Default, Clone, serde::Serialize)]
@@ -140,7 +119,6 @@ struct AtomOut {
     metadata: serde_json::Value,
 }
 
-/// Distil new L0 rows for `scope` into L1, then refresh L2/L3 as needed.
 pub async fn consolidate(
     agent: &AgentCtx,
     scope: &str,
@@ -203,9 +181,7 @@ pub async fn consolidate(
                 report.dropped += 1;
                 continue;
             }
-            // Semantic dedup against what is already stored in this scope and
-            // the shared namespace. Exact duplicates are caught inside the
-            // store; this catches paraphrases.
+
             if let Some(id) = duplicate_of(agent, scope, content, &kind).await {
                 let _ = agent.db.memory_touch(id);
                 report.duplicates += 1;
@@ -263,9 +239,6 @@ pub async fn consolidate(
         agent.db.set_memory_cursor(scope, last.id)?;
     }
 
-    // L3: refresh the persona when the evidence base is big enough and the
-    // existing profile has gone stale. This is a second call, so it does not
-    // run on every small flow.
     let total = agent.db.memory_count()?;
     let now = lantern_core::timeutil::now();
     let age = agent
@@ -314,8 +287,7 @@ async fn duplicate_of(agent: &AgentCtx, scope: &str, content: &str, kind: &str) 
         .ok()?
         .into_iter()
         .find(|row| row.score.unwrap_or(0.0) >= f64::from(DEDUP_COSINE))?;
-    // Same-kind paraphrase is a duplicate; a different kind may legitimately
-    // restate the same fact from another angle, so it is kept.
+
     if near.kind == kind || near.text.eq_ignore_ascii_case(content) {
         Some(near.id)
     } else {
@@ -410,7 +382,7 @@ mod tests {
         assert_eq!(report.scenes, 1);
         assert_eq!(a.db.memory_count().unwrap(), 1);
         assert_eq!(a.db.memory_scene_count("example.com").unwrap(), 1);
-        // The cursor advanced, so a second pass reads nothing new.
+        
         let again = consolidate(&a, "example.com", "flw_x").await.unwrap();
         assert_eq!(again.l0_read, 0);
     }

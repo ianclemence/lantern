@@ -1,11 +1,4 @@
-//! Retention: the policy that keeps a 32 GB SD card from filling up.
-//!
-//! Order of operations:
-//!   1. raw scan artifacts age out (7 d) -> gzip -> delete
-//!   2. trace JSONL ages out (14 d)      -> delete
-//!   3. logs are capped by size and age  -> gzip + delete
-//!   4. SQLite free pages are reclaimed  -> incremental, then full if critical
-//!   5. the data-root budget is re-measured from disk
+
 
 use crate::budget::{dir_size, Budget, FsStat};
 use crate::config::Config;
@@ -46,12 +39,10 @@ impl Report {
     }
 }
 
-/// Run the full retention pass.
 pub fn run(config: &Config, db: &Db, budget: &Budget) -> Result<Report> {
     let mut rep = Report::default();
     let now = timeutil::now();
 
-    // 1. artifacts: compress first, delete once already compressed
     let expired = db.artifacts_expired(now)?;
     for a in expired {
         let path = Path::new(&a.path);
@@ -71,7 +62,7 @@ pub fn run(config: &Config, db: &Db, budget: &Budget) -> Result<Report> {
                 continue;
             }
         }
-        // Already gzipped (or uncompressible): drop it.
+        
         if path.exists() {
             let len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
             if std::fs::remove_file(path).is_ok() {
@@ -82,16 +73,13 @@ pub fn run(config: &Config, db: &Db, budget: &Budget) -> Result<Report> {
         rep.artifacts_deleted += 1;
     }
 
-    // 2. trace JSONL
     rep.traces_deleted = prune_dir(&config.paths.traces(), config.trace_retention_days);
 
-    // 3. logs
     let logs = config.paths.logs();
     let before = dir_size(&logs);
     logging::enforce_log_cap(&logs, config.log_cap_bytes, config.log_retention_days);
     rep.bytes_reclaimed += before.saturating_sub(dir_size(&logs));
 
-    // 4. database space
     let fs = FsStat::for_path(&config.paths.root)?;
     let free_pct = if fs.total_bytes > 0 {
         (fs.free_bytes * 100 / fs.total_bytes) as u8
@@ -99,7 +87,7 @@ pub fn run(config: &Config, db: &Db, budget: &Budget) -> Result<Report> {
         100
     };
     if free_pct < config.vacuum_free_percent {
-        // Full VACUUM needs ~1x the DB free; only attempt if the floor allows it.
+        
         let db_bytes = db.file_size();
         if fs.free_bytes > db_bytes + fs.floor_bytes(config.floor_percent) {
             db.full_vacuum()?;
@@ -113,7 +101,6 @@ pub fn run(config: &Config, db: &Db, budget: &Budget) -> Result<Report> {
         rep.vacuum = "incremental".into();
     }
 
-    // 5. budget re-measure
     budget.resync(&config.paths.root);
     rep.data_root_bytes = budget.used_bytes();
     rep.data_cap_bytes = budget.cap_bytes();
@@ -123,7 +110,6 @@ pub fn run(config: &Config, db: &Db, budget: &Budget) -> Result<Report> {
     Ok(rep)
 }
 
-/// Delete files in `dir` older than `days`. Returns how many were removed.
 fn prune_dir(dir: &Path, days: u64) -> u64 {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return 0;
@@ -146,8 +132,6 @@ fn prune_dir(dir: &Path, days: u64) -> u64 {
     n
 }
 
-/// One-line status shown on every startup: how much of the budget is used and
-/// what is left before the hard cap.
 pub fn startup_line(config: &Config, budget: &Budget) -> String {
     let fs = FsStat::for_path(&config.paths.root).unwrap_or(FsStat {
         total_bytes: 0,
@@ -168,25 +152,12 @@ pub fn startup_line(config: &Config, budget: &Budget) -> String {
     )
 }
 
-/// Refuse to start when the filesystem is already under the floor.
-///
-/// Only `lantern setup` calls this: provisioning downloads packages and builds
-/// from source, so it is the step that can actually consume gigabytes. The
-/// assessment commands are bounded by the data-root and log caps and must not
-/// be blocked on a machine that is already configured.
 pub fn check_floor(config: &Config) -> Result<FsStat> {
     let fs = FsStat::for_path(&config.paths.root)?;
     check_floor_against(fs, config.floor_percent)?;
     Ok(fs)
 }
 
-/// The pure comparison `check_floor` makes, split out so it can be tested
-/// against a constructed `FsStat` instead of this machine's real free space.
-/// A hermetic sandbox or CI runner can legitimately have less than the
-/// device's configured floor free (20% when enabled) regardless of what
-/// `lantern` itself is doing, so a
-/// test that calls real `statvfs` and asserts the result is an environment
-/// fact, not a property of this code — see `floor_check_logic` below.
 fn check_floor_against(fs: FsStat, floor_percent: u8) -> Result<()> {
     let floor = fs.floor_bytes(floor_percent);
     if fs.free_bytes < floor {
@@ -239,12 +210,11 @@ mod tests {
         );
         assert!(logging::gz_path_of(&art).exists());
 
-        // Next pass: already compressed -> deleted.
         {
             let mut st = db.all_artifacts().unwrap();
             st.clear();
         }
-        // Expire it again (still `1`, which is in the past).
+        
         let r2 = run(&config, &db, &budget).unwrap();
         assert_eq!(
             r2.artifacts_deleted, 1,
@@ -266,12 +236,6 @@ mod tests {
         assert!(line.contains("floor"));
     }
 
-    /// Pure logic, independent of this machine's actual free space: a sandbox
-    /// or CI runner can legitimately sit under a configured floor without that
-    /// being a defect in `lantern`. (A previous version of this test called
-    /// the real `check_floor` and asserted it passed on whatever host ran the
-    /// suite, which is exactly the kind of environment-dependent assertion
-    /// this split exists to avoid.)
     #[test]
     fn floor_check_logic() {
         let comfortable = FsStat {
@@ -287,7 +251,6 @@ mod tests {
         let err = check_floor_against(under_floor, 20).unwrap_err();
         assert!(err.to_string().contains("floor"), "{err}");
 
-        // Exactly at the floor is not below it.
         let exact = FsStat {
             total_bytes: 100_000_000_000,
             free_bytes: 20_000_000_000,
@@ -295,9 +258,6 @@ mod tests {
         assert!(check_floor_against(exact, 20).is_ok());
     }
 
-    /// `check_floor` itself still works end to end against the real
-    /// filesystem; it just must not assert a specific pass/fail outcome that
-    /// depends on how much space happens to be free wherever tests run.
     #[test]
     fn floor_check_runs_against_the_real_filesystem() {
         let config = test_config();

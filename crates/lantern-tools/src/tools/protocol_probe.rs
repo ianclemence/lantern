@@ -1,14 +1,4 @@
-//! Native, evidence-capturing probes for non-HTTP protocols.
-//!
-//! These exist because a port being open is not evidence of *what* the service
-//! is. A PostgreSQL port proves nothing until the server's authentication
-//! request is captured; an SMTP port proves nothing until its banner and
-//! capability list are captured. Every probe here writes the exact request and
-//! response bytes into the same `traffic` table an HTTP exchange uses, so a
-//! finding can bind to a `traffic_id` exactly like an HTTP finding can.
-//!
-//! Safety boundary: these probes never submit a password, never send SMTP
-//! `DATA`, and never extract a row. A relay check stops after `RCPT TO`.
+
 
 use crate::ctx::ToolCtx;
 use crate::registry::{Tool, ToolOutput};
@@ -41,10 +31,9 @@ fn bound(bytes: &[u8], max: usize) -> String {
     format!("{}…[{} bytes]", &text[..end], bytes.len())
 }
 
-/// PostgreSQL StartupMessage for protocol 3.0. No password field is ever added.
 pub fn pg_startup_packet(user: &str, database: &str) -> Vec<u8> {
     let mut body = Vec::new();
-    body.extend_from_slice(&196_608i32.to_be_bytes()); // protocol 3.0
+    body.extend_from_slice(&196_608i32.to_be_bytes()); 
     for (k, v) in [
         ("user", user),
         ("database", database),
@@ -62,7 +51,6 @@ pub fn pg_startup_packet(user: &str, database: &str) -> Vec<u8> {
     packet
 }
 
-/// The 8-byte SSLRequest a PostgreSQL client sends before TLS.
 pub fn pg_ssl_request() -> [u8; 8] {
     let mut p = [0u8; 8];
     p[..4].copy_from_slice(&8i32.to_be_bytes());
@@ -72,12 +60,11 @@ pub fn pg_ssl_request() -> [u8; 8] {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PgAuth {
-    /// `ok`, `cleartext`, `md5`, `sasl`, `gss`, `sspi`, or `unknown(n)`.
+    
     pub method: String,
     pub mechanisms: Vec<String>,
 }
 
-/// Parse an Authentication* message (`R` + length + int32 code + payload).
 pub fn parse_pg_auth(buf: &[u8]) -> Option<PgAuth> {
     if buf.len() < 9 || buf[0] != b'R' {
         return None;
@@ -113,7 +100,6 @@ pub fn parse_pg_auth(buf: &[u8]) -> Option<PgAuth> {
     })
 }
 
-/// Extract the human-readable fields from a PostgreSQL ErrorResponse.
 pub fn parse_pg_error(buf: &[u8]) -> Option<String> {
     if buf.len() < 5 || buf[0] != b'E' {
         return None;
@@ -149,7 +135,6 @@ pub fn parse_pg_error(buf: &[u8]) -> Option<String> {
     }
 }
 
-/// Read one PostgreSQL protocol message: 1-byte tag, int32 length, payload.
 async fn pg_read_message(stream: &mut TcpStream, timeout: Duration) -> anyhow::Result<Vec<u8>> {
     let mut head = [0u8; 5];
     tokio::time::timeout(timeout, stream.read_exact(&mut head))
@@ -598,8 +583,7 @@ impl Tool for SmtpProbe {
 
             let mut relay_result = json!(null);
             if relay {
-                // A separate plaintext connection: STARTTLS is not required
-                // for the relay decision, and this keeps the transcript simple.
+
                 let mut s = TcpStream::connect(&addr).await?;
                 let _ = read_smtp_reply(&mut s, timeout).await?;
                 s.write_all(format!("EHLO {helo}\r\n").as_bytes()).await?;
@@ -853,7 +837,6 @@ impl Tool for TcpBanner {
     }
 }
 
-/// Decode `\r`, `\n`, `\t`, `\0`, `\\`, and `\xNN` in a probe string.
 pub fn unescape(s: &str) -> Vec<u8> {
     let mut out = Vec::new();
     let mut chars = s.chars().peekable();
@@ -886,11 +869,9 @@ pub fn unescape(s: &str) -> Vec<u8> {
                     continue;
                 }
                 Some('x') => {
-                    // Only consume the escape when both following bytes are
-                    // ASCII hex; otherwise `\x` is literal text. Looking ahead
-                    // through chars keeps multi-byte UTF-8 intact.
+
                     let mut look = chars.clone();
-                    look.next(); // 'x'
+                    look.next(); 
                     let hi = look.next();
                     let lo = look.next();
                     if let (Some(a), Some(b)) = (hi, lo) {

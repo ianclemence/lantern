@@ -1,7 +1,4 @@
-//! Lantern core: configuration, device profiling, storage, budgeting, logging and retention.
-//!
-//! This crate contains no agent logic and no network tooling. Everything here is
-//! infrastructure that the rest of the workspace depends on.
+
 
 pub mod budget;
 pub mod canary;
@@ -19,9 +16,6 @@ pub mod timeutil;
 pub use config::Config;
 pub use error::CoreError;
 
-/// Truncate `text` to roughly `max_tokens` tokens, keeping the tail where
-/// actionable detail usually lives (tool output). Shared by every crate that
-/// hands text back to the model.
 pub fn text_clip(text: &str, max_tokens: usize) -> String {
     let max_bytes = max_tokens.saturating_mul(4);
     if text.len() <= max_bytes {
@@ -34,9 +28,6 @@ pub fn text_clip(text: &str, max_tokens: usize) -> String {
     format!("[...truncated...]\n{}", &text[idx..])
 }
 
-/// Digits with thousands separators (`41,208`). Format strings carry no
-/// grouping of their own, and a token count nobody can read at a glance is a
-/// measurement nobody acts on.
 pub fn grouped(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::with_capacity(s.len() + s.len() / 3);

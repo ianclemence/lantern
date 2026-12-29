@@ -1,5 +1,4 @@
-//! Structured logging: stderr for the operator, a size-capped rotating file on
-//! disk for post-hoc review. Replaces any external monitoring stack.
+
 
 use crate::config::Config;
 use crate::error::{CoreError, Result};
@@ -10,20 +9,14 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::EnvFilter;
 
-/// Keeps the background log writer alive for the process lifetime.
 pub struct LogGuard {
     _guard: WorkerGuard,
 }
 
-/// Install the global tracing subscriber. Safe to call once; subsequent calls
-/// are ignored by `tracing`.
 pub fn init(config: &Config) -> Result<LogGuard> {
     init_with(config, true)
 }
 
-/// Install logging with the console layer optional. The chat TUI owns the
-/// alternate screen: a stderr log line written mid-frame lands inside the
-/// display and corrupts it, so chat keeps the file log and disables stderr.
 pub fn init_with(config: &Config, console: bool) -> Result<LogGuard> {
     let dir = config.paths.logs();
     std::fs::create_dir_all(&dir).map_err(|e| CoreError::io(dir.display().to_string(), e))?;
@@ -58,14 +51,9 @@ pub fn init_with(config: &Config, console: bool) -> Result<LogGuard> {
 
     enforce_log_cap(&dir, config.log_cap_bytes, config.log_retention_days);
 
-    // The guard must outlive every log record: the caller keeps it in scope.
     Ok(LogGuard { _guard: guard })
 }
 
-/// Enforce `max_bytes` / `max_age_days` on a directory of log files.
-///
-/// Order: drop anything past the age limit, gzip yesterday's files, then delete
-/// the oldest files until the directory fits under the byte cap.
 pub fn enforce_log_cap(dir: &Path, max_bytes: u64, max_age_days: u64) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -90,7 +78,6 @@ pub fn enforce_log_cap(dir: &Path, max_bytes: u64, max_age_days: u64) {
     let now = std::time::SystemTime::now();
     let max_age = std::time::Duration::from_secs(max_age_days.saturating_mul(86_400));
 
-    // 1. age-based deletion
     let mut total: u64 = files.iter().map(|f| f.1).sum();
     for (path, size, mtime) in files.clone() {
         if total <= max_bytes {
@@ -107,7 +94,6 @@ pub fn enforce_log_cap(dir: &Path, max_bytes: u64, max_age_days: u64) {
         }
     }
 
-    // 2. compress anything older than a day that is not yet compressed
     for (path, _size, mtime) in files.clone() {
         if path.extension().map(|e| e == "gz").unwrap_or(false) {
             continue;
@@ -121,7 +107,6 @@ pub fn enforce_log_cap(dir: &Path, max_bytes: u64, max_age_days: u64) {
         }
     }
 
-    // 3. recompute and delete oldest until under the cap
     let mut files = list_files(dir);
     let mut total: u64 = files.iter().map(|f| f.1).sum();
     for (path, size, _) in files.drain(..) {
@@ -153,8 +138,6 @@ fn list_files(dir: &Path) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
     out
 }
 
-/// Gzip a file in place (`x.log` -> `x.log.gz`) and remove the original.
-/// Best effort: on failure the original is left alone.
 fn compress(path: &Path) {
     use flate2::write::GzEncoder;
     use flate2::Compression;
@@ -175,21 +158,19 @@ fn compress(path: &Path) {
     }
     let Ok(compressed) = enc.finish() else { return };
     if compressed.len() >= buf.len() {
-        return; // no gain, keep the original
+        return; 
     }
     if std::fs::write(&gz_path, &compressed).is_ok() {
         let _ = std::fs::remove_file(path);
     }
 }
 
-/// `x.log` -> `x.log.gz` (keeps every dot of the original name).
 pub fn gz_path_of(path: &Path) -> PathBuf {
     let mut p = path.as_os_str().to_owned();
     p.push(".gz");
     PathBuf::from(p)
 }
 
-/// Public helper used by retention: compress an artifact file in place.
 pub fn compress_file(path: &Path) -> bool {
     let before = path.exists();
     compress(path);
@@ -209,7 +190,7 @@ mod tests {
         for i in 0..5 {
             let p = dir.join(format!("lantern.log.{i}"));
             fs::write(&p, vec![b'x'; 10_000]).unwrap();
-            // Space files out in time so ordering is deterministic.
+            
             let f = fs::File::options().write(true).open(&p).unwrap();
             f.set_times(fs::FileTimes::new().set_modified(
                 std::time::SystemTime::now()

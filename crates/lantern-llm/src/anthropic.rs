@@ -1,10 +1,4 @@
-//! Anthropic Messages client.
-//!
-//! Same trait as `openai_compat`, different wire shape: system messages move to
-//! a top-level `system` field, tool results become `tool_result` blocks inside a
-//! user turn, tool calls come back as `tool_use` blocks whose `input` is a JSON
-//! object rather than a string. Consecutive turns of the same role are merged
-//! because the endpoint requires strict alternation.
+
 
 use crate::provider::{
     BoxFuture, ChatProvider, ChatReply, Effort, Message, Role, StreamEvent, StreamSink, ToolCall,
@@ -33,17 +27,15 @@ struct WireRequest<'a> {
     messages: Vec<WireTurn>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tools: Vec<serde_json::Value>,
-    /// Adaptive thinking (`{"type":"adaptive"}`) or manual
-    /// (`{"type":"enabled","budget_tokens":N}`), depending on the model.
+
     #[serde(skip_serializing_if = "Option::is_none")]
     thinking: Option<serde_json::Value>,
-    /// Effort control for models that accept adaptive thinking.
+    
     #[serde(skip_serializing_if = "Option::is_none")]
     output_config: Option<serde_json::Value>,
     stream: bool,
 }
 
-/// One role turn. `blocks` holds the content pieces that turn carries.
 #[derive(Serialize)]
 struct WireTurn {
     role: String,
@@ -78,8 +70,6 @@ struct WireUsage {
     output_tokens: Option<u64>,
 }
 
-/// The argument blob a `tool_use` block expects as an object: parsed JSON when
-/// it parses, otherwise the raw text kept under a key so nothing is lost.
 fn input_object(raw: &str) -> serde_json::Value {
     match serde_json::from_str::<serde_json::Value>(raw) {
         Ok(serde_json::Value::Object(_)) => serde_json::from_str(raw).unwrap_or(json_empty()),
@@ -93,8 +83,6 @@ fn json_empty() -> serde_json::Value {
     serde_json::json!({})
 }
 
-/// Build the request body. Pure so the shape is testable without a network.
-/// Only the model name is borrowed; everything else is copied in.
 fn build_body<'a>(
     model: &'a str,
     messages: &[Message],
@@ -107,7 +95,6 @@ fn build_body<'a>(
     let mut system: Vec<String> = Vec::new();
     let mut turns: Vec<WireTurn> = Vec::new();
 
-    // Consecutive turns of one role must arrive as a single turn here.
     let mut push = |role: &str, blocks: Vec<serde_json::Value>| {
         if blocks.is_empty() {
             return;
@@ -164,8 +151,6 @@ fn build_body<'a>(
         }
     }
 
-    // The endpoint opens on a user turn; a transcript that starts with an
-    // assistant line gets a short one so the request is well formed.
     if turns.first().map(|t| t.role.as_str()) == Some("assistant") {
         turns.insert(
             0,
@@ -183,10 +168,6 @@ fn build_body<'a>(
         );
     }
 
-    // Thinking configuration. Claude 4.5 and earlier take a manual token
-    // budget; 4.6 and later (and the 5.x line) take adaptive thinking plus
-    // `output_config.effort`. Sending the wrong shape is a 400, so the model
-    // name selects the shape.
     let mut max_tokens = max_tokens;
     let mut thinking = None;
     let mut output_config = None;
@@ -194,9 +175,7 @@ fn build_body<'a>(
         if effort != Effort::Off {
             let manual = model.contains("4-5") || model.contains("4.5");
             if manual {
-                // budget_tokens must be at least 1024 and strictly below
-                // max_tokens; grow the request rather than sending an
-                // invalid body.
+
                 let budget = effort.token_budget().max(1_024);
                 if max_tokens <= budget {
                     max_tokens = budget + 1_024;
@@ -212,10 +191,6 @@ fn build_body<'a>(
         }
     }
 
-    // Prompt caching: the system blocks and the tool definitions are the
-    // stable prefix resent on every step of a flow. Marking the last block
-    // of each with ephemeral cache_control lets Anthropic bill the prefix
-    // at cache rates instead of full input rates on every call.
     let mut system_blocks: Vec<serde_json::Value> = system
         .into_iter()
         .map(|text| serde_json::json!({"type": "text", "text": text}))
@@ -275,7 +250,6 @@ impl Anthropic {
         self.model.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    /// `{base}/v1/messages`, tolerating a base that already ends in `/v1`.
     fn url(&self) -> String {
         if self.base_url.ends_with("/v1") {
             format!("{}/messages", self.base_url)
@@ -300,8 +274,7 @@ impl Anthropic {
                 .with_context(|| format!("POST {url}"))?;
 
             let status = resp.status();
-            // Operator-configured and generally trusted, but still bounded:
-            // see fetch.rs for why this is not reused from lantern-tools.
+
             let text = crate::fetch::read_capped_text(resp, 16 * 1024 * 1024).await;
 
             if status.is_success() {
@@ -311,7 +284,7 @@ impl Anthropic {
 
             let retryable = status.as_u16() == 429
                 || status.is_server_error()
-                || status.as_u16() == 402 /* quota blip */;
+                || status.as_u16() == 402 ;
             if retryable && attempt <= self.retries {
                 let delay = Duration::from_millis(400 * u64::from(attempt) * u64::from(attempt));
                 tracing::warn!(
@@ -324,14 +297,11 @@ impl Anthropic {
                 continue;
             }
 
-            // Never echo the key; the body may quote request metadata only.
             let snippet: String = text.chars().take(400).collect();
             bail!("anthropic http {status}: {snippet}");
         }
     }
 
-    /// Streaming twin of `post`: retries only before the first body byte so
-    /// a retry can never replay deltas already shown.
     async fn post_stream<F: FnMut(&str)>(
         &self,
         body: &WireRequest<'_>,
@@ -375,8 +345,6 @@ impl Anthropic {
     }
 }
 
-/// Accumulation state for one streamed Anthropic reply, keyed by the
-/// endpoint's content-block index.
 #[derive(Default)]
 struct StreamState {
     blocks: std::collections::BTreeMap<usize, StreamBlock>,
@@ -394,8 +362,6 @@ struct StreamBlock {
     text: String,
 }
 
-/// Fold one Anthropic SSE event payload into the state, invoking `sink` for
-/// each delta it carries.
 fn apply_stream_event(state: &mut StreamState, payload: &str, sink: &StreamSink) {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(payload) else {
         return;
@@ -806,7 +772,7 @@ mod tests {
             Message::user("what now?"),
         ]);
         let roles: Vec<&str> = body.messages.iter().map(|t| t.role.as_str()).collect();
-        // consecutive user turns arrive as one: results first, then the question
+        
         assert_eq!(roles, ["user", "assistant", "user"]);
         let blocks = &body.messages[2].content;
         assert_eq!(blocks.len(), 3);
@@ -843,7 +809,7 @@ mod tests {
         assert_eq!(blocks[1]["type"], "tool_use");
         assert_eq!(blocks[1]["input"]["host"], "x");
         assert_eq!(blocks[1]["id"], "c1");
-        // unparseable arguments are preserved rather than dropped
+        
         assert_eq!(blocks[2]["input"]["_raw"], "not json at all");
     }
 
@@ -917,7 +883,6 @@ mod tests {
         .unwrap();
         assert_eq!(replies.url(), "https://api.anthropic.com/v1/messages");
 
-        // decode exactly what `chat` does
         let mut text = String::new();
         let mut calls = Vec::new();
         for block in parsed.content {
@@ -956,13 +921,6 @@ mod tests {
         assert!(req.estimate_tokens() > 0);
     }
 
-    // --- stream assembly property tests ------------------------------------
-    //
-    // As in openai_compat, `apply_stream_event` folds whole SSE payloads
-    // (line framing is upstream in `fetch::read_sse_lines`): the invariant
-    // is that interleaving/grouping of per-block deltas cannot change the
-    // assembled reply, and garbage payloads emit nothing.
-
     fn collecting_sink() -> (
         std::sync::Arc<std::sync::Mutex<Vec<StreamEvent>>>,
         StreamSink,
@@ -993,7 +951,7 @@ mod tests {
             tool_frags in prop::collection::vec("[a-z0-9\":{} ]{0,6}", 0..8),
             choices in prop::collection::vec(0u8..3, 0..64),
         ) {
-            // Block indices: 0 = thinking, 1 = text, 2 = tool_use.
+            
             let groups: Vec<Vec<String>> = vec![think_frags, text_frags, tool_frags];
             let starts: Vec<String> = vec![
                 serde_json::json!({"type": "message_start", "message": {"model": "claude-x", "usage": {"input_tokens": 9, "output_tokens": 1}}}).to_string(),
@@ -1030,7 +988,6 @@ mod tests {
             interleaved.extend(deltas.iter().cloned());
             interleaved.push(end.clone());
 
-            // The same consumed fragments, grouped block by block.
             let mut grouped: Vec<String> = starts;
             for g in 0..3 {
                 for frag in &groups[g][..pos[g]] {
@@ -1066,7 +1023,6 @@ mod tests {
             prop_assert_eq!(usage.output_tokens, 12);
             prop_assert_eq!(&reply.model, "claude-x");
 
-            // Interleaving must not matter: grouped assembly is identical.
             let grouped_reply = feed(&grouped);
             prop_assert_eq!(&grouped_reply.message.content, &reply.message.content);
             prop_assert_eq!(&grouped_reply.message.reasoning_content, &reply.message.reasoning_content);
@@ -1099,8 +1055,7 @@ mod tests {
 
     #[test]
     fn anthropic_stream_wrong_shapes_and_truncated_payloads_emit_no_content() {
-        // Every proper prefix of a valid payload is incomplete JSON: the
-        // unclosed opening brace keeps it from parsing at all.
+
         let payload = r#"{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"hello"}}"#;
         for end in 0..payload.len() {
             let (_seen, sink) = collecting_sink();

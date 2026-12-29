@@ -1,14 +1,4 @@
-//! Deterministic web proofs that need more than one request.
-//!
-//! Two checks the single-request tools cannot do honestly:
-//!
-//! - `sqli_probe` compares a baseline against quote, boolean, time, and canary
-//!   payloads with control requests. A generic 500 is recorded as a symptom,
-//!   never as injection.
-//! - `idor_probe` uses two supplied sessions and a canary. The victim session
-//!   must return the marker first (proving the object exists and contains it);
-//!   only then does the attacker session returning the same marker prove
-//!   object-level access. No real user record is read.
+
 
 use crate::ctx::ToolCtx;
 use crate::registry::{Tool, ToolOutput};
@@ -16,16 +6,13 @@ use regex::Regex;
 use serde_json::json;
 use std::time::{Duration, Instant};
 
-/// Replace per-request anti-CSRF values so two otherwise identical bodies can
-/// be compared. Structural text is preserved.
 pub fn normalize_tokens(text: &str) -> String {
     let re = Regex::new(
         r#"(?i)(csrf[-_]?token|_token|authenticity_token|nonce|token)([^A-Za-z0-9]{1,6})([A-Za-z0-9+/=_\-]{8,})"#,
     )
     .expect("static regex");
     let out = re.replace_all(text, "$1$2<token>").to_string();
-    // Laravel puts `_token` in a hidden input with a quoted value; the regex
-    // above handles it, but a second pass covers `value="..." name="_token"`.
+
     let re2 =
         Regex::new(r#"(?i)(value=)(["'])[A-Za-z0-9+/=_\-]{16,}(["'])"#).expect("static regex");
     re2.replace_all(&out, "$1$2<token>$3").to_string()
@@ -197,11 +184,7 @@ impl Tool for SqliProbe {
             let false_url = inject(&url, &param, &format!("{value} AND 1=2"));
             let true_r = fetch(ctx, &true_url, "sqli_probe", None, None, timeout_ms).await?;
             let false_r = fetch(ctx, &false_url, "sqli_probe", None, None, timeout_ms).await?;
-            // Boolean verdict anchored to the baseline: TRUE must reproduce
-            // the baseline response and FALSE must differ from it. Comparing
-            // TRUE vs FALSE alone false-positives on literal-search params
-            // (e.g. WordPress ?s=), where both payloads are just new search
-            // strings returning different result sets.
+
             let baseline_stable = baseline_norm == normalize_tokens(&control_b.body);
             let boolean_diff = baseline_stable
                 && true_r.status == false_r.status
@@ -383,8 +366,6 @@ impl Tool for IdorProbe {
     }
 }
 
-/// A marked payload whose marker is URL-safe, so the server can echo the
-/// decoded value back and the tool still recognizes it after injection.
 const XSS_MARKER: &str = "LANTERN9f3a";
 
 fn looks_like_html(content_type: &str) -> bool {
@@ -396,9 +377,6 @@ fn looks_like_html(content_type: &str) -> bool {
         || ct.contains("text/plain")
 }
 
-/// The pure verdict for a reflected-XSS probe: the marker is in the body, the
-/// raw tag survives, nothing escaped it, and the response is a document type a
-/// browser would execute.
 pub fn xss_verdict(baseline: &str, probe: &str, content_type: &str) -> (bool, bool, bool) {
     let body = probe.to_ascii_lowercase();
     let reflected = probe.contains(XSS_MARKER);
@@ -495,7 +473,6 @@ impl Tool for XssProbe {
     }
 }
 
-/// Template payloads and the arithmetic result that proves evaluation.
 const SSTI_PAYLOADS: &[(&str, &str)] = &[
     ("{{7*7}}", "jinja/twig"),
     ("${7*7}", "freemarker/jsp"),
@@ -503,8 +480,6 @@ const SSTI_PAYLOADS: &[(&str, &str)] = &[
     ("<%= 7*7 %>", "erb/ejs"),
 ];
 
-/// A template engine evaluated the payload when the expected result appears and
-/// the raw payload does not (evaluation replaced it).
 pub fn ssti_evaluated(baseline: &str, probe: &str, payload: &str) -> bool {
     baseline.contains("49") == false && probe.contains("49") && !probe.contains(payload)
 }
@@ -734,9 +709,6 @@ fn host_of_url(url: &str) -> &str {
         .unwrap_or("")
 }
 
-/// Replace an existing query parameter or append it. No URL crate: the inputs
-/// are operator-supplied absolute URLs and this keeps the transformation
-/// inspectable.
 pub fn set_query_param(url: &str, key: &str, value: &str) -> String {
     let (base, fragment) = match url.split_once('#') {
         Some((b, f)) => (b, Some(f)),
@@ -786,8 +758,6 @@ pub fn set_query_param(url: &str, key: &str, value: &str) -> String {
     out
 }
 
-/// Did the authorization endpoint accept the test redirect URI? A 3xx whose
-/// Location points at the test host, or a body that reflects it, counts.
 pub fn redirect_uri_accepted(
     status: u16,
     location: Option<&str>,
@@ -828,9 +798,6 @@ fn attr_value(text: &str, name: &str) -> Option<String> {
     Some(rest[1..end].to_string())
 }
 
-/// Static checks on an IdP metadata document: whether assertions must be
-/// signed, whether authn requests must be signed, whether a signing key is
-/// published, and the entity id.
 pub fn analyze_saml_metadata(text: &str) -> SamlFindings {
     let lower = text.to_ascii_lowercase();
     SamlFindings {
@@ -973,6 +940,302 @@ impl Tool for SsoProbe {
                     "unknown sso_probe mode `{other}`; use oauth_redirect or saml_metadata"
                 ),
             }
+        })
+    }
+}
+
+pub struct CorsProbe;
+
+impl Tool for CorsProbe {
+    fn name(&self) -> &'static str {
+        "cors_probe"
+    }
+
+    fn description(&self) -> &'static str {
+        "CORS misconfiguration check: send a GET with a spoofed Origin and report \
+         whether Access-Control-Allow-Origin reflects it, and whether that \
+         reflection is combined with Access-Control-Allow-Credentials. Two \
+         requests: baseline with an in-scope origin, then the attacker origin."
+    }
+
+    fn parameters(&self) -> serde_json::Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "url": {"type": "string", "description": "in-scope http(s) URL"},
+                "origin": {"type": "string", "description": "attacker origin to test, default https://evil.example"},
+                "timeout_ms": {"type": "integer", "description": "per-request timeout, default 15000"}
+            },
+            "required": ["url"]
+        })
+    }
+
+    fn execute<'a>(
+        &'a self,
+        input: serde_json::Value,
+        ctx: &'a ToolCtx,
+    ) -> crate::exec::BoxFutureTool<'a, anyhow::Result<ToolOutput>> {
+        Box::pin(async move {
+            let url = super::str_field(&input, "url")?;
+            let authority = url.split("://").nth(1).unwrap_or(&url).split('/').next().unwrap_or("");
+            ctx.check_scope(authority)?;
+            let origin = super::opt_str_field(&input, "origin")
+                .unwrap_or_else(|| "https://evil.example".into());
+            let timeout_ms = super::opt_u64(&input, "timeout_ms", 15_000).clamp(2_000, 40_000);
+
+            let baseline = fetch(ctx, &url, "cors_probe", None, None, timeout_ms).await?;
+            let with = fetch(ctx, &url, "cors_probe", None, Some(&format!("Origin: {origin}")), timeout_ms).await?;
+
+            let mut req = ctx.http_no_redirect.get(&url).timeout(Duration::from_millis(timeout_ms));
+            req = req.header("Origin", &origin);
+            let response = req.send().await?;
+            let acao = response
+                .headers()
+                .get("access-control-allow-origin")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            let acac = response
+                .headers()
+                .get("access-control-allow-credentials")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            let status = response.status().as_u16();
+            let (_, _) = (baseline.status, with.status);
+            let reflects_origin = !acao.is_empty() && acao == origin;
+            let credentials = acac.eq_ignore_ascii_case("true");
+            let wildcard = acao == "*";
+            let verdict = if reflects_origin && credentials {
+                "reflects_origin_with_credentials"
+            } else if reflects_origin {
+                "reflects_origin"
+            } else if wildcard && credentials {
+                "wildcard_with_credentials"
+            } else if wildcard {
+                "wildcard"
+            } else {
+                "no_cors"
+            };
+            let summary = format!(
+                "CORS {url}: verdict={verdict} (acao={acao:?}, acac={acac:?})"
+            );
+            Ok(ToolOutput::ok(
+                summary,
+                json!({
+                    "url": url,
+                    "origin": origin,
+                    "status": status,
+                    "access_control_allow_origin": acao,
+                    "access_control_allow_credentials": acac,
+                    "reflects_origin": reflects_origin,
+                    "wildcard": wildcard,
+                    "credentials": credentials,
+                    "verdict": verdict,
+                    "traffic_ids": [baseline.traffic_id, with.traffic_id],
+                }),
+            ))
+        })
+    }
+}
+
+pub struct CrlfProbe;
+
+impl Tool for CrlfProbe {
+    fn name(&self) -> &'static str {
+        "crlf_probe"
+    }
+
+    fn description(&self) -> &'static str {
+        "CRLF / response-splitting check: baseline request, then the same request \
+         with CRLF + an injected header in one parameter. Reports split only when \
+         the injected header appears in the response headers rather than being \
+         echoed. Requires --offensive."
+    }
+
+    fn parameters(&self) -> serde_json::Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "url": {"type": "string", "description": "in-scope http(s) URL; use {inject} as the point or pass param"},
+                "param": {"type": "string", "description": "query parameter name, default q"},
+                "value": {"type": "string", "description": "baseline value, default test"},
+                "timeout_ms": {"type": "integer", "description": "per-request timeout, default 15000"}
+            },
+            "required": ["url"]
+        })
+    }
+
+    fn requires_offensive(&self) -> bool {
+        true
+    }
+
+    fn execute<'a>(
+        &'a self,
+        input: serde_json::Value,
+        ctx: &'a ToolCtx,
+    ) -> crate::exec::BoxFutureTool<'a, anyhow::Result<ToolOutput>> {
+        Box::pin(async move {
+            let url = super::str_field(&input, "url")?;
+            let authority = url.split("://").nth(1).unwrap_or(&url).split('/').next().unwrap_or("");
+            ctx.check_scope(authority)?;
+            let param = super::opt_str_field(&input, "param").unwrap_or_else(|| "q".into());
+            let value = super::opt_str_field(&input, "value").unwrap_or_else(|| "test".into());
+            let timeout_ms = super::opt_u64(&input, "timeout_ms", 15_000).clamp(2_000, 40_000);
+
+            let baseline_url = inject(&url, &param, &value);
+            let baseline = fetch(ctx, &baseline_url, "crlf_probe", None, None, timeout_ms).await?;
+            
+            let marker = "x-lantern-injected";
+            let payload = format!("{value}%0d%0a{marker}: yes");
+            let attack_url = inject(&url, &param, &payload);
+            let attack_resp = ctx
+                .http_no_redirect
+                .get(&attack_url)
+                .timeout(Duration::from_millis(timeout_ms))
+                .build()?;
+            let attack = ctx.send_http(attack_resp, false).await?;
+            let split = attack
+                .response
+                .headers()
+                .iter()
+                .any(|(k, _)| k.as_str().eq_ignore_ascii_case(marker));
+            let attack_status = attack.response.status().as_u16();
+            let (_, _) = (baseline.status, attack_status);
+            let summary = format!(
+                "CRLF {baseline_url}: split={split} (injected header `{marker}` {}, status {attack_status})",
+                if split { "appeared in response headers" } else { "not present" }
+            );
+            Ok(ToolOutput::ok(
+                summary,
+                json!({
+                    "url": url,
+                    "baseline_url": baseline_url,
+                    "attack_url": attack_url,
+                    "split": split,
+                    "injected_header": marker,
+                    "status": attack_status,
+                    "traffic_ids": [baseline.traffic_id],
+                }),
+            ))
+        })
+    }
+}
+
+pub struct XxeProbe;
+
+impl Tool for XxeProbe {
+    fn name(&self) -> &'static str {
+        "xxe_probe"
+    }
+
+    fn description(&self) -> &'static str {
+        "XML external-entity (XXE) check: POST a baseline XML body, then the same \
+         body with a DOCTYPE entity that expands to a unique canary. Reports \
+         `expanded` only when the canary appears in the response and the literal \
+         `&xxe;` does not. Reads no files, extracts nothing. Requires --offensive."
+    }
+
+    fn parameters(&self) -> serde_json::Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "url": {"type": "string", "description": "in-scope http(s) URL that accepts XML (POST)"},
+                "content_type": {"type": "string", "description": "default application/xml"},
+                "timeout_ms": {"type": "integer", "description": "per-request timeout, default 15000"}
+            },
+            "required": ["url"]
+        })
+    }
+
+    fn requires_offensive(&self) -> bool {
+        true
+    }
+
+    fn execute<'a>(
+        &'a self,
+        input: serde_json::Value,
+        ctx: &'a ToolCtx,
+    ) -> crate::exec::BoxFutureTool<'a, anyhow::Result<ToolOutput>> {
+        Box::pin(async move {
+            let url = super::str_field(&input, "url")?;
+            let authority = url.split("://").nth(1).unwrap_or(&url).split('/').next().unwrap_or("");
+            ctx.check_scope(authority)?;
+            let content_type = super::opt_str_field(&input, "content_type")
+                .unwrap_or_else(|| "application/xml".into());
+            if content_type.len() > 128
+                || !content_type
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || " /;=+-.".contains(c))
+            {
+                anyhow::bail!("invalid content_type");
+            }
+            let timeout_ms = super::opt_u64(&input, "timeout_ms", 15_000).clamp(2_000, 40_000);
+
+            let marker = "lantern-xxe-7f3a";
+            let baseline_body = "<?xml version=\"1.0\"?><data><name>x</name></data>".to_string();
+            let xxe_body = format!(
+                "<?xml version=\"1.0\"?><!DOCTYPE data [<!ENTITY xxe \"{marker}\">]><data><name>&xxe;</name></data>"
+            );
+
+            let send = |body: String| {
+                let url = url.clone();
+                let content_type = content_type.clone();
+                async move {
+                    let request = ctx
+                        .http_no_redirect
+                        .post(&url)
+                        .timeout(Duration::from_millis(timeout_ms))
+                        .header("Content-Type", &content_type)
+                        .body(body.clone())
+                        .build()?;
+                    let headers = crate::tools::headers_json(request.headers());
+                    let send = ctx.send_http(request, false).await?;
+                    let status = send.response.status().as_u16();
+                    let resp_headers = crate::tools::headers_json(send.response.headers());
+                    let (text, truncated) =
+                        crate::fetch::read_capped_text(send.response, 64 * 1024).await;
+                    let traffic_id = ctx
+                        .capture_http(
+                            "xxe_probe",
+                            "POST",
+                            &url,
+                            headers,
+                            &body,
+                            i64::from(status),
+                            resp_headers,
+                            &text,
+                            &content_type,
+                            truncated,
+                        )
+                        .ok()
+                        .flatten();
+                    anyhow::Ok((status, text, traffic_id))
+                }
+            };
+
+            let (base_status, base_text, base_tid) = send(baseline_body.clone()).await?;
+            let (xxe_status, xxe_text, xxe_tid) = send(xxe_body.clone()).await?;
+            let expanded = xxe_text.contains(marker) && !xxe_text.contains("&xxe;");
+            let summary = format!(
+                "XXE {url}: expanded={expanded} (baseline {base_status}, xxe {xxe_status}; canary {})",
+                if expanded { "present, entity expanded" } else { "absent" }
+            );
+            let _ = base_text;
+            Ok(ToolOutput::ok(
+                summary,
+                json!({
+                    "url": url,
+                    "expanded": expanded,
+                    "canary": marker,
+                    "baseline_status": base_status,
+                    "xxe_status": xxe_status,
+                    "baseline_body": baseline_body,
+                    "xxe_body": xxe_body,
+                    "traffic_ids": [base_tid, xxe_tid],
+                    "data_extracted": false,
+                }),
+            ))
         })
     }
 }
@@ -1367,6 +1630,96 @@ mod tests {
             .unwrap();
         assert_eq!(out.data["redirect_accepted"], false, "{}", out.summary);
         assert_eq!(out.data["status"], 400);
+    }
+
+    #[tokio::test]
+    async fn cors_probe_detects_reflection_with_credentials() {
+        let base = serve_raw(|request| {
+            if request.to_ascii_lowercase().contains("origin: https://evil.example") {
+                "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: https://evil.example\r\nAccess-Control-Allow-Credentials: true\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_string()
+            } else {
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_string()
+            }
+        })
+        .await;
+        let out = CorsProbe
+            .execute(json!({"url": format!("{base}/api")}), &super::super::test_ctx())
+            .await
+            .unwrap();
+        assert_eq!(out.data["reflects_origin"], true, "{}", out.summary);
+        assert_eq!(out.data["credentials"], true);
+        assert_eq!(out.data["verdict"], "reflects_origin_with_credentials");
+    }
+
+    #[tokio::test]
+    async fn cors_probe_reports_no_cors_when_origin_is_not_echoed() {
+        let base = serve_raw(|_| {
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_string()
+        })
+        .await;
+        let out = CorsProbe
+            .execute(json!({"url": format!("{base}/api")}), &super::super::test_ctx())
+            .await
+            .unwrap();
+        assert_eq!(out.data["verdict"], "no_cors", "{}", out.summary);
+        assert_eq!(out.data["reflects_origin"], false);
+    }
+
+    #[tokio::test]
+    async fn crlf_probe_detects_a_split_header_but_not_a_body_echo() {
+        
+        let base = serve_raw(|request| {
+            if request.contains("x-lantern-injected") {
+                "HTTP/1.1 200 OK\r\nx-lantern-injected: yes\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_string()
+            } else {
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_string()
+            }
+        })
+        .await;
+        let out = CrlfProbe
+            .execute(json!({"url": format!("{base}/?q=1")}), &super::super::test_ctx())
+            .await
+            .unwrap();
+        assert_eq!(out.data["split"], true, "{}", out.summary);
+
+        let base2 = serve(|request| {
+            if request.contains("x-lantern-injected") {
+                "x-lantern-injected: yes (echoed)".to_string()
+            } else {
+                "ok".to_string()
+            }
+        })
+        .await;
+        let out2 = CrlfProbe
+            .execute(json!({"url": format!("{base2}/?q=1")}), &super::super::test_ctx())
+            .await
+            .unwrap();
+        assert_eq!(out2.data["split"], false, "{}", out2.summary);
+    }
+
+    #[tokio::test]
+    async fn xxe_probe_reports_expansion_but_not_a_literal_entity_echo() {
+        
+        let base = serve_raw(|request| {
+            if request.contains("<!DOCTYPE") {
+                "HTTP/1.1 200 OK\r\nContent-Length: 40\r\nConnection: close\r\n\r\n<data><name>lantern-xxe-7f3a</name></data>".to_string()
+            } else {
+                "HTTP/1.1 200 OK\r\nContent-Length: 27\r\nConnection: close\r\n\r\n<data><name>x</name></data>".to_string()
+            }
+        })
+        .await;
+        let out = XxeProbe
+            .execute(json!({"url": format!("{base}/api")}), &super::super::test_ctx())
+            .await
+            .unwrap();
+        assert_eq!(out.data["expanded"], true, "{}", out.summary);
+
+        let base2 = serve(|_| "<data><name>&xxe;</name></data>".to_string()).await;
+        let out2 = XxeProbe
+            .execute(json!({"url": format!("{base2}/api")}), &super::super::test_ctx())
+            .await
+            .unwrap();
+        assert_eq!(out2.data["expanded"], false, "{}", out2.summary);
     }
 
     #[tokio::test]

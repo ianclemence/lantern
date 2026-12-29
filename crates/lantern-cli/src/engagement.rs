@@ -1,10 +1,4 @@
-//! Engagement state, scope import, recon inventory, report drafts, finding
-//! verification, metrics and the offline evaluation harness.
-//!
-//! This is the Rust port of the reference bundle's decision-support engine:
-//! deterministic, resumable, scope-aware, and usable without a model call.
-//! Active hunting stays in `lantern hunt`; everything here is safe to run on
-//! a laptop with no budget.
+
 
 use anyhow::{bail, Context, Result};
 use lantern_core::config::Config;
@@ -16,10 +10,6 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use crate::hunt;
-
-// ---------------------------------------------------------------------------
-// State
-// ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Asset {
@@ -110,7 +100,7 @@ pub fn init(config: &Config, name: &str, scope_text: &str) -> Result<()> {
         created: timeutil::now(),
         ..Default::default()
     };
-    // Fail closed on every declared asset.
+    
     let parsed = Scope::parse(&state.scope)?;
     for asset in &state.assets {
         if !parsed.allows(&asset.url) {
@@ -192,12 +182,6 @@ pub fn show(config: &Config, name: &str) -> Result<()> {
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Scope parsing
-// ---------------------------------------------------------------------------
-
-/// Normalize a scope document. JSON arrays/objects and free text are both
-/// accepted; anything ambiguous is refused rather than guessed.
 pub fn parse_scope(text: &str) -> Result<(String, Vec<String>)> {
     let trimmed = text.trim();
     let (ins, outs) = if trimmed.starts_with('[') || trimmed.starts_with('{') {
@@ -312,12 +296,6 @@ pub fn scope_import(config: &Config, file: &Path, name: Option<&str>) -> Result<
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Recon inventory
-// ---------------------------------------------------------------------------
-
-/// Build an inventory from a manifest. Live mode performs one bounded HTTP
-/// GET per URL; there is no crawling, brute force or active testing here.
 pub async fn recon(config: &Config, name: &str, manifest: &Path, live: bool) -> Result<()> {
     let text = std::fs::read_to_string(manifest)
         .with_context(|| format!("reading {}", manifest.display()))?;
@@ -479,10 +457,6 @@ fn extract_title(body: &str) -> Option<String> {
     (!title.is_empty()).then(|| title.chars().take(120).collect())
 }
 
-// ---------------------------------------------------------------------------
-// Report draft / verification / metrics
-// ---------------------------------------------------------------------------
-
 pub fn report_draft(config: &Config, name: &str) -> Result<()> {
     let s = load(config, name)?;
     let mut classes = BTreeSet::new();
@@ -555,8 +529,6 @@ fn severity_rank(s: Option<&str>) -> u8 {
     }
 }
 
-/// Adversarial verification of a findings document: the triage gate, scope,
-/// evidence quality and duplicate fingerprints, all deterministic.
 pub fn verify_findings(
     config: &Config,
     file: &Path,
@@ -708,10 +680,6 @@ pub fn metrics(config: &Config, name: &str) -> Result<()> {
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Secret scanning, chaining and offline evaluation
-// ---------------------------------------------------------------------------
-
 const SECRET_MARKERS: &[(&str, &str)] = &[
     ("AWS access key", "AKIA"),
     ("Google API key", "AIza"),
@@ -768,7 +736,6 @@ fn redact(value: &str) -> String {
     }
 }
 
-/// Order findings into a chain by severity, then print each dependency.
 pub fn chain(file: &Path) -> Result<()> {
     let text =
         std::fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))?;
@@ -811,8 +778,6 @@ pub fn chain(file: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Deterministic offline evaluation: does the classifier map the known-safe
-/// and known-vulnerable fixtures to the right class?
 pub fn eval(json: bool) -> Result<()> {
     let cases: Value = serde_json::from_str(lantern_skills::EVAL_FP_CASES)
         .context("parsing the evaluation fixtures")?;
@@ -853,7 +818,6 @@ pub fn eval(json: bool) -> Result<()> {
         );
     }
 
-    // The gate must fail an empty candidate and pass a complete one.
     let empty = lantern_skills::triage::triage(&json!({}));
     let complete = lantern_skills::triage::triage(&json!({
         "boundary": "anonymous reaches tenant data",
@@ -884,10 +848,6 @@ pub fn eval(json: bool) -> Result<()> {
     }
     Ok(())
 }
-
-// ---------------------------------------------------------------------------
-// HackerOne program scope and local duplicate-pattern search
-// ---------------------------------------------------------------------------
 
 pub async fn intel_program(program: &str) -> Result<()> {
     let user = std::env::var("HACKERONE_API_USERNAME").unwrap_or_default();
@@ -931,7 +891,6 @@ pub async fn intel_program(program: &str) -> Result<()> {
     Ok(())
 }
 
-/// Search the embedded skill corpus for a pattern already seen elsewhere.
 pub fn intel_duplicates(query: &str) -> Result<()> {
     let q = query.to_ascii_lowercase();
     if q.trim().is_empty() {

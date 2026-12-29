@@ -1,5 +1,4 @@
-//! Device profiling: the numbers that drive every sizing decision in Lantern.
-//! Purely read-only; used by `lantern doctor` and logged at startup.
+
 
 use crate::budget::FsStat;
 use std::path::Path;
@@ -34,10 +33,6 @@ fn read_first(path: &Path) -> Option<String> {
         .map(|s| s.trim().to_string())
 }
 
-/// CPU vendors this profile is willing to quote back. Anything else in the
-/// `Model` line of `/proc/cpuinfo` describes the *board* rather than the CPU,
-/// and the board is not what a device profile is about: those hosts get the
-/// neutral "N cores, arch" line instead.
 const CPU_VENDORS: &[&str] = &[
     "intel",
     "amd",
@@ -88,8 +83,6 @@ fn proc_meminfo() -> MemInfo {
     m
 }
 
-/// The CPU as reported by `/proc/cpuinfo`, or an empty string when the only
-/// thing the kernel will say is the board's own name - that is withheld.
 fn cpu_model() -> String {
     let Ok(text) = std::fs::read_to_string("/proc/cpuinfo") else {
         return String::new();
@@ -120,10 +113,6 @@ fn os_pretty() -> String {
     "unknown".into()
 }
 
-/// The display controller is display-only: there is no compute device here.
-/// Detection is intentionally conservative - if we cannot positively identify a
-/// usable accelerator we report none, so nothing downstream assumes one exists.
-/// Device-tree node names are deliberately left out: they identify the board.
 fn gpu_summary() -> String {
     if std::path::Path::new("/dev/nvidia0").exists()
         || std::path::Path::new("/dev/nvidiactl").exists()
@@ -142,17 +131,12 @@ fn gpu_summary() -> String {
     }
 }
 
-/// Kernel release without the packaging tags: the part after `+` is the
-/// distro's local build, and a vendor suffix can name the board.
 fn kernel_release() -> String {
     let raw =
         read_first(Path::new("/proc/sys/kernel/osrelease")).unwrap_or_else(|| "unknown".into());
     kernel_release_of(&raw)
 }
 
-/// Reduce a kernel release string to the version proper: digits and dots only,
-/// so everything a distribution appends to it (build tags, local flavour
-/// names) describes *its* build of the kernel rather than the host.
 fn kernel_release_of(raw: &str) -> String {
     let raw = raw.trim();
     if raw == "unknown" {
@@ -178,8 +162,7 @@ fn kernel_release_of(raw: &str) -> String {
 }
 
 fn libc_version() -> String {
-    // glibc reports itself via gnu_get_libc_version; avoid a libc dependency by
-    // parsing the loader's banner when available, else fall back to ldd.
+
     if let Ok(out) = std::process::Command::new("ldd").arg("--version").output() {
         let text = String::from_utf8_lossy(&out.stdout);
         if let Some(first) = text.lines().next() {
@@ -196,8 +179,7 @@ impl DeviceProfile {
             free_bytes: 0,
         });
         let arch = std::env::consts::ARCH.to_string();
-        // No discrete GPU + <=8 cores + <=8 GiB RAM means local generation is a
-        // poor trade: we only enable it when there is real headroom.
+
         let mem = proc_meminfo();
         let local_llm_possible = mem.total_bytes >= 16 * 1024 * 1024 * 1024;
 
@@ -221,8 +203,6 @@ impl DeviceProfile {
         }
     }
 
-    /// Honest answer for `lantern doctor`: external API is the only generation
-    /// path unless the host grows a real accelerator.
     pub fn inference_summary(&self) -> String {
         if self.local_llm_possible {
             "local inference feasible (>=16 GiB RAM)".to_string()
@@ -236,8 +216,6 @@ impl DeviceProfile {
         }
     }
 
-    /// Device-sized concurrency: leave at least 1.5 GiB for the OS and the
-    /// embedding model, then allow 192 MiB per task.
     pub fn recommended_concurrency(&self, task_ram_bytes: u64) -> usize {
         let reserve = 1_536 * 1024 * 1024u64;
         let usable = self.mem.available_bytes.saturating_sub(reserve);
@@ -256,7 +234,7 @@ fn probe_fs_type(root: &Path) -> String {
         if libc::statfs(c.as_ptr(), &mut st) != 0 {
             return "unknown".into();
         }
-        // Linux filesystem magics (include/uapi/linux/magic.h).
+        
         match st.f_type as u64 {
             0x0000_ef53 => "ext4".into(),
             0x9123_683e => "btrfs".into(),
@@ -305,7 +283,7 @@ mod tests {
     #[test]
     fn the_profile_reports_only_what_it_is_about() {
         let p = DeviceProfile::detect(Path::new("/"));
-        // CPU: either withheld (this host only knows its board) or a vendor.
+        
         if !p.cpu_model.is_empty() {
             assert!(
                 names_a_cpu(&p.cpu_model),
@@ -313,14 +291,14 @@ mod tests {
                 p.cpu_model
             );
         }
-        // Kernel: digits and dots, so no packaging tag can survive.
+        
         assert!(!p.kernel.contains('+'), "packaging tag kept: {}", p.kernel);
         assert!(
             p.kernel.chars().all(|c| c.is_ascii_digit() || c == '.'),
             "not a plain version: {}",
             p.kernel
         );
-        // GPU: a status line, never a device path.
+        
         assert!(!p.gpu.contains('/'), "path leaked: {}", p.gpu);
         assert!(
             !p.inference_summary().contains('/'),
@@ -339,8 +317,7 @@ mod tests {
 mod version_tests {
     #[test]
     fn kernel_version_drops_every_packaging_tag() {
-        // The three shapes seen in the wild: distro build tag, flavour suffix,
-        // and a plain version.
+
         for (raw, want) in [
             ("6.18.50+rpt-local", "6.18.50"),
             ("6.1.0-21-amd64", "6.1.0"),

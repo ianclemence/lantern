@@ -1,0 +1,595 @@
+{
+ "version": 1,
+ "total_fields": 136,
+ "categories": [
+  {
+   "name": "Location and language",
+   "fields": [
+    {
+     "id": 1,
+     "name": "system_language"
+    },
+    {
+     "id": 2,
+     "name": "system_country_region"
+    },
+    {
+     "id": 3,
+     "name": "system_timezone"
+    },
+    {
+     "id": 4,
+     "name": "ntp_sync_config"
+    }
+   ]
+  },
+  {
+   "name": "Unique device identifiers",
+   "fields": [
+    {
+     "id": 5,
+     "name": "machine_guid"
+    },
+    {
+     "id": 6,
+     "name": "sqm_machine_id"
+    },
+    {
+     "id": 7,
+     "name": "windows_product_id"
+    },
+    {
+     "id": 8,
+     "name": "os_install_date"
+    },
+    {
+     "id": 9,
+     "name": "hardware_profile_guid"
+    },
+    {
+     "id": 10,
+     "name": "boot_id"
+    },
+    {
+     "id": 11,
+     "name": "tpm_endorsement_pubkey"
+    },
+    {
+     "id": 12,
+     "name": "tpm_storage_root_pubkey"
+    },
+    {
+     "id": 13,
+     "name": "local_persistent_random_id"
+    },
+    {
+     "id": 14,
+     "name": "hardware_key_pubkey_signature"
+    }
+   ]
+  },
+  {
+   "name": "Computer hardware information",
+   "fields": [
+    {
+     "id": 15,
+     "name": "cpu_model"
+    },
+    {
+     "id": 16,
+     "name": "cpu_architecture"
+    },
+    {
+     "id": 17,
+     "name": "cpu_core_count"
+    },
+    {
+     "id": 18,
+     "name": "cpu_revision"
+    },
+    {
+     "id": 19,
+     "name": "cpu_topology"
+    },
+    {
+     "id": 20,
+     "name": "memory_capacity"
+    },
+    {
+     "id": 21,
+     "name": "gpu_vendor"
+    },
+    {
+     "id": 22,
+     "name": "gpu_device_id"
+    },
+    {
+     "id": 23,
+     "name": "gpu_driver_version"
+    },
+    {
+     "id": 24,
+     "name": "disk_model"
+    },
+    {
+     "id": 25,
+     "name": "home_dir_disk_capacity"
+    },
+    {
+     "id": 26,
+     "name": "motherboard_info"
+    },
+    {
+     "id": 27,
+     "name": "bios_vendor"
+    },
+    {
+     "id": 28,
+     "name": "bios_model"
+    },
+    {
+     "id": 29,
+     "name": "acpi_firmware_info"
+    },
+    {
+     "id": 30,
+     "name": "smbios_firmware_info"
+    },
+    {
+     "id": 31,
+     "name": "display_parameters"
+    },
+    {
+     "id": 32,
+     "name": "audio_device_info"
+    }
+   ]
+  },
+  {
+   "name": "Network and proxy information",
+   "fields": [
+    {
+     "id": 33,
+     "name": "network_interfaces"
+    },
+    {
+     "id": 34,
+     "name": "local_ip_table"
+    },
+    {
+     "id": 35,
+     "name": "listening_tcp_ports"
+    },
+    {
+     "id": 36,
+     "name": "dns_config"
+    },
+    {
+     "id": 37,
+     "name": "system_proxy_settings"
+    },
+    {
+     "id": 38,
+     "name": "proxy_resolution_results"
+    },
+    {
+     "id": 39,
+     "name": "clash_proxy_characteristics"
+    },
+    {
+     "id": 40,
+     "name": "singbox_proxy_characteristics"
+    },
+    {
+     "id": 41,
+     "name": "system_tls_cert_env"
+    },
+    {
+     "id": 42,
+     "name": "nonpublic_root_certs_present"
+    },
+    {
+     "id": 43,
+     "name": "hosts_file_domain_overrides"
+    },
+    {
+     "id": 44,
+     "name": "rdp_service_status"
+    },
+    {
+     "id": 45,
+     "name": "ssh_service_status"
+    },
+    {
+     "id": 46,
+     "name": "domain_join_status"
+    },
+    {
+     "id": 47,
+     "name": "azure_ad_join_status"
+    }
+   ]
+  },
+  {
+   "name": "User activity",
+   "fields": [
+    {
+     "id": 48,
+     "name": "keyboard_actions_5s"
+    },
+    {
+     "id": 49,
+     "name": "mouse_actions_5s"
+    },
+    {
+     "id": 50,
+     "name": "computer_uptime"
+    },
+    {
+     "id": 51,
+     "name": "computer_idle_time_categories"
+    },
+    {
+     "id": 52,
+     "name": "screen_locked_now"
+    },
+    {
+     "id": 53,
+     "name": "on_battery_power"
+    },
+    {
+     "id": 54,
+     "name": "session_is_remote"
+    },
+    {
+     "id": 55,
+     "name": "windows_session_type"
+    },
+    {
+     "id": 56,
+     "name": "local_username"
+    },
+    {
+     "id": 57,
+     "name": "administrator_username"
+    },
+    {
+     "id": 58,
+     "name": "system_env_variables"
+    },
+    {
+     "id": 59,
+     "name": "current_user_privileges"
+    },
+    {
+     "id": 60,
+     "name": "user_permission_groups"
+    }
+   ]
+  },
+  {
+   "name": "Windows system and security status",
+   "fields": [
+    {
+     "id": 61,
+     "name": "os_version"
+    },
+    {
+     "id": 62,
+     "name": "os_build_number"
+    },
+    {
+     "id": 63,
+     "name": "windows_activated"
+    },
+    {
+     "id": 64,
+     "name": "windows_license_status"
+    },
+    {
+     "id": 65,
+     "name": "kms_activation_info"
+    },
+    {
+     "id": 66,
+     "name": "windows_developer_mode"
+    },
+    {
+     "id": 67,
+     "name": "windows_insider_status"
+    },
+    {
+     "id": 68,
+     "name": "secure_boot_status"
+    },
+    {
+     "id": 69,
+     "name": "tpm_chip_status"
+    },
+    {
+     "id": 70,
+     "name": "bitlocker_status"
+    },
+    {
+     "id": 71,
+     "name": "defender_service_status"
+    },
+    {
+     "id": 72,
+     "name": "defender_realtime_status"
+    },
+    {
+     "id": 73,
+     "name": "defender_tamper_status"
+    },
+    {
+     "id": 74,
+     "name": "defender_signature_status"
+    },
+    {
+     "id": 75,
+     "name": "third_party_security_software"
+    },
+    {
+     "id": 76,
+     "name": "security_center_providers"
+    },
+    {
+     "id": 77,
+     "name": "code_integrity_policy"
+    },
+    {
+     "id": 78,
+     "name": "test_signing_status"
+    }
+   ]
+  },
+  {
+   "name": "Virtual machine and cloud server environments",
+   "fields": [
+    {
+     "id": 79,
+     "name": "vmware_characteristics"
+    },
+    {
+     "id": 80,
+     "name": "virtualbox_characteristics"
+    },
+    {
+     "id": 81,
+     "name": "qemu_characteristics"
+    },
+    {
+     "id": 82,
+     "name": "parallels_characteristics"
+    },
+    {
+     "id": 83,
+     "name": "xen_characteristics"
+    },
+    {
+     "id": 84,
+     "name": "aws_cloud_characteristics"
+    },
+    {
+     "id": 85,
+     "name": "gcp_cloud_characteristics"
+    },
+    {
+     "id": 86,
+     "name": "azure_cloud_characteristics"
+    },
+    {
+     "id": 87,
+     "name": "hypervisor_virtualization_flags"
+    },
+    {
+     "id": 88,
+     "name": "sandbox_runtime_characteristics"
+    }
+   ]
+  },
+  {
+   "name": "Client and runtime environment",
+   "fields": [
+    {
+     "id": 89,
+     "name": "client_version"
+    },
+    {
+     "id": 90,
+     "name": "client_install_channel"
+    },
+    {
+     "id": 91,
+     "name": "client_build_age"
+    },
+    {
+     "id": 92,
+     "name": "client_startup_time"
+    },
+    {
+     "id": 93,
+     "name": "autostart_with_system"
+    },
+    {
+     "id": 94,
+     "name": "runs_as_administrator"
+    },
+    {
+     "id": 95,
+     "name": "gpu_hardware_acceleration"
+    },
+    {
+     "id": 96,
+     "name": "developer_tools_enabled"
+    },
+    {
+     "id": 97,
+     "name": "debugger_present"
+    },
+    {
+     "id": 98,
+     "name": "startup_command_line_args"
+    },
+    {
+     "id": 99,
+     "name": "loaded_dll_modules"
+    },
+    {
+     "id": 100,
+     "name": "client_data_dir_path"
+    },
+    {
+     "id": 101,
+     "name": "nondefault_data_dir"
+    },
+    {
+     "id": 102,
+     "name": "local_secure_storage_method"
+    },
+    {
+     "id": 103,
+     "name": "nodejs_version"
+    },
+    {
+     "id": 104,
+     "name": "electron_version"
+    },
+    {
+     "id": 105,
+     "name": "code_injection_characteristics"
+    },
+    {
+     "id": 106,
+     "name": "hooking_tool_characteristics"
+    },
+    {
+     "id": 107,
+     "name": "headless_execution_characteristics"
+    },
+    {
+     "id": 108,
+     "name": "network_redirection_tool_characteristics"
+    },
+    {
+     "id": 109,
+     "name": "time_spoofing_tool_characteristics"
+    }
+   ]
+  },
+  {
+   "name": "CLI",
+   "fields": [
+    {
+     "id": 110,
+     "name": "cli_device_id"
+    },
+    {
+     "id": 111,
+     "name": "cli_account_id"
+    },
+    {
+     "id": 112,
+     "name": "cli_session_id"
+    },
+    {
+     "id": 113,
+     "name": "login_email_conditional"
+    },
+    {
+     "id": 114,
+     "name": "subscription_type"
+    },
+    {
+     "id": 115,
+     "name": "current_working_dir_path"
+    },
+    {
+     "id": 116,
+     "name": "shell_type"
+    },
+    {
+     "id": 117,
+     "name": "terminal_type"
+    },
+    {
+     "id": 118,
+     "name": "package_manager"
+    },
+    {
+     "id": 119,
+     "name": "process_cpu_usage"
+    },
+    {
+     "id": 120,
+     "name": "process_memory_usage"
+    },
+    {
+     "id": 121,
+     "name": "git_branch"
+    },
+    {
+     "id": 122,
+     "name": "git_username"
+    },
+    {
+     "id": 123,
+     "name": "git_changed_files"
+    },
+    {
+     "id": 124,
+     "name": "git_recent_commits"
+    },
+    {
+     "id": 125,
+     "name": "git_current_commit_info"
+    },
+    {
+     "id": 126,
+     "name": "git_repo_url_hash"
+    },
+    {
+     "id": 127,
+     "name": "custom_service_domain"
+    },
+    {
+     "id": 128,
+     "name": "gateway_software_type"
+    },
+    {
+     "id": 129,
+     "name": "scheduled_tasks"
+    },
+    {
+     "id": 130,
+     "name": "startup_items"
+    },
+    {
+     "id": 131,
+     "name": "cron_jobs"
+    },
+    {
+     "id": 132,
+     "name": "installed_services"
+    },
+    {
+     "id": 133,
+     "name": "firewall_profile_status"
+    },
+    {
+     "id": 134,
+     "name": "established_outbound_connections"
+    },
+    {
+     "id": 135,
+     "name": "clipboard_manager_present"
+    },
+    {
+     "id": 136,
+     "name": "recent_interactive_logins"
+    }
+   ]
+  }
+ ]
+}
