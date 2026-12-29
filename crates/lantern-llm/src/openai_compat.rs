@@ -1,8 +1,8 @@
 
 
 use crate::provider::{
-    BoxFuture, ChatProvider, ChatReply, Effort, Message, Role, StreamEvent, StreamSink, ToolCall,
-    Usage,
+    BoxFuture, ChatProvider, ChatReply, ChatRequest, Effort, Message, Role, StreamEvent, StreamSink,
+    ToolCall, Usage,
 };
 use anyhow::{anyhow, bail, Context};
 use serde::{Deserialize, Serialize};
@@ -304,18 +304,57 @@ impl OpenAiCompat {
         let mut attempt = 0u32;
         loop {
             attempt += 1;
-            let resp = self
+            let resp = match self
                 .client
                 .post(&url)
                 .bearer_auth(&self.api_key)
                 .json(body)
                 .send()
                 .await
-                .with_context(|| format!("POST {url}"))?;
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    if attempt <= self.retries {
+                        let delay =
+                            Duration::from_millis(400 * u64::from(attempt) * u64::from(attempt));
+                        tracing::warn!(
+                            attempt,
+                            delay_ms = delay.as_millis() as u64,
+                            error = %e,
+                            "llm stream connection failed before a response, retrying"
+                        );
+                        tokio::time::sleep(delay).await;
+                        continue;
+                    }
+                    return Err(e).with_context(|| format!("POST {url}"));
+                }
+            };
 
             let status = resp.status();
             if status.is_success() {
-                return crate::fetch::read_sse_lines(resp, 16 * 1024 * 1024, on_line).await;
+                let mut lines_seen = 0usize;
+                let mut counted = |line: &str| {
+                    lines_seen += 1;
+                    on_line(line);
+                };
+                match crate::fetch::read_sse_lines(resp, 16 * 1024 * 1024, &mut counted).await {
+                    Ok(()) => return Ok(()),
+                    Err(e) => {
+                        if lines_seen == 0 && attempt <= self.retries {
+                            let delay =
+                                Duration::from_millis(400 * u64::from(attempt) * u64::from(attempt));
+                            tracing::warn!(
+                                attempt,
+                                delay_ms = delay.as_millis() as u64,
+                                error = %e,
+                                "stream produced no usable lines before failing, retrying"
+                            );
+                            tokio::time::sleep(delay).await;
+                            continue;
+                        }
+                        return Err(e);
+                    }
+                }
             }
 
             let text = crate::fetch::read_capped_text(resp, 64 * 1024).await;
@@ -684,6 +723,58 @@ mod tests {
         let kept = Message::assistant_from(&assistant);
         assert_eq!(kept.reasoning_content.as_deref(), Some("thinking text"));
         assert_eq!(kept.tool_calls.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_stream_that_resets_before_any_line_is_retried() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+        let server = tokio::spawn(async move {
+            let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\ndata: n\n";
+            let body_resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                sse.len(),
+                sse
+            );
+            let mut first = true;
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 8192];
+                let _ = sock.read(&mut buf).await;
+                if first {
+                    first = false;
+                    drop(sock);
+                } else {
+                    let _ = sock.write_all(body_resp.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                }
+            }
+        });
+
+        let provider = OpenAiCompat::new(
+            format!("http://127.0.0.1:{port}"),
+            "test-model",
+            "test-key",
+            Duration::from_secs(10),
+        )
+        .unwrap();
+        let seen: std::sync::Arc<std::sync::Mutex<Vec<StreamEvent>>> = Default::default();
+        let sink: StreamSink = {
+            let seen = seen.clone();
+            std::sync::Arc::new(move |ev| seen.lock().unwrap().push(ev))
+        };
+        let reply = provider
+            .chat_stream(ChatRequest::new(vec![Message::user("hi")]), sink)
+            .await
+            .expect("a reset before any SSE line must be retried, not fatal");
+        server.abort();
+        assert_eq!(reply.message.content, "hello", "{:?}", reply.message.content);
+        assert!(reply.message.tool_calls.is_empty());
     }
 
     #[test]
