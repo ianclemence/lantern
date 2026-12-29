@@ -138,13 +138,19 @@ impl Scope {
 
         let labels: Vec<&str> = bare.split('.').collect();
         if labels.len() >= 2 {
-            for drop in 1..labels.len() {
+            for drop in 1..labels.len().min(3) {
                 let suffix = labels[drop..].join(".");
                 let dropped = &labels[..drop];
-                let metadata_shape = dropped.iter().all(|l| l.starts_with('_'))
-                    || (dropped.len() == 2 && dropped.iter().any(|l| l.starts_with('_')));
+                let metadata_shape = match dropped {
+                    [one] => matches!(
+                        *one,
+                        "_dmarc" | "_domainkey" | "_mta-sts" | "_smtp-tlsrpt" | "_acme-challenge"
+                    ),
+                    [selector, dk] => *dk == "_domainkey",
+                    _ => false,
+                };
                 if !metadata_shape {
-                    break;
+                    continue;
                 }
                 for e in &self.entries {
                     if let ScopeEntry::Host(h) = e {
@@ -152,9 +158,6 @@ impl Scope {
                             return true;
                         }
                     }
-                }
-                if !dropped.iter().all(|l| l.starts_with('_')) {
-                    break;
                 }
             }
         }
@@ -380,9 +383,19 @@ mod tests {
     fn dns_metadata_labels_stay_in_scope() {
         let s = Scope::parse("azaniabank.co.tz").unwrap();
         assert!(s.allows("_dmarc.azaniabank.co.tz"));
-        assert!(s.allows("_domainkey.sel.azaniabank.co.tz"));
+        assert!(s.allows("sel._domainkey.azaniabank.co.tz"));
+        assert!(s.allows("_domainkey.azaniabank.co.tz"));
+        assert!(s.allows("_mta-sts.azaniabank.co.tz"));
+        assert!(s.allows("_smtp-tlsrpt.azaniabank.co.tz"));
+        assert!(s.allows("_acme-challenge.azaniabank.co.tz"));
         assert!(s.allows("azaniabank.co.tz"));
         assert!(!s.allows("dmarc.azaniabank.co.tz"));
         assert!(!s.allows("evil.azaniabank.co.tz"));
+        assert!(
+            !s.allows("_foo.evil.azaniabank.co.tz"),
+            "an underscore label must not smuggle an arbitrary subdomain past scope"
+        );
+        assert!(!s.allows("_x._y.azaniabank.co.tz"));
+        assert!(!s.allows("sel._domainkey.evil.azaniabank.co.tz"));
     }
 }
