@@ -47,6 +47,15 @@ pub struct Args {
 const TRAIL_CAP: usize = 14;
 
 const ENTRY_CAP: usize = 400;
+const ARCHIVE_CAP: usize = 2_000;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct TranscriptFile {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    archived: Vec<Entry>,
+    #[serde(default)]
+    entries: Vec<Entry>,
+}
 
 const MAX_PROMPT_BYTES: usize = 128 * 1024;
 
@@ -1505,6 +1514,7 @@ struct Ui {
     composer: Composer,
     palette_sel: usize,
     entries: Vec<Entry>,
+    archived: Vec<Entry>,
     trail: Vec<String>,
     scroll: usize,
     follow: bool,
@@ -1616,6 +1626,7 @@ impl Ui {
             composer: Composer::default(),
             palette_sel: 0,
             entries: Vec::new(),
+            archived: Vec::new(),
             trail: Vec::new(),
             scroll: 0,
             follow: true,
@@ -1689,10 +1700,17 @@ impl Ui {
 
     fn push(&mut self, kind: Kind, text: impl Into<String>) {
         self.entries.push(Entry::new(kind, text));
-        while self.entries.len() > ENTRY_CAP {
-            self.entries.remove(0);
-        }
+        self.trim_entries();
+    }
 
+    fn trim_entries(&mut self) {
+        while self.entries.len() > ENTRY_CAP {
+            let evicted = self.entries.remove(0);
+            self.archived.push(evicted);
+            while self.archived.len() > ARCHIVE_CAP {
+                self.archived.remove(0);
+            }
+        }
     }
 
     fn notice(&mut self, text: impl Into<String>) {
@@ -1721,9 +1739,7 @@ impl Ui {
 
     fn push_stream_entry(&mut self, kind: Kind, text: String) {
         self.entries.push(Entry::new(kind, text));
-        while self.entries.len() > ENTRY_CAP {
-            self.entries.remove(0);
-        }
+        self.trim_entries();
     }
 
     fn stream_text(&mut self, role: &str, text: &str) {
@@ -2080,9 +2096,7 @@ impl Ui {
                 entry.tag = Some("delta".into());
                 entry.meta.tool = Some(name.to_string());
                 self.entries.push(entry);
-                while self.entries.len() > ENTRY_CAP {
-                    self.entries.remove(0);
-                }
+                self.trim_entries();
             }
         }
     }
@@ -2106,9 +2120,7 @@ impl Ui {
             return;
         }
         self.entries.push(Entry::running(Kind::Tool, text));
-        while self.entries.len() > ENTRY_CAP {
-            self.entries.remove(0);
-        }
+        self.trim_entries();
     }
 
     fn tool_finished(&mut self, name: &str, text: impl Into<String>, ok: bool) {
@@ -2124,16 +2136,12 @@ impl Ui {
         entry.status = if ok { Status::Done } else { Status::Failed };
         let _ = name;
         self.entries.push(entry);
-        while self.entries.len() > ENTRY_CAP {
-            self.entries.remove(0);
-        }
+        self.trim_entries();
     }
 
     fn push_entry(&mut self, entry: Entry) {
         self.entries.push(entry);
-        while self.entries.len() > ENTRY_CAP {
-            self.entries.remove(0);
-        }
+        self.trim_entries();
     }
 
     fn auto_event(&mut self, label: &str, text: &str, ok: bool) {
@@ -2517,9 +2525,7 @@ impl Ui {
                     );
                     entry.tag = Some("delta".into());
                     self.entries.push(entry);
-                    while self.entries.len() > ENTRY_CAP {
-                        self.entries.remove(0);
-                    }
+                    self.trim_entries();
                 }
             }
             ProgressEvent::Compaction { started } => {
@@ -3249,7 +3255,11 @@ fn save_session(ui: &mut Ui) {
     row.offensive = ui.session.offensive;
     row.dry_run = ui.session.dry_run;
     row.steps = ui.session.steps;
-    row.transcript = serde_json::to_string(&ui.entries).unwrap_or_else(|_| "[]".into());
+    let file = TranscriptFile {
+        archived: ui.archived.clone(),
+        entries: ui.entries.clone(),
+    };
+    row.transcript = serde_json::to_string(&file).unwrap_or_else(|_| "[]".into());
     if let Err(e) = ui.db.update_session(&row) {
         tracing::warn!(error = %e, "could not save chat session");
     }
@@ -3306,11 +3316,18 @@ fn session_with_overrides(mut row: SessionRow, session: &Session) -> SessionRow 
 
 fn apply_row(ui: &mut Ui, row: SessionRow) {
     ui.session = config_from_row(&row);
-    ui.entries = serde_json::from_str(&row.transcript).unwrap_or_default();
+    let parsed: Result<TranscriptFile, _> = serde_json::from_str(&row.transcript);
+    let (archived, mut entries) = match parsed {
+        Ok(tf) => (tf.archived, tf.entries),
+        Err(_) => (
+            Vec::new(),
+            serde_json::from_str::<Vec<Entry>>(&row.transcript).unwrap_or_default(),
+        ),
+    };
+    ui.archived = archived;
+    ui.entries = entries;
     ui.wrap_cache = None;
-    while ui.entries.len() > ENTRY_CAP {
-        ui.entries.remove(0);
-    }
+    ui.trim_entries();
     ui.session_row = row;
     ui.session_picker = None;
     ui.follow = true;
@@ -7036,7 +7053,17 @@ fn ui_loop(
     ui.canary = canary;
     ui.test_accounts = test_accounts;
     ui.tenants = tenants;
-    ui.entries = serde_json::from_str(&ui.session_row.transcript).unwrap_or_default();
+    let parsed: Result<TranscriptFile, _> = serde_json::from_str(&ui.session_row.transcript);
+    let (archived, entries) = match parsed {
+        Ok(tf) => (tf.archived, tf.entries),
+        Err(_) => (
+            Vec::new(),
+            serde_json::from_str::<Vec<Entry>>(&ui.session_row.transcript).unwrap_or_default(),
+        ),
+    };
+    ui.archived = archived;
+    ui.entries = entries;
+    ui.trim_entries();
     if ui.entries.is_empty() {
         ui.push(Kind::Assistant, welcome_text());
     }
@@ -8376,9 +8403,53 @@ mod tests {
         save_session(&mut ui);
         let saved = ui.db.get_session(&ui.session_row.id).unwrap().unwrap();
         assert_eq!(saved.target.as_deref(), Some("example.com"));
-        let entries: Vec<Entry> = serde_json::from_str(&saved.transcript).unwrap();
-        assert_eq!(entries.len(), 2);
-        assert_eq!(entries[0].text, "check TLS");
+        let tf: TranscriptFile = serde_json::from_str(&saved.transcript).unwrap();
+        assert_eq!(tf.entries.len(), 2);
+        assert_eq!(tf.entries[0].text, "check TLS");
+    }
+
+    #[test]
+    fn evicted_transcript_history_survives_save_and_load() {
+        let mut ui = test_ui();
+        ui.entries.clear();
+        ui.archived.clear();
+        for i in 0..(ENTRY_CAP + 25) {
+            ui.push(Kind::User, format!("entry-{i}"));
+        }
+        assert_eq!(ui.entries.len(), ENTRY_CAP);
+        assert_eq!(ui.archived.len(), 25);
+        assert_eq!(ui.archived[0].text, "entry-0");
+        save_session(&mut ui);
+        let saved = ui.db.get_session(&ui.session_row.id).unwrap().unwrap();
+        let tf: TranscriptFile = serde_json::from_str(&saved.transcript).unwrap();
+        assert_eq!(tf.entries.len(), ENTRY_CAP);
+        assert_eq!(tf.archived.len(), 25);
+        assert_eq!(tf.archived[0].text, "entry-0");
+        assert_eq!(tf.entries[0].text, "entry-25");
+
+        let mut reloaded = test_ui();
+        reloaded.archived.clear();
+        apply_row(&mut reloaded, saved);
+        assert_eq!(reloaded.entries.len(), ENTRY_CAP);
+        assert_eq!(reloaded.archived.len(), 25);
+        assert_eq!(reloaded.archived[0].text, "entry-0");
+        assert_eq!(reloaded.entries[0].text, "entry-25");
+    }
+
+    #[test]
+    fn legacy_plain_array_transcripts_still_load() {
+        let mut ui = test_ui();
+        let legacy = serde_json::to_string(&vec![
+            Entry::new(Kind::User, "old-format-entry"),
+            Entry::new(Kind::Assistant, "second"),
+        ])
+        .unwrap();
+        let mut row = ui.session_row.clone();
+        row.transcript = legacy;
+        apply_row(&mut ui, row);
+        assert_eq!(ui.entries.len(), 2);
+        assert_eq!(ui.entries[0].text, "old-format-entry");
+        assert!(ui.archived.is_empty());
     }
 
     #[test]
