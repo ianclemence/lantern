@@ -106,8 +106,14 @@ async fn beacon_collector(config: &Config) -> Option<(String, u16)> {
         .ok()
         .and_then(|p| p.parse().ok())
         .unwrap_or(0);
+    let expected_token = std::env::var("LANTERN_C2_TOKEN")
+        .ok()
+        .filter(|t| !t.trim().is_empty())
+        .map(|t| t.trim().to_string());
     let Ok(listener) = tokio::net::TcpListener::bind(("0.0.0.0", port)).await else {
-        println!("lantern collector: port unavailable, beacon ingest disabled");
+        eprintln!(
+            "lantern collector: port {port} unavailable, beacon ingest DISABLED — beacons will check in and fail silently"
+        );
         return None;
     };
     let addr = listener
@@ -117,12 +123,14 @@ async fn beacon_collector(config: &Config) -> Option<(String, u16)> {
     let (host, port_str) = addr.split_once(':')?;
     let port_num: u16 = port_str.parse().ok()?;
     let data_root = config.paths.root.clone();
+    let expected = std::sync::Arc::new(expected_token);
     tokio::spawn(async move {
         loop {
             let Ok((mut sock, _)) = listener.accept().await else {
                 break;
             };
             let root = data_root.clone();
+            let expected = expected.clone();
             tokio::spawn(async move {
                 use tokio::io::{AsyncReadExt, AsyncWriteExt};
                 let mut buf = vec![0u8; 65_536];
@@ -160,12 +168,22 @@ async fn beacon_collector(config: &Config) -> Option<(String, u16)> {
                     }
                     body = req[idx + 4..].to_string();
                 }
-                let ok = !auth.is_empty()
-                    && !host_id.is_empty()
+                let ok = valid_host_id(&host_id)
+                    && valid_auth(&auth, expected.as_deref())
                     && req.starts_with("POST /ingest");
                 if ok {
                     let dir = root.join("beacons");
                     let _ = std::fs::create_dir_all(&dir);
+                    let count = std::fs::read_dir(&dir)
+                        .map(|rd| rd.count())
+                        .unwrap_or(0);
+                    if count > 20_000 {
+                        let _ = sock
+                            .write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                            .await;
+                        let _ = sock.shutdown().await;
+                        return;
+                    }
                     let stamp = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .unwrap_or_default()
@@ -178,15 +196,35 @@ async fn beacon_collector(config: &Config) -> Option<(String, u16)> {
                         .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
                         .await;
                 } else {
-                    let _ = sock
-                        .write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                        .await;
+                    let status = if valid_host_id(&host_id) && !auth.is_empty() {
+                        "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    } else {
+                        "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    };
+                    let _ = sock.write_all(status.as_bytes()).await;
                 }
                 let _ = sock.shutdown().await;
             });
         }
     });
     Some((host.to_string(), port_num))
+}
+
+fn valid_host_id(host_id: &str) -> bool {
+    !host_id.is_empty()
+        && host_id.len() <= 64
+        && !host_id.starts_with('.')
+        && !host_id.contains("..")
+        && host_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+fn valid_auth(auth: &str, expected: Option<&str>) -> bool {
+    if let Some(expected) = expected {
+        return auth == expected;
+    }
+    auth.starts_with("lntn-") && auth.len() >= 8
 }
 
 async fn claim_one(config: &Config) -> anyhow::Result<Option<()>> {
@@ -253,6 +291,108 @@ fn clip(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn post(port: u16, auth: &str, host: &str, body: &str) -> (u16, String) {
+        let req = format!(
+            "POST /ingest HTTP/1.1\r\nX-LNTN-Auth: {auth}\r\nX-LNTN-Host: {host}\r\nContent-Length: {}\r\n\r\n{body}\n",
+            body.len()
+        );
+        let mut sock = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        sock.write_all(req.as_bytes()).await.unwrap();
+        let mut buf = vec![0u8; 4096];
+        let n = tokio::time::timeout(Duration::from_secs(5), sock.read(&mut buf))
+            .await
+            .unwrap()
+            .unwrap_or(0);
+        let resp = String::from_utf8_lossy(&buf[..n]).to_string();
+        let status: u16 = resp
+            .lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        (status, resp)
+    }
+
+    fn collector_config(name: &str) -> (Config, std::path::PathBuf) {
+        let root =
+            std::env::temp_dir().join(format!("lantern-c2-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut config = Config::load().unwrap();
+        config.paths = lantern_core::config::Paths::new(root.clone());
+        config.paths.ensure().unwrap();
+        (config, root)
+    }
+
+    #[tokio::test]
+    async fn the_collector_validates_host_and_auth_at_the_boundary() {
+        std::env::remove_var("LANTERN_C2_TOKEN");
+        let (config, root) = collector_config("boundary");
+        let (host, port) = beacon_collector(&config).await.unwrap();
+        assert!(!host.is_empty());
+
+        let (status, _) = post(port, "lntn-abcdef1234567890", "../evil", "v hostname=x").await;
+        assert_eq!(status, 400, "traversal host_id must be rejected");
+
+        let (status, _) = post(port, "../evil", "ok-host", "v hostname=x").await;
+        assert_eq!(status, 401, "traversal auth must be rejected as unauthorized");
+
+        let (status, _) = post(port, "not-a-lntn-token", "ok-host", "v hostname=x").await;
+        assert_eq!(status, 401, "auth without the lntn- prefix must be rejected");
+
+        let (status, _) = post(
+            port,
+            "lntn-abcdef1234567890",
+            "prod-web-01",
+            "v hostname=prod-web-01",
+        )
+        .await;
+        assert_eq!(status, 200);
+        let dir = root.join("beacons");
+        let files: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .collect();
+        assert_eq!(files.len(), 1, "exactly one check-in filed");
+        assert!(
+            files[0]
+                .file_name()
+                .to_string_lossy()
+                .starts_with("prod-web-01_"),
+            "{:?}",
+            files[0].file_name()
+        );
+
+        std::env::set_var("LANTERN_C2_TOKEN", "lntn-shared-secret-01");
+        let (config2, root2) = collector_config("strict");
+        let (_, port2) = beacon_collector(&config2).await.unwrap();
+        let (status, _) = post(port2, "lntn-abcdef1234567890", "prod-web-01", "v hostname=x").await;
+        assert_eq!(status, 401, "a well-formed but wrong token must be rejected");
+        let (status, _) = post(port2, "lntn-shared-secret-01", "prod-web-01", "v hostname=x").await;
+        assert_eq!(status, 200);
+        assert_eq!(
+            std::fs::read_dir(root2.join("beacons")).unwrap().count(),
+            1,
+            "the valid check-in is filed"
+        );
+        std::env::remove_var("LANTERN_C2_TOKEN");
+    }
+
+    #[test]
+    fn host_ids_are_validated_at_the_boundary() {
+        assert!(valid_host_id("prod-web-01"));
+        assert!(valid_host_id("host.example.com"));
+        assert!(valid_host_id("a_1"));
+        assert!(!valid_host_id("../evil"));
+        assert!(!valid_host_id("a/b"));
+        assert!(!valid_host_id(".hidden"));
+        assert!(!valid_host_id("a..b"));
+        assert!(!valid_host_id(""));
+        assert!(!valid_host_id(&"x".repeat(65)));
+    }
 
     fn test_config(name: &str) -> Config {
         let root =
