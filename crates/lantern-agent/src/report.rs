@@ -779,19 +779,22 @@ pub fn write(config: &Config, db: &Db, flow_id: &str) -> anyhow::Result<PathBuf>
 }
 
 #[cfg(test)]
-    fn causal_edge(
-        a: &lantern_core::storage::models::Finding,
-        b: &lantern_core::storage::models::Finding,
-    ) -> Option<&'static str> {
-        causal_edge_kind(
-            attack_kind(&a.title, &a.description),
-            attack_kind(&b.title, &b.description),
-        )
-    }
+fn causal_edge(
+    a: &lantern_core::storage::models::Finding,
+    b: &lantern_core::storage::models::Finding,
+) -> Option<&'static str> {
+    causal_edge_kind(
+        attack_kind(&a.title, &a.description),
+        attack_kind(&b.title, &b.description),
+    )
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use lantern_core::config::Paths;
     use lantern_core::storage::models::NewFinding;
+    
 
     fn fixture() -> (Config, Db, String) {
         let root = std::env::temp_dir().join(format!(
@@ -991,7 +994,7 @@ mod tests {
 
     #[test]
     fn zero_findings_without_http_is_not_a_security_verdict() {
-        let (config, db, flow_id) = fixture();
+        let (_config, db, flow_id) = fixture();
         let text = build(&db, &flow_id).unwrap();
         assert!(text.contains("Surface not reached"), "{text}");
         assert!(text.contains("not a security verdict"));
