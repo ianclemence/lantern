@@ -157,7 +157,6 @@ fn no_rust_source_carries_comments() {
 }
 
 #[test]
-#[test]
 fn the_lexer_catches_a_real_comment() {
     let src = r##"
     fn main() {

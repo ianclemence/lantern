@@ -160,7 +160,7 @@ impl Tool for ArsenalLookup {
     fn execute<'a>(
         &'a self,
         input: serde_json::Value,
-        ctx: &'a ToolCtx,
+        _ctx: &'a ToolCtx,
     ) -> crate::exec::BoxFutureTool<'a, anyhow::Result<ToolOutput>> {
         Box::pin(async move {
             let query = super::opt_str_field(&input, "query");
