@@ -135,6 +135,29 @@ impl Scope {
                 ScopeEntry::Net { .. } => {}
             }
         }
+
+        let labels: Vec<&str> = bare.split('.').collect();
+        if labels.len() >= 2 {
+            for drop in 1..labels.len() {
+                let suffix = labels[drop..].join(".");
+                let dropped = &labels[..drop];
+                let metadata_shape = dropped.iter().all(|l| l.starts_with('_'))
+                    || (dropped.len() == 2 && dropped.iter().any(|l| l.starts_with('_')));
+                if !metadata_shape {
+                    break;
+                }
+                for e in &self.entries {
+                    if let ScopeEntry::Host(h) = e {
+                        if !h.starts_with("*.") && suffix == *h {
+                            return true;
+                        }
+                    }
+                }
+                if !dropped.iter().all(|l| l.starts_with('_')) {
+                    break;
+                }
+            }
+        }
         false
     }
 
@@ -351,5 +374,15 @@ mod tests {
             let apex = host.strip_prefix("www.").unwrap_or(&host);
             prop_assert!(parsed.allows(apex));
         });
+    }
+
+    #[test]
+    fn dns_metadata_labels_stay_in_scope() {
+        let s = Scope::parse("azaniabank.co.tz").unwrap();
+        assert!(s.allows("_dmarc.azaniabank.co.tz"));
+        assert!(s.allows("_domainkey.sel.azaniabank.co.tz"));
+        assert!(s.allows("azaniabank.co.tz"));
+        assert!(!s.allows("dmarc.azaniabank.co.tz"));
+        assert!(!s.allows("evil.azaniabank.co.tz"));
     }
 }

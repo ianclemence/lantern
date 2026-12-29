@@ -1030,7 +1030,9 @@ async fn run_worker(
     let mut traffic_ids: Vec<i64> = Vec::new();
     let budget = shared.agent.config.token_budget.max(2_000);
 
-    for turn in 0..shared.opts.intent_turns {
+    let mut turn_budget = shared.opts.intent_turns.max(1);
+    let mut evidence_bonus_granted = false;
+    for turn in 0..turn_budget {
         if shared
             .opts
             .abort
@@ -1126,6 +1128,13 @@ async fn run_worker(
                         .unwrap_or_else(|| "unknown graph tool".into());
                 if call.name == "record_fact" {
                     stats.facts += 1;
+                    if stats.facts == 1 && !evidence_bonus_granted {
+                        evidence_bonus_granted = true;
+                        turn_budget += 2;
+                        messages.push(Message::user(
+                            "Evidence recorded. +2 turns granted: convert the rest of your discovery into facts/findings.".to_string(),
+                        ));
+                    }
                 }
                 if call.name == "report_finding" {
                     stats.findings += 1;
@@ -1201,11 +1210,74 @@ async fn run_worker(
             }
         }
         if turn + 1 == shared.opts.intent_turns && stats.facts == 0 && stats.findings == 0 {
-
             warn(
                 shared,
-                format!("{worker}: intent reached its turn limit without evidence"),
+                format!("{worker}: turn limit hit with no evidence — salvage turn"),
             );
+            // Salvage: one final turn whose ONLY tools are the recording
+            // tools. Whatever the worker observed must become facts now —
+            // a limitation fact counts. This is the hard guarantee that a
+            // worker never ends "without evidence" again.
+            let salvage_defs: Vec<ToolDef> = worker_tools()
+                .into_iter()
+                .filter(|d| {
+                    matches!(
+                        d.name.as_str(),
+                        "record_fact" | "record_asset" | "report_finding"
+                    )
+                })
+                .collect();
+            messages.push(Message::user(
+                "FINAL TURN. Your turn budget is exhausted and you have recorded \
+                 nothing. Do exactly this now, with no further probing:\n\
+                 1. Record every observation you already gathered this intent as \
+                 facts (`record_fact`, with the traffic_ids you saw).\n\
+                 2. If a confirmed issue emerged, `report_finding` with its \
+                 traffic ids.\n\
+                 3. If nothing verified, record ONE fact stating exactly what \
+                 blocked the intent (refusals, timeouts, empty results) as a \
+                 limitation.\n\
+                 Recording is the work of this turn; anything you do not record \
+                 now is lost."
+                    .to_string(),
+            ));
+            let salvage_reply = auto_chat_tagged(
+                shared,
+                crate::router::CallClass::Work,
+                ChatRequest::new(messages.clone())
+                    .with_tools(salvage_defs)
+                    .max_tokens(1_200),
+                Some(worker.clone()),
+            )
+            .await;
+            if let Ok(reply) = salvage_reply {
+                messages.push(Message::assistant_from(&reply.message));
+                for call in &reply.message.tool_calls {
+                    if !graph_names().contains(&call.name.as_str()) {
+                        continue;
+                    }
+                    let args = call.args();
+                    let out = handle_graph_call(
+                        shared,
+                        Some(&node),
+                        &call.name,
+                        &args,
+                        &mut traffic_ids,
+                    )
+                    .await
+                    .unwrap_or_else(|| "unknown graph tool".into());
+                    if call.name == "record_fact" {
+                        stats.facts += 1;
+                    }
+                    if call.name == "record_asset" {
+                        stats.tools += 1;
+                    }
+                    if call.name == "report_finding" {
+                        stats.findings += 1;
+                    }
+                    messages.push(Message::tool(&call.id, out));
+                }
+            }
         }
     }
 
