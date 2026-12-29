@@ -3274,11 +3274,17 @@ fn session_is_pristine(row: &SessionRow) -> bool {
     if !matches!(row.title.as_str(), "Untitled" | "New session") {
         return false;
     }
-    match serde_json::from_str::<Vec<Entry>>(&row.transcript) {
-        Ok(entries) => {
-            entries.is_empty() || (entries.len() == 1 && entries[0].kind == Kind::Assistant)
+    match serde_json::from_str::<TranscriptFile>(&row.transcript) {
+        Ok(tf) => tf.entries.is_empty()
+            || (tf.entries.len() == 1 && tf.entries[0].kind == Kind::Assistant),
+        Err(_) => {
+            match serde_json::from_str::<Vec<Entry>>(&row.transcript) {
+                Ok(entries) => {
+                    entries.is_empty() || (entries.len() == 1 && entries[0].kind == Kind::Assistant)
+                }
+                Err(_) => false,
+            }
         }
-        Err(_) => false,
     }
 }
 
