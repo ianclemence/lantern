@@ -1,6 +1,6 @@
 
 
-use crate::run;
+use crate::run::{self, short_flow_id};
 use lantern_core::config::Config;
 use lantern_core::storage::Db;
 use lantern_core::timeutil;
@@ -259,15 +259,13 @@ async fn claim_one(config: &Config) -> anyhow::Result<Option<()>> {
     };
 
     match run::run(config.clone(), args).await {
-        Ok(()) => {
-
-            let flow_id = db
-                .list_flows(50)?
-                .into_iter()
-                .find(|f| f.target == job.target)
-                .map(|f| f.id);
-            db.finish_queue_job(job.id, flow_id.as_deref(), None)?;
-            println!("lantern daemon: job #{} finished", job.id);
+        Ok(outcome) => {
+            db.finish_queue_job(job.id, Some(&outcome.flow_id), None)?;
+            println!(
+                "lantern daemon: job #{} finished as {}",
+                job.id,
+                short_flow_id(&outcome.flow_id)
+            );
         }
         Err(e) => {
             db.finish_queue_job(job.id, None, Some(&e.to_string()))?;
@@ -448,6 +446,35 @@ mod tests {
 
         let err = queue_remove(&config, 999_999).unwrap_err();
         assert!(err.to_string().contains("no such"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_claimed_job_is_attached_to_the_flow_its_run_created() {
+        let config = test_config("claim-flow");
+        queue_add(
+            &config,
+            "example.com".into(),
+            "example.com".into(),
+            None,
+            false,
+            true,
+            Some(1),
+        )
+        .unwrap();
+        let db = Db::open(&config.paths.db()).unwrap();
+        let before = db.list_flows(50).unwrap().len();
+
+        claim_one(&config).await.unwrap().unwrap();
+
+        let flows = db.list_flows(50).unwrap();
+        assert_eq!(flows.len(), before + 1, "the run created exactly one flow");
+        let jobs = db.list_queue(None).unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(
+            jobs[0].flow_id.as_deref(),
+            Some(flows[0].id.as_str()),
+            "the job is attached to the flow its own run produced"
+        );
     }
 
     #[tokio::test]

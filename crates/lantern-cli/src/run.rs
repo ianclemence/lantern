@@ -136,7 +136,7 @@ pub(crate) fn progress_json(ev: &lantern_agent::ProgressEvent) -> serde_json::Va
     }
 }
 
-pub async fn run(config: Config, args: Args) -> anyhow::Result<()> {
+pub async fn run(config: Config, args: Args) -> anyhow::Result<FlowOutcome> {
     let budget = Budget::new(config.data_cap_bytes, dir_size(&config.paths.root));
     println!("{}", retention::startup_line(&config, &budget));
     if config.degraded() && !args.dry_run {
@@ -198,7 +198,8 @@ pub async fn run(config: Config, args: Args) -> anyhow::Result<()> {
     }
 
     let out = run_flow(&agent, opts).await?;
-    print_outcome(&agent, &out)
+    print_outcome(&agent, &out)?;
+    Ok(out)
 }
 
 pub(crate) fn print_outcome(agent: &AgentCtx, out: &FlowOutcome) -> anyhow::Result<()> {
@@ -270,7 +271,7 @@ pub(crate) fn format_outcome(agent: &AgentCtx, out: &FlowOutcome) -> anyhow::Res
     Ok(s)
 }
 
-fn short_flow_id(id: &str) -> String {
+pub(crate) fn short_flow_id(id: &str) -> String {
     if id.len() <= 20 {
         id.to_string()
     } else {
