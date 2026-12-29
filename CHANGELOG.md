@@ -4,6 +4,95 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.7.21] - 2026-12-30
+
+### Added
+
+- **cve_match** (`lantern-tools/src/tools/cve_match.rs`): version-aware advisory
+  matching over captured banners/headers/bodies — Log4Shell, Apache 2.4.49/50
+  path traversal, Heartbleed, PHP-CGI injection, Struts OGNL, nginx range
+  overflow, Drupalgeddon2, Exchange ProxyLogon family, BIG-IP TMUI,
+  Spring4Shell, Revolution Slider file download. Each verdict carries
+  banner-confirmed / signature-confirmed / product-only confidence, the NVD
+  reference, and remediation; banner-derived verdicts are leads, not confirmed
+  CVEs.
+- **Tool-proof matrix** (`crates/lantern-tools/tests/tool_proof.rs`): every
+  native tool executes against real local targets (mock HTTP/JS/OpenAPI/GraphQL
+  app, chromium browser, TLS against a live host, live whois/web search) —
+  52 verified live, graceful-external and operator-gate paths proven, zero
+  broken. The registry refuses to ship a tool the matrix cannot run.
+- **Comment-ban enforcement** (`crates/lantern-core/tests/no_comments.rs`):
+  a string-aware lexer walks every .rs file in the workspace and fails on any
+  comment — the standing rule is now compiler-enforced.
+- **Self-contained evals**: the eval harness spawns its own mock HTTP app from
+  the scenario JSON (`evals/*.json`), so `lantern eval` needs no external app;
+  non-HTTP scope grading covers host/domain/target/bucket/endpoint args;
+  `lantern eval --all` runs every scenario with a verdict table (16/16 checks).
+- **Persistent phish/beacon state** (schema v9): campaign submissions, open
+  pixels, and beacon check-ins move from process statics into SQLite
+  (`phish_events`, `beacon_checkins`) — a crash or a second Lantern instance
+  can no longer lose or fork the record; cross-instance visibility test added.
+- **Queue jobs persist full run options** (schema v10): autonomous daemon jobs
+  are now possible (`lantern queue add --autonomous ...`); pre-migration rows
+  keep their legacy defaults.
+
+### Fixed
+
+- Salvage turn and evidence bonus: the +2-turns bonus never actually extended
+  the worker loop (the range was materialized before the bonus mutated the
+  budget); salvage fired against the configured turn count instead of the live
+  budget. Both now owned by a `WorkerBudget` type; regression tests pin
+  salvage-on-last-turn and bonus extension.
+- Evidence backfill surfaced: facts and findings auto-bound to the last
+  recorded exchange are marked in the payload, the tool reply, and the finding
+  ref label — silent proof laundering is gone.
+- Beacon collector validates its boundary: host_id charset + traversal check,
+  `lntn-` auth format, optional strict shared token (`LANTERN_C2_TOKEN`),
+  file cap, loud bind failure.
+- Chat transcript history survives: eviction archives up to 2,000 entries and
+  the session row stores an `{archived, entries}` envelope; legacy arrays
+  still load.
+- Scope DNS-metadata exemption tightened to canonical shapes (`_dmarc`,
+  `selector._domainkey`, `_mta-sts`, `_smtp-tlsrpt`, `_acme-challenge`) —
+  underscore labels no longer smuggle arbitrary subdomains past scope.
+- Disk-budget reserve is a CAS loop; concurrent reserves can no longer
+  overshoot the cap (8-thread barrier test).
+- The daemon attaches finished jobs to the flow the job itself created
+  (`run::run` returns the `FlowOutcome`) instead of guessing from recent flows.
+- LLM stream failures retry like the non-stream path: connection errors and
+  pre-first-line read failures retry with backoff; mid-stream failures still
+  propagate so deltas are never duplicated.
+- Anthropic non-streaming chat keeps thinking blocks (both paths converge).
+- Beacon ingest/status no longer demand `--offensive`: only `beacon_deploy`
+  performs active attacks.
+
+### Changed
+
+- **Typed worker event channel**: `WorkerToolStarted/Finished`,
+  `WorkerIntentStarted/Finished` variants replace prose parsing; tool re-run
+  grouping keys on (worker, tool, target) so re-runs against different targets
+  keep separate rows.
+- **One context manager**: autonomous workers budget transcripts through
+  `ContextWindow` like every other loop; the hand-rolled trimmer and its
+  orphan-repair guard are deleted (root cause fixed at the bonus-message
+  interleaving).
+- **One authority section**: six rule clusters (never refuse, scope, evidence,
+  tool discipline, no invention, untrusted output) compose every prompt
+  surface per audience; fixed per-call overhead dropped 13,886 → 13,737
+  tokens with zero rules dropped; anti-repetition tests pin it.
+- **State enums**: `FlowStatus`, `Severity`, `NodeState`, `QueueStatus` with
+  string-compatible serde; parse-at-boundary; invalid stored states fail
+  loudly; severity ordering in Rust replaces the SQL CASE.
+- **Dialect mapping is data** on the provider preset table; cacheability is a
+  `Tool` trait method; one host/authority parser (bare-IPv6 bug fixed); the
+  shared probe preamble lives on `ToolCtx::scoped_target` (13 call sites).
+- chat.rs (10k lines) split into `chat/` modules (ui, composer, input, render,
+  overlays, sessions) — behavior-preserving, byte-identical move verified.
+- `brute_force` advertises only `http_basic`; ssh/ftp/smtp/mysql/postgres
+  route through `host_hydra`/`catalogue_run` (honest schema).
+- `arsenal_lookup` reports whether a catalogue tool's binary exists on the
+  current host before routing the model to it.
+
 ## [0.7.20] - 2026-12-29
 
 ### Added
