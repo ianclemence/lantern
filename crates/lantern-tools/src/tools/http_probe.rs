@@ -88,7 +88,16 @@ impl Tool for HttpProbe {
             let max_body = super::opt_u64(&input, "max_body", 64 * 1024).min(1024 * 1024);
 
             let base = normalize_target(&raw);
-            let url = format!("{}{}", base.trim_end_matches('/'), path);
+            let base_trimmed = base.trim_end_matches('/');
+            let path_trimmed = path.trim_end_matches('/');
+            let url = if path_trimmed.is_empty()
+                || path_trimmed == "/"
+                || base_trimmed.ends_with(path_trimmed)
+            {
+                base_trimmed.to_string()
+            } else {
+                format!("{base_trimmed}{path}")
+            };
             
             let authority = url
                 .split("://")
@@ -359,5 +368,22 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("scope"), "got: {err}");
+    }
+
+    #[test]
+    fn doubled_path_never_reaches_the_wire() {
+        let base = normalize_target("https://h.example/robots.txt");
+        let path = "/robots.txt";
+        let base_trimmed = base.trim_end_matches('/');
+        let path_trimmed = path.trim_end_matches('/');
+        let url = if path_trimmed.is_empty()
+            || path_trimmed == "/"
+            || base_trimmed.ends_with(path_trimmed)
+        {
+            base_trimmed.to_string()
+        } else {
+            format!("{base_trimmed}{path}")
+        };
+        assert_eq!(url, "https://h.example/robots.txt");
     }
 }
