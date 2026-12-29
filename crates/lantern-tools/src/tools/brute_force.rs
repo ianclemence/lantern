@@ -248,6 +248,32 @@ mod tests {
         assert!(SEED_USERS.contains(&"admin"));
     }
 
+    async fn spawn_basic_auth_server() -> (String, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { break };
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let ok = req.contains("Basic YWRtaW46YWRtaW4xMjM=");
+                    let body = "ok";
+                    let resp = if ok {
+                        format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+                    } else {
+                        "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=t\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                    };
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+        (format!("http://127.0.0.1:{port}/admin"), handle)
+    }
+
     #[tokio::test]
     async fn http_basic_attempt_reports_status() {
         let mut config = lantern_core::config::Config::load().unwrap();
@@ -262,8 +288,12 @@ mod tests {
             lantern_core::scope::Scope::parse("127.0.0.1, localhost").unwrap(),
         );
         let ctx = ToolCtx::new(config, db, budget, scope, None, false).unwrap();
-        let a = attempt_http_basic(&ctx, "http://127.0.0.1:8000/admin", "admin", "wrong").await;
-        assert!(!a.ok, "wrong password must not authenticate");
-        assert!(a.detail.starts_with("HTTP"), "{}", a.detail);
+        let (url, server) = spawn_basic_auth_server().await;
+        let miss = attempt_http_basic(&ctx, &url, "admin", "wrong").await;
+        assert!(!miss.ok, "wrong password must not authenticate");
+        assert!(miss.detail.contains("401"), "{}", miss.detail);
+        let hit = attempt_http_basic(&ctx, &url, "admin", "admin123").await;
+        assert!(hit.ok, "admin:admin123 must authenticate: {}", hit.detail);
+        server.abort();
     }
 }
