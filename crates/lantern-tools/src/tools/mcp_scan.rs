@@ -89,13 +89,19 @@ impl Tool for McpScan {
             let rpc = json!({
                 "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}
             });
-            let resp = ctx
-                .http
-                .post(&endpoint)
-                .timeout(timeout)
-                .json(&rpc)
-                .send()
-                .await;
+            let resp = match endpoint.parse::<reqwest::Url>() {
+                Err(e) => Err(anyhow::anyhow!("bad endpoint url: {e}")),
+                Ok(u) => {
+                    let mut req = reqwest::Request::new(reqwest::Method::POST, u);
+                    *req.timeout_mut() = Some(timeout);
+                    *req.body_mut() = Some(rpc.to_string().into());
+                    req.headers_mut().insert(
+                        reqwest::header::CONTENT_TYPE,
+                        reqwest::header::HeaderValue::from_static("application/json"),
+                    );
+                    ctx.send_http(req, false).await.map(|s| s.response)
+                }
+            };
             let mut server_info = json!({});
             let mut tool_count = 0usize;
             match resp {
@@ -176,7 +182,14 @@ impl Tool for McpScan {
                 for p in CONFIG_PATHS {
                     ctx.note_network_op()?;
                     let url = format!("{base}/{p}");
-                    if let Ok(r) = ctx.http.get(&url).timeout(timeout).send().await {
+                    let probe_req = reqwest::Url::parse(&url).ok().map(|u| {
+                        let mut r = reqwest::Request::new(reqwest::Method::GET, u);
+                        *r.timeout_mut() = Some(timeout);
+                        r
+                    });
+                    if let Some(req) = probe_req {
+                    if let Ok(sent) = ctx.send_http(req, false).await {
+                        let r = sent.response;
                         let status = r.status().as_u16();
                         if status == 200 {
                             let body = r.text().await.unwrap_or_default();
@@ -200,6 +213,7 @@ impl Tool for McpScan {
                                 }));
                             }
                         }
+                    }
                     }
                 }
             }

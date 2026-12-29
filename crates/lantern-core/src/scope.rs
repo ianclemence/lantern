@@ -106,9 +106,7 @@ impl Scope {
             }
         }
 
-        let bare = after_scheme.split('/').next().unwrap_or(after_scheme);
-        let bare = bare.split('@').next_back().unwrap_or(bare);
-        let bare = strip_port(bare).trim_end_matches('.');
+        let bare = authority_host(t);
 
         if let Ok(ip) = bare.parse::<IpAddr>() {
             for e in &self.entries {
@@ -128,7 +126,7 @@ impl Scope {
                         if bare == suffix || bare.ends_with(&format!(".{suffix}")) {
                             return true;
                         }
-                    } else if bare == h {
+                    } else if bare == *h {
                         return true;
                     }
                 }
@@ -184,12 +182,7 @@ impl Scope {
     }
 
     pub fn suggest_for_host(target: &str) -> String {
-        let after = target.split("://").nth(1).unwrap_or(target);
-        let authority = after.split(['/', '?', '#']).next().unwrap_or(after);
-        let authority = authority.rsplit('@').next().unwrap_or(authority);
-        let host = strip_port(authority)
-            .trim_end_matches('.')
-            .to_ascii_lowercase();
+        let host = authority_host(target);
         if host.is_empty() {
             return target.to_string();
         }
@@ -223,6 +216,22 @@ impl Scope {
         }
         out
     }
+}
+
+pub fn authority(target: &str) -> String {
+    let s = target.trim();
+    let after_scheme = s.split("://").nth(1).unwrap_or(s);
+    let authority = after_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or(after_scheme);
+    authority.rsplit('@').next().unwrap_or(authority).to_string()
+}
+
+pub fn authority_host(target: &str) -> String {
+    let authority = authority(target);
+    let host = strip_port(&authority);
+    host.trim_end_matches('.').to_ascii_lowercase()
 }
 
 fn strip_port(s: &str) -> &str {
@@ -337,6 +346,29 @@ mod tests {
         assert!(!s.allows("10.0.0.0/24"));
         
         assert!(!s.allows("192.168.1.0/24"));
+    }
+
+    #[test]
+    fn authority_host_parses_hostnames_and_ip_literals() {
+        assert_eq!(authority_host("::1"), "::1");
+        assert_eq!(authority_host("fe80::1"), "fe80::1");
+        assert_eq!(authority_host("[::1]:8080"), "::1");
+        assert_eq!(authority_host("https://[2001:db8::1]:443/x"), "2001:db8::1");
+        assert_eq!(
+            authority_host("http://user:pass@Host.Example.com:8443/path"),
+            "host.example.com"
+        );
+        assert_eq!(authority_host("example.com."), "example.com");
+        assert_eq!(authority_host("EXAMPLE.COM"), "example.com");
+        assert_eq!(authority_host("example.com:8080"), "example.com");
+    }
+
+    #[test]
+    fn authority_strips_scheme_userinfo_and_path_but_keeps_the_port() {
+        assert_eq!(
+            authority("https://user:pass@Example.com:8443/p?q=1#f"),
+            "Example.com:8443"
+        );
     }
 
     #[test]

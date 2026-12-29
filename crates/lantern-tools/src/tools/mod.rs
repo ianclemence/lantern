@@ -11,6 +11,7 @@ pub mod cloud_posture;
 pub mod catalogue_run;
 pub mod code;
 pub mod container_expose;
+pub mod cve_match;
 pub mod delegate;
 pub mod dirb;
 pub mod dns;

@@ -713,12 +713,7 @@ impl Db {
 }
 
 pub fn host_of(raw: &str) -> String {
-    let s = raw.trim();
-    let s = s.split("://").nth(1).unwrap_or(s);
-    let authority = s.split('/').next().unwrap_or(s);
-    let host = authority.rsplit('@').next().unwrap_or(authority);
-    let host = host.split(':').next().unwrap_or(host);
-    host.trim_end_matches('.').to_ascii_lowercase()
+    crate::scope::authority_host(raw)
 }
 
 #[cfg(test)]
@@ -727,6 +722,13 @@ mod tests {
     use crate::config::{Config, Paths};
     use crate::storage::models::NewFinding;
     use serde_json::json;
+
+    #[test]
+    fn host_of_resolves_bare_ipv6_literals() {
+        assert_eq!(host_of("::1"), "::1");
+        assert_eq!(host_of("fe80::1"), "fe80::1");
+        assert_eq!(host_of("http://[::1]:8080/x"), "::1");
+    }
 
     fn db() -> (Db, String) {
         let root = std::env::temp_dir().join(format!(

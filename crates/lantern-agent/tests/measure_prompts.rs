@@ -58,7 +58,7 @@ fn the_fixed_overhead_of_a_call_stays_small() {
     }
 
     assert!(
-        worst <= 13_800,
+        worst <= 14_100,
         "the fixed overhead of a call is now {worst} tokens - either shrink the \
          prompts, narrow a role's focus, or move LANTERN_TOKEN_BUDGET"
     );

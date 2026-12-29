@@ -156,22 +156,12 @@ impl Paths {
 }
 
 fn report_folder(target: &str) -> String {
-    let mut s = target.trim();
-    let mut had_scheme = false;
-    for scheme in ["https://", "http://"] {
-        if let Some(rest) = s.strip_prefix(scheme) {
-            s = rest;
-            had_scheme = true;
-            break;
-        }
-    }
-
-    let host = if had_scheme {
-        s.split('/').next().unwrap_or(s)
+    let trimmed = target.trim();
+    let host = if trimmed.contains("://") {
+        crate::scope::authority(trimmed)
     } else {
-        s
+        trimmed.split('?').next().unwrap_or(trimmed).to_string()
     };
-    let host = host.split('?').next().unwrap_or(host);
     let mut out = String::with_capacity(host.len());
     for c in host.chars() {
         if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
@@ -557,6 +547,13 @@ mod tests {
 
         let cidr = p.report_path("10.0.0.0/8", 1_700_000_000, "flw_abcdef");
         assert!(cidr.to_string_lossy().contains("/10.0.0.0-8/"));
+    }
+
+    #[test]
+    fn report_folders_keep_cidr_prefixes_and_ports() {
+        assert_eq!(report_folder("10.0.0.0/8"), "10.0.0.0-8");
+        assert_eq!(report_folder("https://Example.com:8443/x"), "example.com-8443");
+        assert_eq!(report_folder("::1"), "1");
     }
 
     #[test]

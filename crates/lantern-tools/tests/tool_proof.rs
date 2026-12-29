@@ -135,6 +135,7 @@ async fn every_native_tool_executes_against_local_targets() {
         ("llm_probe", serde_json::json!({"endpoint": base})),
         ("mcp_scan", serde_json::json!({"endpoint": base})),
         ("whois", serde_json::json!({"target": "example.com"})),
+        ("cve_match", serde_json::json!({"text": ["Server: Apache/2.4.49 (Unix)", "<link href='/wp-content/plugins/revslider/public/assets/css/settings.css'>"]})),
         ("dir_bruteforce", serde_json::json!({"url": base, "wordlist": "small"})),
         ("web_search", serde_json::json!({"query": "lantern security agent"})),
         ("skill_list", serde_json::json!({})),

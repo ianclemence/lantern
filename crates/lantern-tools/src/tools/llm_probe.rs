@@ -249,16 +249,23 @@ impl Tool for LlmProbe {
                     "messages": [{"role": "user", "content": p.payload}],
                     "max_tokens": 300
                 });
-                let mut req = ctx
-                    .http
-                    .post(&endpoint)
-                    .timeout(timeout)
-                    .json(&body);
+                let mut req = reqwest::Request::new(
+                    reqwest::Method::POST,
+                    endpoint.parse().map_err(|e| anyhow::anyhow!("bad endpoint url: {e}"))?,
+                );
+                *req.timeout_mut() = Some(timeout);
+                *req.body_mut() = Some(body.to_string().into());
+                req.headers_mut().insert(
+                    reqwest::header::CONTENT_TYPE,
+                    reqwest::header::HeaderValue::from_static("application/json"),
+                );
                 if let Some(a) = &auth {
-                    req = req.header("Authorization", a);
+                    if let Ok(v) = reqwest::header::HeaderValue::from_str(a) {
+                        req.headers_mut().insert(reqwest::header::AUTHORIZATION, v);
+                    }
                 }
-                let resp = match req.send().await {
-                    Ok(r) => r,
+                let resp = match ctx.send_http(req, false).await {
+                    Ok(sent) => sent.response,
                     Err(e) => {
                         results.push(json!({
                             "probe": p.id, "hit": false,

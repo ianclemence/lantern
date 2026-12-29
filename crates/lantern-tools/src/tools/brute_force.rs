@@ -37,16 +37,22 @@ async fn attempt_http_basic(
     pass: &str,
 ) -> Attempt {
     let _ = ctx.note_network_op();
-    let resp = ctx
-        .http
-        .get(url)
-        .basic_auth(user, Some(pass))
-        .timeout(Duration::from_secs(10))
-        .send()
-        .await;
+    let parsed = url.parse::<reqwest::Url>().map_err(|e| e.to_string());
+    let resp = match parsed {
+        Ok(u) => {
+            let mut req = reqwest::Request::new(reqwest::Method::GET, u);
+            *req.timeout_mut() = Some(Duration::from_secs(10));
+            let creds = super::browser_cdp::base64_encode(format!("{user}:{pass}").as_bytes());
+            if let Ok(v) = reqwest::header::HeaderValue::from_str(&format!("Basic {creds}")) {
+                req.headers_mut().insert(reqwest::header::AUTHORIZATION, v);
+            }
+            ctx.send_http(req, false).await
+        }
+        Err(e) => Err(anyhow::anyhow!("{e}")),
+    };
     match resp {
-        Ok(r) => {
-            let status = r.status().as_u16();
+        Ok(sent) => {
+            let status = sent.response.status().as_u16();
             Attempt {
                 user: user.into(),
                 password: pass.into(),

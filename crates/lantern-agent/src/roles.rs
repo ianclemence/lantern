@@ -144,6 +144,7 @@ static ROLES: [Role; 6] = [
             "llm_probe",
             "browser_open",
             "brute_force",
+            "cve_match",
             "spoof_audit",
             "phish_campaign",
             "phish_results",

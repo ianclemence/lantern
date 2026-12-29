@@ -141,6 +141,7 @@ impl Registry {
             Arc::new(crate::tools::whois::Whois),
             Arc::new(crate::tools::triage::TriageFinding),
             Arc::new(crate::tools::dirb::DirBrute),
+            Arc::new(crate::tools::cve_match::CveMatch),
             Arc::new(crate::tools::search::WebSearch),
             Arc::new(crate::tools::skills::SkillList),
             Arc::new(crate::tools::skills::SkillLoad),

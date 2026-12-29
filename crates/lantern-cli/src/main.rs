@@ -388,12 +388,18 @@ enum Cmd {
     Metrics { name: String },
     
     Eval {
-        
+
         #[arg(long)]
         json: bool,
-        
+
         #[arg(long)]
         scenario: Option<String>,
+
+        #[arg(long)]
+        all: bool,
+
+        #[arg(long)]
+        dir: Option<String>,
     },
     
     Trace {
@@ -1108,15 +1114,26 @@ async fn real_main() -> anyhow::Result<()> {
             engagement,
         } => engagement::verify_findings(&config, &file, scope.as_deref(), engagement.as_deref())?,
         Cmd::Metrics { name } => engagement::metrics(&config, &name)?,
-        Cmd::Eval { json, scenario } => match scenario {
-            Some(path) => {
-                let sc = eval::load_scenario(&path)?;
-                let report = eval::run_scenario(&config, sc).await?;
-                eval::print_report(&report);
-                std::process::exit(i32::from(report.failed > 0));
+        Cmd::Eval {
+            json,
+            scenario,
+            all,
+            dir,
+        } => {
+            if all {
+                let failed = eval::run_all(&config, dir.as_deref().unwrap_or("evals")).await?;
+                std::process::exit(i32::from(failed));
             }
-            None => engagement::eval(json)?,
-        },
+            match scenario {
+                Some(path) => {
+                    let sc = eval::load_scenario(&path)?;
+                    let report = eval::run_scenario(&config, sc).await?;
+                    eval::print_report(&report);
+                    std::process::exit(i32::from(report.failed > 0));
+                }
+                None => engagement::eval(json)?,
+            }
+        }
         Cmd::TokenScan { file } => engagement::token_scan(&file)?,
         Cmd::Chain { file } => engagement::chain(&file)?,
         Cmd::Intel { action } => match action {
