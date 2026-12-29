@@ -1,6 +1,7 @@
 
 
 pub mod api_schema;
+pub mod beacon;
 pub mod browser;
 pub mod brute_force;
 pub mod browser_cdp;
@@ -24,8 +25,10 @@ pub mod knowledge;
 pub mod llm_probe;
 pub mod mcp_scan;
 pub mod plan;
+pub mod phish;
 pub mod port_scan;
 pub mod protocol_probe;
+pub mod spoof_audit;
 pub mod search;
 pub mod secret_scan;
 pub mod service_probe;

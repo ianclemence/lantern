@@ -138,7 +138,8 @@ fn tools_catalog() -> &'static str {
      port_scan, tcp_banner, postgres_probe, mysql_probe, redis_probe, \
      ssh_probe, smtp_probe, ldap_probe, rdp_probe, docker_probe, kubelet_probe. \
      Active validators (grant): sqli_probe, xss_probe, ssti_probe, idor_probe, \
-     auth_compare, brute_force, llm_probe. Browser: browser_open drives pages \
+     auth_compare, brute_force, llm_probe, spoof_audit, phish_campaign, \
+     beacon_deploy, beacon_status. Browser: browser_open drives pages \
      by accessibility refs. Cloud/container: cloud_bucket_check, \
      container_expose_check. Host binaries (operator allowlist): nmap, nuclei, \
      nikto, sqlmap, hydra, msfconsole, john, gobuster, amass, testssl, \

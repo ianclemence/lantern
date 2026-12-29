@@ -164,8 +164,12 @@ fn tool_and_input(args: &Args) -> anyhow::Result<(&'static str, Value)> {
                 "attacker_cookie": args.attacker_cookie.clone().unwrap_or_default(),
             }),
         ),
+        "spoof" | "email-identity" | "dmarc" => (
+            "spoof_audit",
+            json!({"domain": host}),
+        ),
         other => anyhow::bail!(
-            "unknown probe kind `{other}` (http, http-request, tls, tls-versions, tcp, ports, subdomains, sqli, idor, postgres, mysql, redis, ssh, docker, kubelet, ldap, rdp, smtp)"
+            "unknown probe kind `{other}` (http, http-request, tls, tls-versions, tcp, ports, subdomains, sqli, idor, postgres, mysql, redis, ssh, docker, kubelet, ldap, rdp, smtp, spoof)"
         ),
     })
 }
