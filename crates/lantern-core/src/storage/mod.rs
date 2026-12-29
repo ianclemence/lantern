@@ -14,6 +14,30 @@ pub struct Db {
     conn: Mutex<Connection>,
 }
 
+#[derive(Debug)]
+struct InvalidStoredState(String);
+
+impl std::fmt::Display for InvalidStoredState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "stored state {:?} is not a known value", self.0)
+    }
+}
+
+impl std::error::Error for InvalidStoredState {}
+
+pub(crate) fn parse_state_cell<T>(
+    raw: String,
+    parse: fn(&str) -> Option<T>,
+) -> rusqlite::Result<T> {
+    parse(&raw).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            0,
+            rusqlite::types::Type::Text,
+            Box::new(InvalidStoredState(raw)),
+        )
+    })
+}
+
 impl Db {
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(parent) = path.parent() {

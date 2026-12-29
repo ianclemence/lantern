@@ -2,7 +2,8 @@
 
 use crate::error::Result;
 use crate::storage::models::{
-    Asset, ExplorationNode, Finding, FindingEvidence, Goal, NewFinding, NewTraffic, TrafficEvidence,
+    Asset, ExplorationNode, Finding, FindingEvidence, Goal, NewFinding, NewTraffic, NodeState,
+    TrafficEvidence,
 };
 use crate::storage::Db;
 use crate::timeutil;
@@ -43,7 +44,7 @@ fn node_from_row(r: &Row<'_>) -> rusqlite::Result<ExplorationNode> {
         goal_id: r.get(2)?,
         parent_id: r.get(3)?,
         kind: r.get(4)?,
-        state: r.get(5)?,
+        state: super::parse_state_cell(r.get(5)?, NodeState::parse)?,
         title: r.get(6)?,
         payload: serde_json::from_str(&r.get::<_, String>(7)?).unwrap_or_else(|_| json!({})),
         origin: r.get(8)?,
@@ -224,7 +225,7 @@ impl Db {
         goal_id: Option<i64>,
         parent_id: Option<i64>,
         kind: &str,
-        state: &str,
+        state: NodeState,
         title: &str,
         payload: &Value,
         origin: &str,
@@ -241,7 +242,7 @@ impl Db {
                  (flow_id, goal_id, parent_id, kind, state, title, payload, origin, worker, created_at, updated_at)
                  VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10)",
                 params![
-                    flow_id, goal_id, parent_id, kind, state, title,
+                    flow_id, goal_id, parent_id, kind, state.as_str(), title,
                     payload.to_string(), origin, worker, now
                 ],
             )?;
@@ -262,11 +263,11 @@ impl Db {
         })
     }
 
-    pub fn set_node_state(&self, id: i64, state: &str) -> Result<()> {
+    pub fn set_node_state(&self, id: i64, state: NodeState) -> Result<()> {
         self.with(|c| {
             c.execute(
                 "UPDATE exploration_nodes SET state=?1, updated_at=?2 WHERE id=?3",
-                params![state, timeutil::now(), id],
+                params![state.as_str(), timeutil::now(), id],
             )?;
             Ok(())
         })
@@ -276,7 +277,7 @@ impl Db {
         &self,
         flow_id: &str,
         kind: Option<&str>,
-        state: Option<&str>,
+        state: Option<NodeState>,
         limit: i64,
     ) -> Result<Vec<ExplorationNode>> {
         self.with(|c| {
@@ -292,7 +293,7 @@ impl Db {
                 (Some(k), Some(s)) => {
                     sql.push_str(" ORDER BY id DESC LIMIT ?4");
                     let mut st = c.prepare(&sql)?;
-                    let rows = st.query_map(params![flow_id, k, s, limit], node_from_row)?;
+                    let rows = st.query_map(params![flow_id, k, s.as_str(), limit], node_from_row)?;
                     return Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?);
                 }
                 (Some(k), None) => {
@@ -304,7 +305,7 @@ impl Db {
                 (None, Some(s)) => {
                     sql.push_str(" ORDER BY id DESC LIMIT ?3");
                     let mut st = c.prepare(&sql)?;
-                    let rows = st.query_map(params![flow_id, s, limit], node_from_row)?;
+                    let rows = st.query_map(params![flow_id, s.as_str(), limit], node_from_row)?;
                     return Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?);
                 }
                 (None, None) => {
@@ -662,7 +663,7 @@ impl Db {
                         flow_id,
                         timeutil::now(),
                         finding.title,
-                        finding.severity,
+                        finding.severity.as_str(),
                         finding.asset,
                         finding.port,
                         finding.proto,
@@ -720,7 +721,7 @@ pub fn host_of(raw: &str) -> String {
 mod tests {
     use super::*;
     use crate::config::{Config, Paths};
-    use crate::storage::models::NewFinding;
+    use crate::storage::models::{NewFinding, Severity};
     use serde_json::json;
 
     #[test]
@@ -772,7 +773,7 @@ mod tests {
     fn finding() -> NewFinding {
         NewFinding {
             title: "Missing HSTS".into(),
-            severity: "low".into(),
+            severity: Severity::Low,
             asset: "example.com".into(),
             port: None,
             proto: None,
@@ -823,7 +824,7 @@ mod tests {
             None,
             None,
             "intent",
-            "open",
+            NodeState::Open,
             "low",
             &json!({"priority": 1}),
             "planner",
@@ -835,7 +836,7 @@ mod tests {
             None,
             None,
             "intent",
-            "open",
+            NodeState::Open,
             "high",
             &json!({"priority": 9}),
             "planner",

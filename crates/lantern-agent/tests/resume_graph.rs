@@ -100,7 +100,7 @@ async fn resume_from_assess_skips_the_assessment_and_writes_the_report() {
     
     assert_eq!(
         agent.db.get_flow(flow_id).unwrap().unwrap().status,
-        "partial"
+        lantern_core::storage::models::FlowStatus::Partial
     );
 }
 

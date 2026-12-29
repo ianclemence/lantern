@@ -248,7 +248,7 @@ pub(crate) fn format_outcome(agent: &AgentCtx, out: &FlowOutcome) -> anyhow::Res
     let status = agent
         .db
         .get_flow(&out.flow_id)?
-        .map(|f| f.status)
+        .map(|f| f.status.to_string())
         .unwrap_or_else(|| "unknown".into());
     writeln!(
         s,

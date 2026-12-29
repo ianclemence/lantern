@@ -2,7 +2,7 @@
 
 use lantern_agent::{verify, AgentCtx};
 use lantern_core::config::{Config, Paths};
-use lantern_core::storage::models::{NewFinding, NewTraffic};
+use lantern_core::storage::models::{NewFinding, NewTraffic, Severity};
 use serde_json::json;
 
 fn config(tag: &str) -> Config {
@@ -40,7 +40,7 @@ fn traffic(url: &str, body: &str) -> NewTraffic {
 fn finding() -> NewFinding {
     NewFinding {
         title: "Missing header".into(),
-        severity: "low".into(),
+        severity: Severity::Low,
         asset: "127.0.0.1".into(),
         port: None,
         proto: None,

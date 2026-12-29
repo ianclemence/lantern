@@ -1,22 +1,22 @@
 
 
-use lantern_core::storage::models::NewFinding;
+use lantern_core::storage::models::{NewFinding, Severity};
 use serde_json::Value;
 
-pub fn severity_norm(raw: &str) -> String {
+pub fn severity_norm(raw: &str) -> Severity {
     let s = raw.trim().to_ascii_lowercase();
     for (needle, norm) in [
-        ("crit", "critical"),
-        ("high", "high"),
-        ("med", "medium"),
-        ("low", "low"),
-        ("info", "info"),
+        ("crit", Severity::Critical),
+        ("high", Severity::High),
+        ("med", Severity::Medium),
+        ("low", Severity::Low),
+        ("info", Severity::Info),
     ] {
         if s.starts_with(needle) {
-            return norm.to_string();
+            return norm;
         }
     }
-    "info".to_string()
+    Severity::Info
 }
 
 fn as_str(v: Option<&Value>) -> Option<String> {
@@ -39,8 +39,7 @@ fn to_finding(v: &Value) -> Option<NewFinding> {
     });
     Some(NewFinding {
         title: lantern_core::text_clip(&title, 60),
-        severity: severity_norm(as_str(v.get("severity")).as_deref().unwrap_or("info")),
-        asset,
+        severity: severity_norm(as_str(v.get("severity")).as_deref().unwrap_or("info")),        asset,
         port,
         proto: as_str(v.get("proto")),
         description: lantern_core::text_clip(&description, 400),
@@ -161,7 +160,7 @@ mod tests {
         let out = extract(SAMPLE);
         assert_eq!(out.len(), 1, "the empty finding must be dropped");
         assert_eq!(out[0].title, "Directory listing enabled");
-        assert_eq!(out[0].severity, "medium", "severity is normalised");
+        assert_eq!(out[0].severity, Severity::Medium, "severity is normalised");
         assert_eq!(out[0].port, Some(443));
         assert_eq!(out[0].confidence, Some(0.82));
         assert!(out[0].evidence.as_deref().unwrap().contains("GET /images"));
@@ -190,7 +189,7 @@ mod tests {
             r#"{"findings":[{"title":"T","description":"D","severity":"urgent","confidence":3.1}]}"#,
         );
         assert_eq!(out.len(), 1);
-        assert_eq!(out[0].severity, "info", "unknown severity becomes info");
+        assert_eq!(out[0].severity, Severity::Info, "unknown severity becomes info");
         assert_eq!(out[0].confidence, Some(1.0), "confidence is clamped");
         assert!(out[0].judge.is_none());
     }

@@ -5,6 +5,7 @@ use lantern_core::canary::Canary;
 use lantern_core::config::Config;
 use lantern_core::ids;
 use lantern_core::scope::Scope;
+use lantern_core::storage::models::FlowStatus;
 use lantern_core::storage::Db;
 use lantern_tools::ctx::ToolCtx;
 use lantern_tools::registry::Registry;
@@ -199,7 +200,7 @@ pub async fn run(config: Config, args: Args) -> anyhow::Result<()> {
         "offensive": args.offensive,
     });
     db.create_flow(&flow_id, &args.target, &scope.render(), &options)?;
-    db.set_flow_status(&flow_id, "running")?;
+    db.set_flow_status(&flow_id, FlowStatus::Running)?;
 
     let budget = Budget::new(config.data_cap_bytes, 0);
     let ctx = ToolCtx::new(
@@ -235,7 +236,9 @@ pub async fn run(config: Config, args: Args) -> anyhow::Result<()> {
                             "--finding-title needs captured traffic; this tool produced none"
                         );
                     };
-                    let severity = args.severity.clone().unwrap_or_else(|| "info".into());
+                    let severity = lantern_agent::findings::severity_norm(
+                        args.severity.as_deref().unwrap_or("info"),
+                    );
                     let port = args.port.map(i64::from).or_else(|| {
                         out.data
                             .get("port")
@@ -306,7 +309,14 @@ pub fn finish_probe_flow(
     ok: bool,
 ) -> anyhow::Result<()> {
     db.set_flow_stats(flow_id, 0, tool_calls)?;
-    db.set_flow_status(flow_id, if ok { "completed" } else { "failed" })?;
+    db.set_flow_status(
+        flow_id,
+        if ok {
+            FlowStatus::Completed
+        } else {
+            FlowStatus::Failed
+        },
+    )?;
     Ok(())
 }
 

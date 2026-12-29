@@ -4,6 +4,7 @@ use lantern_core::budget::Budget;
 use lantern_core::config::Config;
 use lantern_core::ids;
 use lantern_core::scope::Scope;
+use lantern_core::storage::models::FlowStatus;
 use lantern_core::storage::Db;
 use lantern_tools::ctx::ToolCtx;
 use lantern_tools::registry::Registry;
@@ -106,7 +107,7 @@ pub async fn run(config: Config, args: Args) -> anyhow::Result<()> {
         &scope.render(),
         &json!({"mode": "diagnose", "host": host}),
     )?;
-    db.set_flow_status(&flow_id, "running")?;
+    db.set_flow_status(&flow_id, FlowStatus::Running)?;
     let ctx = ToolCtx::new(
         Arc::new(config.clone()),
         db.clone(),
@@ -214,7 +215,11 @@ pub async fn run(config: Config, args: Args) -> anyhow::Result<()> {
     if let Some(title) = &args.finding_title {
         let finding = lantern_core::storage::models::NewFinding {
             title: title.clone(),
-            severity: args.severity.clone().unwrap_or_else(|| "medium".into()),
+            severity: args
+                .severity
+                .as_deref()
+                .map(lantern_agent::findings::severity_norm)
+                .unwrap_or(lantern_core::storage::models::Severity::Medium),
             asset: args.target.clone(),
             port: explicit.map(i64::from).or(Some(443)),
             proto: Some("tcp".into()),
@@ -271,7 +276,7 @@ pub async fn run(config: Config, args: Args) -> anyhow::Result<()> {
         .tool_call_count()
         .max(usize::from(!traffic_ids.is_empty()));
     db.set_flow_stats(&flow_id, 0, calls)?;
-    db.set_flow_status(&flow_id, "completed")?;
+    db.set_flow_status(&flow_id, FlowStatus::Completed)?;
     Ok(())
 }
 

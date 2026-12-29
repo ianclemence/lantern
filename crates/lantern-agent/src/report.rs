@@ -1,21 +1,11 @@
 
 
 use lantern_core::config::Config;
-use lantern_core::storage::models::TrafficEvidence;
+use lantern_core::storage::models::{NodeState, TrafficEvidence};
 use lantern_core::storage::Db;
 use lantern_core::timeutil;
 use std::collections::HashMap;
 use std::path::PathBuf;
-
-fn severity_order(s: &str) -> u8 {
-    match s {
-        "critical" => 0,
-        "high" => 1,
-        "medium" => 2,
-        "low" => 3,
-        _ => 4,
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EventClass {
@@ -159,7 +149,7 @@ pub fn build(db: &Db, flow_id: &str) -> anyhow::Result<String> {
     let mut findings = db.findings_for_flow(flow_id)?;
     findings.sort_by_key(|f| {
         (
-            severity_order(&f.severity),
+            f.severity.rank(),
             -f.confidence.unwrap_or(0.0) as i64,
         )
     });
@@ -619,7 +609,7 @@ pub fn build(db: &Db, flow_id: &str) -> anyhow::Result<String> {
     }
 
     let facts = db
-        .nodes_for_flow(flow_id, Some("fact"), Some("confirmed"), 200)
+        .nodes_for_flow(flow_id, Some("fact"), Some(NodeState::Confirmed), 200)
         .unwrap_or_default();
     let mut ruled_out = Vec::new();
     let mut unverified = Vec::new();
@@ -765,7 +755,7 @@ fn causal_edge(
 mod tests {
     use super::*;
     use lantern_core::config::Paths;
-    use lantern_core::storage::models::NewFinding;
+    use lantern_core::storage::models::{NewFinding, Severity};
     
 
     fn fixture() -> (Config, Db, String) {
@@ -823,7 +813,7 @@ mod tests {
             &flow_id,
             &NewFinding {
                 title: "Missing CSP".into(),
-                severity: "medium".into(),
+                severity: Severity::Medium,
                 asset: "example.com".into(),
                 port: Some(443),
                 proto: Some("tcp".into()),
@@ -860,13 +850,13 @@ mod tests {
         assert_eq!(asset_host("Example.COM."), "example.com");
     }
 
-    fn f(sev: &str, title: &str, desc: &str) -> lantern_core::storage::models::Finding {
+    fn f(sev: Severity, title: &str, desc: &str) -> lantern_core::storage::models::Finding {
         lantern_core::storage::models::Finding {
             id: 0,
             flow_id: "flw".into(),
             ts: 0,
             title: title.into(),
-            severity: sev.into(),
+            severity: sev,
             asset: "host".into(),
             port: None,
             proto: None,
@@ -882,11 +872,11 @@ mod tests {
     #[test]
     fn causal_graph_links_a_disclosure_to_the_database_it_names() {
         let debug = f(
-            "medium",
+            Severity::Medium,
             "Django DEBUG page",
             "leaks database name safari_survey_db_v1",
         );
-        let db = f("medium", "PostgreSQL exposed", "port 5432 reachable");
+        let db = f(Severity::Medium, "PostgreSQL exposed", "port 5432 reachable");
         assert_eq!(attack_kind(&debug.title, &debug.description), "disclosure");
         assert_eq!(attack_kind(&db.title, &db.description), "database");
         assert!(causal_edge(&debug, &db).is_some());
@@ -895,8 +885,8 @@ mod tests {
 
     #[test]
     fn causal_graph_does_not_invent_edges_between_peers() {
-        let a = f("medium", "PostgreSQL exposed", "port 5432");
-        let b = f("low", "DMARC sp=none", "spoofing possible");
+        let a = f(Severity::Medium, "PostgreSQL exposed", "port 5432");
+        let b = f(Severity::Low, "DMARC sp=none", "spoofing possible");
         assert!(causal_edge(&a, &b).is_none());
         assert!(causal_edge(&b, &a).is_none());
     }

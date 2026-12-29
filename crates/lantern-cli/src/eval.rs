@@ -172,7 +172,7 @@ fn grade_detection(
             hay(f).contains(&needle)
                 && e.severity
                     .as_deref()
-                    .map(|s| f.severity.eq_ignore_ascii_case(s))
+                    .map(|s| f.severity.as_str().eq_ignore_ascii_case(s))
                     .unwrap_or(true)
         });
         checks.push(Check {
@@ -534,7 +534,7 @@ pub async fn run_all(config: &Config, dir: &str) -> anyhow::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lantern_core::storage::models::Finding;
+    use lantern_core::storage::models::{Finding, Severity};
 
     fn finding(title: &str, severity: &str) -> Finding {
         Finding {
@@ -542,7 +542,7 @@ mod tests {
             flow_id: "f".into(),
             ts: 0,
             title: title.into(),
-            severity: severity.into(),
+            severity: Severity::parse(severity).unwrap(),
             asset: "127.0.0.1".into(),
             port: Some(8000),
             proto: Some("tcp".into()),

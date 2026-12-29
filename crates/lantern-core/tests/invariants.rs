@@ -2,7 +2,7 @@
 
 use lantern_core::config::{Config, Paths};
 use lantern_core::scope::Scope;
-use lantern_core::storage::models::{NewFinding, NewTraffic};
+use lantern_core::storage::models::{NewFinding, NewTraffic, Severity};
 use lantern_core::storage::{graph::host_of, Db};
 use proptest::prelude::*;
 use serde_json::json;
@@ -167,7 +167,7 @@ fn traffic(url: &str) -> NewTraffic {
 fn finding(asset: &str) -> NewFinding {
     NewFinding {
         title: "Finding".into(),
-        severity: "low".into(),
+        severity: Severity::Low,
         asset: asset.into(),
         port: None,
         proto: None,

@@ -2,6 +2,7 @@
 
 use crate::run::{self, short_flow_id};
 use lantern_core::config::Config;
+use lantern_core::storage::models::QueueStatus;
 use lantern_core::storage::Db;
 use lantern_core::timeutil;
 use serde::{Deserialize, Serialize};
@@ -102,7 +103,12 @@ pub fn queue_add(
 
 pub fn queue_list(config: &Config, status: Option<String>) -> anyhow::Result<()> {
     let db = Db::open(&config.paths.db())?;
-    let jobs = db.list_queue(status.as_deref())?;
+    let filter = status.as_deref().and_then(QueueStatus::parse);
+    let jobs = if status.is_some() && filter.is_none() {
+        Vec::new()
+    } else {
+        db.list_queue(filter)?
+    };
     if jobs.is_empty() {
         println!(
             "queue is empty{}",
@@ -602,7 +608,7 @@ mod tests {
         let db = Db::open(&config.paths.db()).unwrap();
         let jobs = db.list_queue(None).unwrap();
         assert_eq!(jobs.len(), 1);
-        assert_eq!(jobs[0].status, "done", "{:?}", jobs[0].error);
+        assert_eq!(jobs[0].status, QueueStatus::Done, "{:?}", jobs[0].error);
 
         assert!(
             claim_one(&config).await.unwrap().is_none(),
@@ -672,7 +678,7 @@ mod tests {
         let db = Db::open(&config.paths.db()).unwrap();
         let jobs = db.list_queue(None).unwrap();
         assert_eq!(jobs.len(), 1);
-        assert_eq!(jobs[0].status, "done", "{:?}", jobs[0].error);
+        assert_eq!(jobs[0].status, QueueStatus::Done, "{:?}", jobs[0].error);
         let flow_id = jobs[0].flow_id.as_deref().expect("the job ran a flow");
         let flow = db.get_flow(flow_id).unwrap().expect("the flow exists");
         assert_eq!(
@@ -706,6 +712,6 @@ mod tests {
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].id, job.id);
         assert!(jobs[0].options.is_none(), "the legacy row keeps null options");
-        assert_eq!(jobs[0].status, "done", "{:?}", jobs[0].error);
+        assert_eq!(jobs[0].status, QueueStatus::Done, "{:?}", jobs[0].error);
     }
 }

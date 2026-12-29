@@ -5,7 +5,7 @@ use lantern_core::budget::{dir_size, Budget};
 use lantern_core::config::Config;
 use lantern_core::providers;
 use lantern_core::retention;
-use lantern_core::storage::models::NewFinding;
+use lantern_core::storage::models::{FlowStatus, NewFinding};
 use lantern_core::storage::Db;
 use lantern_core::timeutil;
 use lantern_llm::models::{self, Endpoint, Kind};
@@ -709,7 +709,11 @@ pub fn state_import(config: &Config, file: &Path, yes: bool) -> Result<()> {
         }
         let options = f.get("options").cloned().unwrap_or(json!({}));
         db.create_flow(id, target, scope, &options)?;
-        if let Some(status) = f.get("status").and_then(|v| v.as_str()) {
+        if let Some(status) = f
+            .get("status")
+            .and_then(|v| v.as_str())
+            .and_then(FlowStatus::parse)
+        {
             db.set_flow_status(id, status)?;
         }
         flows += 1;

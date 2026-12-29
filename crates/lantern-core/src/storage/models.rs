@@ -2,12 +2,89 @@
 
 use serde::{Deserialize, Serialize};
 
+macro_rules! str_enum {
+    ($name:ident { $($variant:ident => $label:literal),+ $(,)? }) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+        pub enum $name {
+            $(
+                #[serde(rename = $label)]
+                $variant,
+            )+
+        }
+
+        impl $name {
+            pub fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $label,)+
+                }
+            }
+
+            pub fn parse(raw: &str) -> Option<Self> {
+                Some(match raw {
+                    $($label => Self::$variant,)+
+                    _ => return None,
+                })
+            }
+        }
+
+        impl std::fmt::Display for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(self.as_str())
+            }
+        }
+    };
+}
+
+str_enum!(FlowStatus {
+    Created => "created",
+    Running => "running",
+    Completed => "completed",
+    Failed => "failed",
+    Aborted => "aborted",
+    Partial => "partial",
+});
+
+str_enum!(Severity {
+    Info => "info",
+    Low => "low",
+    Medium => "medium",
+    High => "high",
+    Critical => "critical",
+});
+
+str_enum!(NodeState {
+    Open => "open",
+    Running => "running",
+    Done => "done",
+    Blocked => "blocked",
+    Confirmed => "confirmed",
+});
+
+str_enum!(QueueStatus {
+    Pending => "pending",
+    Running => "running",
+    Done => "done",
+    Failed => "failed",
+});
+
+impl Severity {
+    pub fn rank(self) -> u8 {
+        match self {
+            Self::Critical => 0,
+            Self::High => 1,
+            Self::Medium => 2,
+            Self::Low => 3,
+            Self::Info => 4,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Flow {
     pub id: String,
     pub target: String,
     pub scope: String,
-    pub status: String,
+    pub status: FlowStatus,
     pub options: serde_json::Value,
     pub created_at: i64,
     pub updated_at: i64,
@@ -81,7 +158,7 @@ pub struct Finding {
     pub ts: i64,
     pub title: String,
     
-    pub severity: String,
+    pub severity: Severity,
     pub asset: String,
     pub port: Option<i64>,
     pub proto: Option<String>,
@@ -96,7 +173,7 @@ pub struct Finding {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NewFinding {
     pub title: String,
-    pub severity: String,
+    pub severity: Severity,
     pub asset: String,
     pub port: Option<i64>,
     pub proto: Option<String>,
@@ -214,7 +291,7 @@ pub struct QueueJob {
     pub dry_run: bool,
     pub steps: Option<i64>,
     pub options: Option<serde_json::Value>,
-    pub status: String,
+    pub status: QueueStatus,
     pub flow_id: Option<String>,
     pub error: Option<String>,
     pub created_at: i64,
@@ -254,7 +331,7 @@ pub struct ExplorationNode {
     pub goal_id: Option<i64>,
     pub parent_id: Option<i64>,
     pub kind: String,
-    pub state: String,
+    pub state: NodeState,
     pub title: String,
     pub payload: serde_json::Value,
     pub origin: String,
@@ -312,4 +389,91 @@ pub struct NewTraffic {
     pub request_bytes: i64,
     pub response_bytes: i64,
     pub truncated: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn states_round_trip_through_their_stored_strings() {
+        for status in [
+            FlowStatus::Created,
+            FlowStatus::Running,
+            FlowStatus::Completed,
+            FlowStatus::Failed,
+            FlowStatus::Aborted,
+            FlowStatus::Partial,
+        ] {
+            assert_eq!(FlowStatus::parse(status.as_str()), Some(status));
+            assert_eq!(
+                serde_json::to_string(&status).unwrap(),
+                format!("\"{}\"", status.as_str())
+            );
+            assert_eq!(status.to_string(), status.as_str());
+        }
+
+        for severity in [
+            Severity::Info,
+            Severity::Low,
+            Severity::Medium,
+            Severity::High,
+            Severity::Critical,
+        ] {
+            assert_eq!(Severity::parse(severity.as_str()), Some(severity));
+            assert_eq!(
+                serde_json::to_string(&severity).unwrap(),
+                format!("\"{}\"", severity.as_str())
+            );
+            assert_eq!(severity.to_string(), severity.as_str());
+        }
+
+        for state in [
+            NodeState::Open,
+            NodeState::Running,
+            NodeState::Done,
+            NodeState::Blocked,
+            NodeState::Confirmed,
+        ] {
+            assert_eq!(NodeState::parse(state.as_str()), Some(state));
+            assert_eq!(
+                serde_json::to_string(&state).unwrap(),
+                format!("\"{}\"", state.as_str())
+            );
+            assert_eq!(state.to_string(), state.as_str());
+        }
+
+        for status in [
+            QueueStatus::Pending,
+            QueueStatus::Running,
+            QueueStatus::Done,
+            QueueStatus::Failed,
+        ] {
+            assert_eq!(QueueStatus::parse(status.as_str()), Some(status));
+            assert_eq!(
+                serde_json::to_string(&status).unwrap(),
+                format!("\"{}\"", status.as_str())
+            );
+            assert_eq!(status.to_string(), status.as_str());
+        }
+    }
+
+    #[test]
+    fn unknown_state_strings_do_not_parse() {
+        assert_eq!(FlowStatus::parse("done"), None);
+        assert_eq!(FlowStatus::parse("Completed"), None);
+        assert_eq!(FlowStatus::parse(""), None);
+        assert_eq!(Severity::parse("urgent"), None);
+        assert_eq!(NodeState::parse("closed"), None);
+        assert_eq!(QueueStatus::parse("queued"), None);
+    }
+
+    #[test]
+    fn severity_rank_matches_the_old_sql_case_order() {
+        assert!(Severity::Critical.rank() < Severity::High.rank());
+        assert!(Severity::High.rank() < Severity::Medium.rank());
+        assert!(Severity::Medium.rank() < Severity::Low.rank());
+        assert!(Severity::Low.rank() < Severity::Info.rank());
+        assert_eq!(Severity::Info.rank(), 4);
+    }
 }

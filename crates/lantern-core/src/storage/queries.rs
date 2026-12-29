@@ -41,8 +41,15 @@ impl Db {
         self.with(|c| {
             c.execute(
                 "INSERT INTO flows (id, target, scope, status, options, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, 'created', ?4, ?5, ?5)",
-                params![id, target, scope, options.to_string(), now],
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+                params![
+                    id,
+                    target,
+                    scope,
+                    FlowStatus::Created.as_str(),
+                    options.to_string(),
+                    now
+                ],
             )?;
             Ok(())
         })?;
@@ -56,7 +63,7 @@ impl Db {
             id: r.get(0)?,
             target: r.get(1)?,
             scope: r.get(2)?,
-            status: r.get(3)?,
+            status: super::parse_state_cell(r.get(3)?, FlowStatus::parse)?,
             options: serde_json::from_str(&opts).unwrap_or(serde_json::Value::Null),
             created_at: r.get(5)?,
             updated_at: r.get(6)?,
@@ -83,11 +90,11 @@ impl Db {
         })
     }
 
-    pub fn set_flow_status(&self, id: &str, status: &str) -> Result<()> {
+    pub fn set_flow_status(&self, id: &str, status: FlowStatus) -> Result<()> {
         self.with(|c| {
             c.execute(
                 "UPDATE flows SET status = ?1, updated_at = ?2 WHERE id = ?3",
-                params![status, timeutil::now(), id],
+                params![status.as_str(), timeutil::now(), id],
             )?;
             Ok(())
         })
@@ -100,7 +107,7 @@ impl Db {
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
         })?;
         for id in &ids {
-            self.set_flow_status(id, "aborted")?;
+            self.set_flow_status(id, FlowStatus::Aborted)?;
 
             self.with(|c| {
                 c.execute(
@@ -529,7 +536,7 @@ impl Db {
                     flow_id,
                     timeutil::now(),
                     f.title,
-                    f.severity,
+                    f.severity.as_str(),
                     f.asset,
                     f.port,
                     f.proto,
@@ -550,7 +557,7 @@ impl Db {
             flow_id: r.get(1)?,
             ts: r.get(2)?,
             title: r.get(3)?,
-            severity: r.get(4)?,
+            severity: super::parse_state_cell(r.get(4)?, Severity::parse)?,
             asset: r.get(5)?,
             port: r.get(6)?,
             proto: r.get(7)?,
@@ -597,12 +604,13 @@ impl Db {
                 "SELECT id, flow_id, ts, title, severity, asset, port, proto, description,
                         evidence, remediation, confidence, judge, status
                  FROM findings WHERE flow_id = ?1
-                 ORDER BY CASE severity
-                    WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2
-                    WHEN 'low' THEN 3 ELSE 4 END, id",
+                 ORDER BY id",
             )?;
-            let rows = st.query_map(params![flow_id], Self::finding_from_row)?;
-            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+            let mut rows = st
+                .query_map(params![flow_id], Self::finding_from_row)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows.sort_by_key(|f| (f.severity.rank(), f.id));
+            Ok(rows)
         })
     }
 
@@ -1494,7 +1502,7 @@ impl Db {
             dry_run: r.get::<_, i64>(5)? != 0,
             steps: r.get(6)?,
             options: options.and_then(|s| serde_json::from_str(&s).ok()),
-            status: r.get(8)?,
+            status: super::parse_state_cell(r.get(8)?, QueueStatus::parse)?,
             flow_id: r.get(9)?,
             error: r.get(10)?,
             created_at: r.get(11)?,
@@ -1518,7 +1526,7 @@ impl Db {
         let id = self.with(|c| {
             c.execute(
                 "INSERT INTO queue (target, scope, roles, offensive, dry_run, steps, options, status, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![
                     target,
                     scope,
@@ -1527,6 +1535,7 @@ impl Db {
                     dry_run as i64,
                     steps,
                     options.map(|v| v.to_string()),
+                    QueueStatus::Pending.as_str(),
                     now
                 ],
             )?;
@@ -1546,7 +1555,7 @@ impl Db {
         )
     }
 
-    pub fn list_queue(&self, status: Option<&str>) -> Result<Vec<QueueJob>> {
+    pub fn list_queue(&self, status: Option<QueueStatus>) -> Result<Vec<QueueJob>> {
         self.with(|c| {
             let mut st = match status {
                 Some(_) => c.prepare(
@@ -1561,7 +1570,7 @@ impl Db {
                 )?,
             };
             let rows = match status {
-                Some(s) => st.query_map(params![s], Self::queue_from_row)?,
+                Some(s) => st.query_map(params![s.as_str()], Self::queue_from_row)?,
                 None => st.query_map([], Self::queue_from_row)?,
             };
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -1579,8 +1588,8 @@ impl Db {
                 .optional()?;
             let Some(id) = id else { return Ok(None) };
             c.execute(
-                "UPDATE queue SET status = 'running', started_at = ?2 WHERE id = ?1",
-                params![id, timeutil::now()],
+                "UPDATE queue SET status = ?2, started_at = ?3 WHERE id = ?1",
+                params![id, QueueStatus::Running.as_str(), timeutil::now()],
             )?;
             let mut st = c.prepare(
                 "SELECT id, target, scope, roles, offensive, dry_run, steps, options, status, flow_id,
@@ -1597,11 +1606,15 @@ impl Db {
         flow_id: Option<&str>,
         error: Option<&str>,
     ) -> Result<()> {
-        let status = if error.is_some() { "failed" } else { "done" };
+        let status = if error.is_some() {
+            QueueStatus::Failed
+        } else {
+            QueueStatus::Done
+        };
         self.with(|c| {
             c.execute(
                 "UPDATE queue SET status = ?1, flow_id = ?2, error = ?3, finished_at = ?4 WHERE id = ?5",
-                params![status, flow_id, error, timeutil::now(), id],
+                params![status.as_str(), flow_id, error, timeutil::now(), id],
             )?;
             Ok(())
         })
@@ -1614,12 +1627,14 @@ impl Db {
                     r.get(0)
                 })
                 .optional()?;
-            match status.as_deref() {
-                None => Ok(false),
-                Some("running") => Err(crate::CoreError::Other(format!(
+            let Some(stored) = status else {
+                return Ok(false);
+            };
+            match QueueStatus::parse(&stored) {
+                Some(QueueStatus::Running) => Err(crate::CoreError::Other(format!(
                     "job {id} is currently running"
                 ))),
-                Some(_) => {
+                _ => {
                     c.execute("DELETE FROM queue WHERE id=?1", params![id])?;
                     Ok(true)
                 }
@@ -1669,7 +1684,7 @@ mod tests {
             &serde_json::json!({}),
         )
         .unwrap();
-        db.set_flow_status("flw_run", "running").unwrap();
+        db.set_flow_status("flw_run", FlowStatus::Running).unwrap();
         db.create_flow(
             "flw_done",
             "example.com",
@@ -1677,14 +1692,15 @@ mod tests {
             &serde_json::json!({}),
         )
         .unwrap();
-        db.set_flow_status("flw_done", "completed").unwrap();
+        db.set_flow_status("flw_done", FlowStatus::Completed)
+            .unwrap();
         let node = db
             .add_node(
                 "flw_run",
                 None,
                 None,
                 "intent",
-                "running",
+                NodeState::Running,
                 "stale intent",
                 &serde_json::json!({}),
                 "planner",
@@ -1693,14 +1709,17 @@ mod tests {
             .unwrap();
 
         assert_eq!(db.abandon_interrupted_flows().unwrap(), 1);
-        assert_eq!(db.get_flow("flw_run").unwrap().unwrap().status, "aborted");
+        assert_eq!(
+            db.get_flow("flw_run").unwrap().unwrap().status,
+            FlowStatus::Aborted
+        );
         assert_eq!(
             db.get_flow("flw_done").unwrap().unwrap().status,
-            "completed"
+            FlowStatus::Completed
         );
         assert_eq!(
             db.node(node.id).unwrap().unwrap().state,
-            "blocked",
+            NodeState::Blocked,
             "a claimed intent from a dead process is not left running"
         );
         assert_eq!(
@@ -1721,7 +1740,7 @@ mod tests {
                 &serde_json::json!({}),
             )
             .unwrap();
-        assert_eq!(f.status, "created");
+        assert_eq!(f.status, FlowStatus::Created);
 
         let t = db
             .insert_task(&f.id, "planner", "recon", &serde_json::json!({"k": 1}))
@@ -1739,7 +1758,7 @@ mod tests {
                 &f.id,
                 &NewFinding {
                     title: "OpenSSH exposed".into(),
-                    severity: "medium".into(),
+                    severity: Severity::Medium,
                     asset: "192.168.0.107".into(),
                     port: Some(22),
                     proto: Some("tcp".into()),
@@ -1754,13 +1773,13 @@ mod tests {
         assert!(fid > 0);
         let mut fs = db.findings_for_flow(&f.id).unwrap();
         assert_eq!(fs.len(), 1);
-        assert_eq!(fs[0].severity, "medium");
+        assert_eq!(fs[0].severity, Severity::Medium);
 
         db.add_finding(
             &f.id,
             &NewFinding {
                 title: "critical".into(),
-                severity: "critical".into(),
+                severity: Severity::Critical,
                 asset: "x".into(),
                 port: None,
                 proto: None,
@@ -1773,10 +1792,13 @@ mod tests {
         )
         .unwrap();
         fs = db.findings_for_flow(&f.id).unwrap();
-        assert_eq!(fs[0].severity, "critical");
+        assert_eq!(fs[0].severity, Severity::Critical);
 
-        db.set_flow_status(&f.id, "done").unwrap();
-        assert_eq!(db.get_flow(&f.id).unwrap().unwrap().status, "done");
+        db.set_flow_status(&f.id, FlowStatus::Completed).unwrap();
+        assert_eq!(
+            db.get_flow(&f.id).unwrap().unwrap().status,
+            FlowStatus::Completed
+        );
     }
 
     #[test]
@@ -1888,7 +1910,7 @@ mod tests {
             "flw_d",
             &NewFinding {
                 title: "x".into(),
-                severity: "low".into(),
+                severity: Severity::Low,
                 asset: "example.com".into(),
                 port: None,
                 proto: None,
@@ -1988,14 +2010,14 @@ mod tests {
                 None,
             )
             .unwrap();
-        assert_eq!(a.status, "pending");
+        assert_eq!(a.status, QueueStatus::Pending);
         assert_eq!(b.roles.as_deref(), Some("researcher"));
         assert!(b.offensive);
         assert_eq!(b.steps, Some(4));
 
         let claimed = db.claim_next_queued().unwrap().expect("a job");
         assert_eq!(claimed.id, a.id, "oldest first");
-        assert_eq!(claimed.status, "running");
+        assert_eq!(claimed.status, QueueStatus::Running);
         assert!(claimed.started_at.is_some());
 
         let next = db.claim_next_queued().unwrap().expect("b job");
@@ -2023,7 +2045,7 @@ mod tests {
         db.claim_next_queued().unwrap();
         db.finish_queue_job(job.id, Some("flw_abc"), None).unwrap();
         let done = db.get_queue_job(job.id).unwrap().unwrap();
-        assert_eq!(done.status, "done");
+        assert_eq!(done.status, QueueStatus::Done);
         assert_eq!(done.flow_id.as_deref(), Some("flw_abc"));
         assert!(done.error.is_none());
         assert!(done.finished_at.is_some());
@@ -2042,7 +2064,7 @@ mod tests {
         db.claim_next_queued().unwrap();
         db.finish_queue_job(job2.id, None, Some("boom")).unwrap();
         let failed = db.get_queue_job(job2.id).unwrap().unwrap();
-        assert_eq!(failed.status, "failed");
+        assert_eq!(failed.status, QueueStatus::Failed);
         assert_eq!(failed.error.as_deref(), Some("boom"));
     }
 
@@ -2146,7 +2168,13 @@ mod tests {
         db.finish_queue_job(a.id, Some("flw_a"), None).unwrap();
 
         assert_eq!(db.list_queue(None).unwrap().len(), 2);
-        assert_eq!(db.list_queue(Some("done")).unwrap().len(), 1);
-        assert_eq!(db.list_queue(Some("pending")).unwrap().len(), 1);
+        assert_eq!(
+            db.list_queue(Some(QueueStatus::Done)).unwrap().len(),
+            1
+        );
+        assert_eq!(
+            db.list_queue(Some(QueueStatus::Pending)).unwrap().len(),
+            1
+        );
     }
 }

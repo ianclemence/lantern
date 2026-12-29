@@ -6,6 +6,7 @@ use crate::prompts;
 use crate::report;
 use crate::roles::{role, RoleId};
 use anyhow::Context as _;
+use lantern_core::storage::models::FlowStatus;
 use lantern_llm::provider::{ChatRequest, Message, StreamEvent, StreamSink};
 use lantern_llm::ContextWindow;
 use lantern_tools::ctx::ToolCtx;
@@ -561,7 +562,7 @@ pub async fn run_flow(agent: &AgentCtx, mut opts: FlowOptions) -> anyhow::Result
             }),
         )?;
     }
-    agent.db.set_flow_status(&flow_id, "running")?;
+    agent.db.set_flow_status(&flow_id, FlowStatus::Running)?;
     agent.db.add_event(
         Some(&flow_id),
         None,
@@ -609,11 +610,11 @@ pub async fn run_flow(agent: &AgentCtx, mut opts: FlowOptions) -> anyhow::Result
                 .db
                 .get_flow(&flow_id)?
                 .map(|f| f.status)
-                .unwrap_or_default();
+                .unwrap_or(FlowStatus::Running);
 
-            let final_status = wrapper_status(&current);
-            if final_status == "completed" {
-                agent.db.set_flow_status(&flow_id, "completed")?;
+            let final_status = wrapper_status(current);
+            if final_status == FlowStatus::Completed {
+                agent.db.set_flow_status(&flow_id, FlowStatus::Completed)?;
             }
             agent.db.add_event(
                 Some(&flow_id),
@@ -629,7 +630,7 @@ pub async fn run_flow(agent: &AgentCtx, mut opts: FlowOptions) -> anyhow::Result
             )?;
         }
         Err(e) => {
-            agent.db.set_flow_status(&flow_id, "failed")?;
+            agent.db.set_flow_status(&flow_id, FlowStatus::Failed)?;
             agent.db.add_event(
                 Some(&flow_id),
                 None,
@@ -665,20 +666,20 @@ pub async fn run_flow(agent: &AgentCtx, mut opts: FlowOptions) -> anyhow::Result
     outcome
 }
 
-fn wrapper_status(current: &str) -> &str {
+fn wrapper_status(current: FlowStatus) -> FlowStatus {
     match current {
-        "aborted" | "partial" | "failed" => current,
-        _ => "completed",
+        FlowStatus::Aborted | FlowStatus::Partial | FlowStatus::Failed => current,
+        _ => FlowStatus::Completed,
     }
 }
 
-fn final_status(aborted: bool, goals_open: usize) -> &'static str {
+fn final_status(aborted: bool, goals_open: usize) -> FlowStatus {
     if aborted {
-        "aborted"
+        FlowStatus::Aborted
     } else if goals_open > 0 {
-        "partial"
+        FlowStatus::Partial
     } else {
-        "completed"
+        FlowStatus::Completed
     }
 }
 
@@ -1002,9 +1003,9 @@ async fn run_inner(
     agent.db.set_flow_status(
         flow_id,
         if aborted(opts) {
-            "aborted"
+            FlowStatus::Aborted
         } else {
-            "completed"
+            FlowStatus::Completed
         },
     )?;
     agent
@@ -1846,17 +1847,17 @@ mod tests {
 
     #[test]
     fn outer_wrapper_does_not_flatten_partial_to_completed() {
-        assert_eq!(wrapper_status("partial"), "partial");
-        assert_eq!(wrapper_status("aborted"), "aborted");
-        assert_eq!(wrapper_status("failed"), "failed");
-        assert_eq!(wrapper_status("running"), "completed");
+        assert_eq!(wrapper_status(FlowStatus::Partial), FlowStatus::Partial);
+        assert_eq!(wrapper_status(FlowStatus::Aborted), FlowStatus::Aborted);
+        assert_eq!(wrapper_status(FlowStatus::Failed), FlowStatus::Failed);
+        assert_eq!(wrapper_status(FlowStatus::Running), FlowStatus::Completed);
     }
 
     #[test]
     fn open_goals_make_the_flow_partial_not_completed() {
-        assert_eq!(final_status(false, 0), "completed");
-        assert_eq!(final_status(false, 3), "partial");
-        assert_eq!(final_status(true, 3), "aborted");
+        assert_eq!(final_status(false, 0), FlowStatus::Completed);
+        assert_eq!(final_status(false, 3), FlowStatus::Partial);
+        assert_eq!(final_status(true, 3), FlowStatus::Aborted);
     }
 
     fn config() -> Config {
@@ -1932,7 +1933,7 @@ mod tests {
         assert!(body.contains("tokens"), "token line: {body}");
 
         let flow = agent.db.get_flow(&out.flow_id).unwrap().unwrap();
-        assert_eq!(flow.status, "completed");
+        assert_eq!(flow.status, FlowStatus::Completed);
         assert_eq!(flow.target, "127.0.0.1");
     }
 
@@ -2022,7 +2023,7 @@ mod tests {
         let out = run_flow(&agent, opts).await.expect("abort is not an error");
 
         let flow = agent.db.get_flow(&out.flow_id).unwrap().unwrap();
-        assert_eq!(flow.status, "aborted");
+        assert_eq!(flow.status, FlowStatus::Aborted);
         assert!(
             out.warnings.iter().any(|w| w.contains("aborted")),
             "warnings: {:?}",

@@ -6,7 +6,7 @@ use crate::prompts;
 use crate::roles::RoleId;
 use crate::runtime::{FlowOptions, ProgressEvent};
 use futures::future::join_all;
-use lantern_core::storage::models::{ExplorationNode, Goal, NewFinding};
+use lantern_core::storage::models::{ExplorationNode, Goal, NewFinding, NodeState, Severity};
 use lantern_llm::ContextWindow;
 use lantern_llm::provider::{
     ChatReply, ChatRequest, Message, StreamEvent, StreamSink, ToolDef,
@@ -271,10 +271,10 @@ fn graph_brief(shared: &Shared<'_>) -> String {
         .assets_for_flow_limited(shared.flow_id, 40)
         .unwrap_or_default();
     let facts = db
-        .nodes_for_flow(shared.flow_id, Some("fact"), Some("confirmed"), 20)
+        .nodes_for_flow(shared.flow_id, Some("fact"), Some(NodeState::Confirmed), 20)
         .unwrap_or_default();
     let findings = db
-        .nodes_for_flow(shared.flow_id, Some("finding"), Some("confirmed"), 10)
+        .nodes_for_flow(shared.flow_id, Some("finding"), Some(NodeState::Confirmed), 10)
         .unwrap_or_default();
     let intents = db
         .nodes_for_flow(shared.flow_id, Some("intent"), None, 30)
@@ -890,7 +890,7 @@ async fn planner_round(shared: &Shared<'_>, round: usize) -> anyhow::Result<()> 
         shared
             .agent
             .db
-            .nodes_for_flow(shared.flow_id, Some("intent"), Some("open"), 100)?;
+            .nodes_for_flow(shared.flow_id, Some("intent"), Some(NodeState::Open), 100)?;
     if existing.is_empty() {
         add_fallback_intents(shared, &open)?;
     }
@@ -912,7 +912,7 @@ fn add_fallback_intents(shared: &Shared<'_>, open: &[&Goal]) -> anyhow::Result<(
             Some(g.id),
             None,
             "intent",
-            "open",
+            NodeState::Open,
             &title,
             &json!({"priority": g.priority, "summary": g.text, "fallback": true}),
             "planner",
@@ -1026,13 +1026,13 @@ async fn run_worker(
             node.goal_id,
             Some(node.id),
             "fact",
-            "confirmed",
+            NodeState::Confirmed,
             "scripted run: no tools executed",
             &json!({"confidence": "inferred", "source": "inference"}),
             "worker",
             Some(&worker),
         )?;
-        shared.agent.db.set_node_state(node.id, "done")?;
+        shared.agent.db.set_node_state(node.id, NodeState::Done)?;
         stats.ok = true;
         return Ok(stats);
     }
@@ -1339,9 +1339,9 @@ async fn run_worker(
     shared.agent.db.set_node_state(
         node.id,
         if stats.tools > 0 || stats.facts > 0 {
-            "done"
+            NodeState::Done
         } else {
-            "blocked"
+            NodeState::Blocked
         },
     )?;
     stats.ok = stats.tools > 0 || stats.facts > 0 || stats.findings > 0;
@@ -1578,7 +1578,7 @@ async fn handle_graph_call(
                         goal_id,
                         parent_id,
                         "intent",
-                        "open",
+                        NodeState::Open,
                         summary,
                         &json!({"priority": priority, "summary": summary}),
                         "planner",
@@ -1679,7 +1679,7 @@ async fn handle_graph_call(
                     intent.and_then(|n| n.goal_id),
                     intent.map(|n| n.id),
                     "fact",
-                    "confirmed",
+                    NodeState::Confirmed,
                     summary,
                     &payload,
                     "worker",
@@ -1741,8 +1741,8 @@ async fn handle_graph_call(
                 severity: args
                     .get("severity")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("info")
-                    .to_ascii_lowercase(),
+                    .map(crate::findings::severity_norm)
+                    .unwrap_or(Severity::Info),
                 asset: asset.clone(),
                 port: None,
                 proto: None,
@@ -1874,7 +1874,7 @@ async fn handle_graph_call(
                         intent.and_then(|n| n.goal_id),
                         intent.map(|n| n.id),
                         "finding",
-                        "confirmed",
+                        NodeState::Confirmed,
                         title,
                         &json!({"finding_id": finding_id, "severity": finding.severity, "asset": asset, "traffic_ids": refs.iter().map(|r| r.0).collect::<Vec<_>>()}),
                         "worker",
@@ -2080,7 +2080,7 @@ fn auto_prove_evidenced_goals(shared: &Shared<'_>) {
         return;
     };
     let nodes = db
-        .nodes_for_flow(shared.flow_id, None, Some("confirmed"), 300)
+        .nodes_for_flow(shared.flow_id, None, Some(NodeState::Confirmed), 300)
         .unwrap_or_default();
     for goal in goals.iter().filter(|g| g.status == "open") {
         let mut finding_proof: Option<(i64, String)> = None;
@@ -2166,12 +2166,12 @@ async fn final_proof_round(shared: &Shared<'_>) -> anyhow::Result<()> {
     let evidence = shared
         .agent
         .db
-        .nodes_for_flow(shared.flow_id, Some("finding"), Some("confirmed"), 20)?
+        .nodes_for_flow(shared.flow_id, Some("finding"), Some(NodeState::Confirmed), 20)?
         .len()
         + shared
             .agent
             .db
-            .nodes_for_flow(shared.flow_id, Some("fact"), Some("confirmed"), 50)?
+            .nodes_for_flow(shared.flow_id, Some("fact"), Some(NodeState::Confirmed), 50)?
             .len();
     if evidence == 0 {
         return Ok(());
@@ -2326,7 +2326,7 @@ pub async fn run(
             intents_done,
             agent
                 .db
-                .nodes_for_flow(flow_id, Some("intent"), Some("done"), 1_000)?
+                .nodes_for_flow(flow_id, Some("intent"), Some(NodeState::Done), 1_000)?
                 .len(),
         );
         if round >= base_rounds && round == base_rounds {
@@ -2370,7 +2370,7 @@ pub async fn run(
 
         let open_intents = agent
             .db
-            .nodes_for_flow(flow_id, Some("intent"), Some("open"), 1_000)?
+            .nodes_for_flow(flow_id, Some("intent"), Some(NodeState::Open), 1_000)?
             .len();
         let active_workers = opts.workers.max(1).min(open_intents.max(1));
         emit(
@@ -2436,7 +2436,7 @@ pub async fn run(
 
         let done_intents = agent
             .db
-            .nodes_for_flow(flow_id, Some("intent"), Some("done"), 1_000)?
+            .nodes_for_flow(flow_id, Some("intent"), Some(NodeState::Done), 1_000)?
             .len();
         let progress_after = (
             agent
@@ -2639,7 +2639,7 @@ mod tests {
                 Some(goal.id),
                 None,
                 "intent",
-                "open",
+                NodeState::Open,
                 "enumerate hosts",
                 &json!({"confidence": "inferred"}),
                 "planner",
@@ -2671,7 +2671,7 @@ mod tests {
         };
         let exploration = agent
             .db
-            .nodes_for_flow(flow, Some("intent"), Some("open"), 10)
+            .nodes_for_flow(flow, Some("intent"), Some(NodeState::Open), 10)
             .unwrap()
             .remove(0);
         let stats = run_worker(&shared, exploration, "worker-1".into())
@@ -2683,7 +2683,7 @@ mod tests {
             "three loop turns plus exactly one salvage call on the last turn"
         );
         assert_eq!(stats.facts, 0);
-        agent.db.set_node_state(node.id, "done").unwrap();
+        agent.db.set_node_state(node.id, NodeState::Done).unwrap();
     }
 
     #[tokio::test]
@@ -2732,7 +2732,7 @@ mod tests {
                 Some(goal.id),
                 None,
                 "intent",
-                "open",
+                NodeState::Open,
                 "enumerate hosts",
                 &json!({"confidence": "inferred"}),
                 "planner",
@@ -2760,7 +2760,7 @@ mod tests {
         };
         let exploration = agent
             .db
-            .nodes_for_flow(flow, Some("intent"), Some("open"), 10)
+            .nodes_for_flow(flow, Some("intent"), Some(NodeState::Open), 10)
             .unwrap()
             .remove(0);
         let stats = run_worker(&shared, exploration, "worker-1".into())
@@ -2891,7 +2891,7 @@ mod tests {
                 Some(goal.id),
                 None,
                 "intent",
-                "open",
+                NodeState::Open,
                 "enumerate hosts",
                 &json!({}),
                 "planner",
@@ -2919,7 +2919,7 @@ mod tests {
         };
         let exploration = agent
             .db
-            .nodes_for_flow(flow, Some("intent"), Some("open"), 10)
+            .nodes_for_flow(flow, Some("intent"), Some(NodeState::Open), 10)
             .unwrap()
             .remove(0);
         let stats = run_worker(&shared, exploration, "worker-1".into())
@@ -2985,7 +2985,7 @@ mod tests {
                 Some(goal.id),
                 None,
                 "finding",
-                "confirmed",
+                NodeState::Confirmed,
                 "Finding",
                 &json!({"finding_id": 1}),
                 "worker",
@@ -3103,7 +3103,7 @@ mod tests {
             .unwrap();
         let finding = NewFinding {
             title: "Missing HSTS".into(),
-            severity: "low".into(),
+            severity: Severity::Low,
             asset: "example.com".into(),
             port: None,
             proto: None,
@@ -3152,7 +3152,7 @@ mod tests {
                 Some(goal.id),
                 None,
                 "finding",
-                "confirmed",
+                NodeState::Confirmed,
                 "Missing HSTS",
                 &json!({"finding_id": finding_id}),
                 "worker",
@@ -3201,7 +3201,7 @@ mod tests {
             .unwrap();
         let finding = NewFinding {
             title: "Missing HTTP security headers".into(),
-            severity: "info".into(),
+            severity: Severity::Info,
             asset: "example.com".into(),
             port: None,
             proto: None,
@@ -3231,7 +3231,7 @@ mod tests {
                 Some(goal.id),
                 None,
                 "finding",
-                "confirmed",
+                NodeState::Confirmed,
                 "Missing HTTP security headers",
                 &json!({"finding_id": finding_id}),
                 "worker",
@@ -3281,7 +3281,7 @@ mod tests {
             .unwrap();
         let finding = NewFinding {
             title: "Missing HSTS".into(),
-            severity: "low".into(),
+            severity: Severity::Low,
             asset: "example.com".into(),
             port: None,
             proto: None,
@@ -3330,7 +3330,7 @@ mod tests {
                 Some(goal.id),
                 None,
                 "finding",
-                "confirmed",
+                NodeState::Confirmed,
                 "Missing HSTS",
                 &json!({"finding_id": finding_id}),
                 "worker",
@@ -3921,7 +3921,7 @@ mod tests {
         );
         let findings = agent.db.findings_for_flow(&flow).unwrap();
         assert_eq!(findings.len(), 1);
-        assert_eq!(findings[0].severity, "info");
+        assert_eq!(findings[0].severity, Severity::Info);
         assert_eq!(findings[0].title, "Missing HTTP security headers");
         assert!(findings[0].description.contains("Referrer-Policy"));
         assert!(!findings[0].description.contains("HSTS"));
@@ -3968,7 +3968,7 @@ mod tests {
                 Some(goal.id),
                 None,
                 "fact",
-                "confirmed",
+                NodeState::Confirmed,
                 "Scope gate rejects all subdomains while the apex succeeds",
                 &json!({"confidence": "observed", "source": "tool_output", "traffic_id": traffic}),
                 "worker",
@@ -4030,7 +4030,7 @@ mod tests {
                 Some(goal.id),
                 None,
                 "fact",
-                "confirmed",
+                NodeState::Confirmed,
                 "Following the plaintext redirect terminates in a 200 page with HSTS",
                 &json!({"confidence": "observed", "source": "tool_output", "traffic_id": traffic}),
                 "worker",
@@ -4044,7 +4044,7 @@ mod tests {
                 Some(goal.id),
                 None,
                 "fact",
-                "confirmed",
+                NodeState::Confirmed,
                 "nida.go.tz:443 presents a valid Sectigo certificate that matches the hostname",
                 &json!({"confidence": "observed", "source": "tool_output", "traffic_id": traffic}),
                 "worker",

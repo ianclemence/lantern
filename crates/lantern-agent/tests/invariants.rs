@@ -5,7 +5,7 @@ use lantern_agent::intent::{infer_target, parse_intent, resolve_offensive, MAX_R
 use lantern_agent::report;
 use lantern_core::config::{Config, Paths};
 use lantern_core::scope::Scope;
-use lantern_core::storage::models::{NewFinding, NewTraffic};
+use lantern_core::storage::models::{NewFinding, NewTraffic, Severity};
 use lantern_core::storage::Db;
 use proptest::prelude::*;
 use serde_json::json;
@@ -159,7 +159,7 @@ fn traffic(url: &str) -> NewTraffic {
 fn finding(title: &str, asset: &str) -> NewFinding {
     NewFinding {
         title: title.into(),
-        severity: "low".into(),
+        severity: Severity::Low,
         asset: asset.into(),
         port: None,
         proto: None,
