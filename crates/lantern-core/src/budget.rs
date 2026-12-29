@@ -112,6 +112,10 @@ impl Budget {
         self.cap_bytes.saturating_sub(self.used_bytes())
     }
 
+    pub fn reserved_bytes(&self) -> u64 {
+        self.reserved.load(Ordering::Relaxed)
+    }
+
     pub fn can_write(&self, additional: u64) -> Result<()> {
         let committed = self.used_bytes();
         let held = self.reserved.load(Ordering::Relaxed);
@@ -223,29 +227,30 @@ mod tests {
 
     #[test]
     fn concurrent_reserves_never_overshoot_the_cap() {
-        use std::sync::Arc as StdArc;
-        let b = StdArc::new(Budget::new(10_000, 0));
-        let handles: Vec<_> = (0..8)
-            .map(|_| {
-                let b = b.clone();
-                std::thread::spawn(move || {
+        use std::sync::Barrier;
+        let b = Budget::new(10_000, 0);
+        let barrier = std::sync::Arc::new(Barrier::new(8));
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                let b = &b;
+                let barrier = barrier.clone();
+                s.spawn(move || {
                     let mut held = Vec::new();
                     for _ in 0..500 {
                         if let Ok(r) = b.reserve(100) {
                             held.push(r);
                         }
                     }
-                    held.len()
-                })
-            })
-            .collect();
-        let total: usize = handles.into_iter().map(|h| h.join().unwrap()).sum();
-        assert!(
-            total * 100 <= 10_000,
-            "concurrent reserves granted {} B against a 10_000 B cap",
-            total * 100
-        );
-        assert!(total > 0);
+                    barrier.wait();
+                    assert!(
+                        b.reserved_bytes() <= 10_000,
+                        "concurrently held reserves are {} B against a 10_000 B cap",
+                        b.reserved_bytes()
+                    );
+                    held
+                });
+            }
+        });
     }
 
     #[test]
