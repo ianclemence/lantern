@@ -2148,8 +2148,6 @@ impl Ui {
         match label {
 
             "model" => {}
-            "tool" => self.auto_tool(text, ok),
-            "worker" => self.auto_worker(text, ok),
             "finding" => self.auto_finding(text, ok),
             "intent" => self.auto_row(Kind::Intent, text),
             "fact" => self.auto_row(Kind::Fact, text),
@@ -2191,126 +2189,135 @@ impl Ui {
         self.push_entry(entry);
     }
 
-    fn auto_tool(&mut self, text: &str, ok: bool) {
-        if let Some((worker, tool, target)) = parse_tool_start(text) {
-            self.close_delta_placeholder();
-            self.seal_stream();
+    fn worker_tool_started(&mut self, worker: &str, tool: &str, target: Option<&str>) {
+        self.close_delta_placeholder();
+        self.seal_stream();
 
-            let worker_label = self.worker_names.iter().rev().find(|(w, _)| *w == worker).map(|(_, l)| l.clone());
-            if let Some(entry) = self.entries.iter_mut().rev().take(8).find(|e| {
-                e.kind == Kind::Tool
-                    && e.status != Status::Running
-                    && e.meta.worker.as_deref() == Some(worker.as_str())
-                    && e.meta.tool.as_deref() == Some(tool.as_str())
-            }) {
-                entry.runs = entry.runs.max(1) + 1;
-                entry.status = Status::Running;
-                entry.meta.target = (!target.is_empty()).then_some(target.clone());
-                self.trail.push(format!("→ {tool} (re-run {})", entry.runs));
-                return;
-            }
-            let mut entry = Entry::running(Kind::Tool, String::new());
-            entry.tag = Some(worker.clone());
-            entry.meta.worker = Some(worker);
-            entry.meta.worker_label = worker_label;
-            entry.meta.tool = Some(tool.clone());
-            if !target.is_empty() {
-                entry.meta.target = Some(target);
-            }
-            self.trail.push(format!("→ {tool}"));
-            self.push_entry(entry);
+        let worker_label = self.worker_names.iter().rev().find(|(w, _)| *w == worker).map(|(_, l)| l.clone());
+        if let Some(entry) = self.entries.iter_mut().rev().take(8).find(|e| {
+            e.kind == Kind::Tool
+                && e.status != Status::Running
+                && e.meta.worker.as_deref() == Some(worker)
+                && e.meta.tool.as_deref() == Some(tool)
+                && e.meta.target.as_deref() == target
+        }) {
+            entry.runs = entry.runs.max(1) + 1;
+            entry.status = Status::Running;
+            self.trail.push(format!("→ {tool} (re-run {})", entry.runs));
             return;
         }
-        if let Some((worker, tool, duration_ms, detail)) = parse_tool_finish(text, ok) {
-
-            let found = self.entries.iter_mut().rev().find(|e| {
-                e.kind == Kind::Tool
-                    && e.status == Status::Running
-                    && e.meta.worker.as_deref() == Some(worker.as_str())
-                    && e.meta.tool.as_deref() == Some(tool.as_str())
-            });
-            if let Some(entry) = found {
-                entry.status = if ok { Status::Done } else { Status::Failed };
-                entry.meta.duration_ms = duration_ms;
-                if !ok {
-                    entry.text = detail;
-                }
-            } else {
-                let mut entry = Entry::new(Kind::Tool, if ok { String::new() } else { detail });
-                entry.status = if ok { Status::Done } else { Status::Failed };
-                entry.tag = Some(worker.clone());
-                entry.meta.worker = Some(worker);
-                entry.meta.tool = Some(tool.clone());
-                entry.meta.duration_ms = duration_ms;
-                self.push_entry(entry);
-            }
-            let mark = if ok { "✓" } else { "!" };
-            self.trail
-                .push(format!("{mark} {tool}{}", duration_suffix(duration_ms)));
-            return;
-        }
-        self.auto_plain(if ok { Kind::System } else { Kind::Error }, text);
+        let mut entry = Entry::running(Kind::Tool, String::new());
+        entry.tag = Some(worker.to_string());
+        entry.meta.worker = Some(worker.to_string());
+        entry.meta.worker_label = worker_label;
+        entry.meta.tool = Some(tool.to_string());
+        entry.meta.target = target.map(str::to_string);
+        self.trail.push(format!("→ {tool}"));
+        self.push_entry(entry);
     }
 
-    fn auto_worker(&mut self, text: &str, ok: bool) {
-        if let Some((worker, id, status, detail)) = parse_worker_finish(text) {
-            let found = self.entries.iter_mut().rev().find(|e| {
-                e.kind == Kind::Worker
-                    && e.status == Status::Running
-                    && e.meta.worker.as_deref() == Some(worker.as_str())
-            });
-            if let Some(entry) = found {
-                entry.status = if ok { Status::Done } else { Status::Failed };
-                entry.meta.id = Some(id);
-                entry.meta.detail = Some(detail);
-            } else {
-                let mut entry = Entry::new(Kind::Worker, status);
-                entry.status = if ok { Status::Done } else { Status::Failed };
-                entry.meta.worker = Some(worker.clone());
-                entry.meta.worker_label = self
-                    .worker_names
-                    .iter()
-                    .rev()
-                    .find(|(w, _)| *w == worker)
-                    .map(|(_, l)| l.clone());
-                entry.meta.id = Some(id);
-                entry.meta.detail = Some(detail);
-                entry.tag = Some(worker);
-                self.push_entry(entry);
+    fn worker_tool_finished(
+        &mut self,
+        worker: &str,
+        tool: &str,
+        target: Option<&str>,
+        duration_ms: Option<u64>,
+        detail: Option<&str>,
+        ok: bool,
+    ) {
+        let found = self.entries.iter_mut().rev().find(|e| {
+            e.kind == Kind::Tool
+                && e.status == Status::Running
+                && e.meta.worker.as_deref() == Some(worker)
+                && e.meta.tool.as_deref() == Some(tool)
+                && e.meta.target.as_deref() == target
+        });
+        if let Some(entry) = found {
+            entry.status = if ok { Status::Done } else { Status::Failed };
+            entry.meta.duration_ms = duration_ms;
+            if !ok {
+                entry.text = detail.unwrap_or_default().to_string();
             }
-            self.trail
-                .push(format!("{} worker finished", if ok { "✓" } else { "!" }));
-            return;
-        }
-        if let Some((worker, id, title)) = parse_worker_start(text) {
-            self.seal_stream();
-
-            let label: String = title
-                .to_lowercase()
-                .split(|c: char| !c.is_alphanumeric())
-                .filter(|w| !w.is_empty())
-                .take(3)
-                .collect::<Vec<_>>()
-                .join("-");
-            let label = if label.is_empty() {
-                "worker".to_string()
-            } else {
-                label
-            };
-            self.worker_names.push((worker.clone(), label.clone()));
-            if self.worker_names.len() > 32 {
-                self.worker_names.remove(0);
-            }
-            let mut entry = Entry::running(Kind::Worker, clip(&title, 160));
-            entry.tag = Some(worker.clone());
-            entry.meta.worker = Some(worker.clone());
-            entry.meta.worker_label = Some(label.clone());
-            entry.meta.id = Some(id);
-            self.trail.push(format!("┌ {label} · intent #{id}"));
+        } else {
+            let mut entry = Entry::new(
+                Kind::Tool,
+                if ok {
+                    String::new()
+                } else {
+                    detail.unwrap_or_default().to_string()
+                },
+            );
+            entry.status = if ok { Status::Done } else { Status::Failed };
+            entry.tag = Some(worker.to_string());
+            entry.meta.worker = Some(worker.to_string());
+            entry.meta.tool = Some(tool.to_string());
+            entry.meta.target = target.map(str::to_string);
+            entry.meta.duration_ms = duration_ms;
             self.push_entry(entry);
-            return;
         }
-        self.auto_plain(if ok { Kind::System } else { Kind::Error }, text);
+        let mark = if ok { "✓" } else { "!" };
+        self.trail
+            .push(format!("{mark} {tool}{}", duration_suffix(duration_ms)));
+    }
+
+    fn worker_intent_started(&mut self, worker: &str, intent_id: i64, title: &str) {
+        self.seal_stream();
+
+        let label: String = title
+            .to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .take(3)
+            .collect::<Vec<_>>()
+            .join("-");
+        let label = if label.is_empty() {
+            "worker".to_string()
+        } else {
+            label
+        };
+        self.worker_names.push((worker.to_string(), label.clone()));
+        if self.worker_names.len() > 32 {
+            self.worker_names.remove(0);
+        }
+        let mut entry = Entry::running(Kind::Worker, clip(title, 160));
+        entry.tag = Some(worker.to_string());
+        entry.meta.worker = Some(worker.to_string());
+        entry.meta.worker_label = Some(label.clone());
+        entry.meta.id = Some(intent_id);
+        self.trail.push(format!("┌ {label} · intent #{intent_id}"));
+        self.push_entry(entry);
+    }
+
+    fn worker_intent_finished(&mut self, worker: &str, intent_id: i64, detail: &str, ok: bool) {
+        let found = self.entries.iter_mut().rev().find(|e| {
+            e.kind == Kind::Worker
+                && e.status == Status::Running
+                && e.meta.worker.as_deref() == Some(worker)
+        });
+        if let Some(entry) = found {
+            entry.status = if ok { Status::Done } else { Status::Failed };
+            entry.meta.id = Some(intent_id);
+            entry.meta.detail = Some(detail.to_string());
+        } else {
+            let mut entry = Entry::new(
+                Kind::Worker,
+                if ok { "done" } else { "blocked" }.to_string(),
+            );
+            entry.status = if ok { Status::Done } else { Status::Failed };
+            entry.meta.worker = Some(worker.to_string());
+            entry.meta.worker_label = self
+                .worker_names
+                .iter()
+                .rev()
+                .find(|(w, _)| *w == worker)
+                .map(|(_, l)| l.clone());
+            entry.meta.id = Some(intent_id);
+            entry.meta.detail = Some(detail.to_string());
+            entry.tag = Some(worker.to_string());
+            self.push_entry(entry);
+        }
+        self.trail
+            .push(format!("{} worker finished", if ok { "✓" } else { "!" }));
     }
 
     fn auto_finding(&mut self, text: &str, ok: bool) {
@@ -2427,41 +2434,45 @@ impl Ui {
                 ProgressEvent::DelegateFinished { .. } => {
                     run.last_action = "sub-task finished".into();
                 }
-                ProgressEvent::Auto { label, text, ok } => {
+                ProgressEvent::WorkerIntentStarted {
+                    worker,
+                    intent_id,
+                    title,
+                } => {
+                    run.role = worker.clone();
+                    run.last_action = format!("#{intent_id} {title}");
+                }
+                ProgressEvent::WorkerIntentFinished {
+                    worker, intent_id, ok, ..
+                } => {
+                    run.role = worker.clone();
+                    run.last_action =
+                        format!("#{intent_id} {}", if *ok { "done" } else { "blocked" });
+                }
+                ProgressEvent::WorkerToolStarted {
+                    worker,
+                    tool,
+                    target,
+                } => {
+                    run.role = worker.clone();
+                    run.last_action = match target {
+                        Some(t) if !t.is_empty() => format!("{tool} · {t}"),
+                        _ => tool.clone(),
+                    };
+                }
+                ProgressEvent::WorkerToolFinished {
+                    worker, tool, ok, ..
+                } => {
+                    run.role = worker.clone();
+                    run.last_action = if *ok {
+                        format!("{tool} finished")
+                    } else {
+                        format!("{tool} failed")
+                    };
+                }
+                ProgressEvent::Auto { label, text, .. } => {
 
                     match label.as_str() {
-                        "tool" => {
-                            if let Some((worker, tool, target)) = parse_tool_start(text) {
-                                run.role = worker;
-                                run.last_action = if target.is_empty() {
-                                    tool
-                                } else {
-                                    format!("{tool} · {target}")
-                                };
-                            } else if let Some((worker, tool, _, _)) = parse_tool_finish(text, *ok)
-                            {
-                                run.role = worker;
-                                run.last_action = if *ok {
-                                    format!("{tool} finished")
-                                } else {
-                                    format!("{tool} failed")
-                                };
-                            } else {
-                                run.last_action = format!("{label}: {text}");
-                            }
-                        }
-                        "worker" => {
-                            if let Some((worker, id, title)) = parse_worker_start(text) {
-                                run.role = worker;
-                                run.last_action = format!("#{id} {title}");
-                            } else if let Some((worker, id, status, _)) = parse_worker_finish(text)
-                            {
-                                run.role = worker;
-                                run.last_action = format!("#{id} {status}");
-                            } else {
-                                run.last_action = format!("{label}: {text}");
-                            }
-                        }
                         "plan" => {
                             run.role = "planner".into();
                             run.last_action = text.clone();
@@ -2641,6 +2652,45 @@ impl Ui {
                 self.trail.push(delegate_finished_line(steps, error));
                 self.push(Kind::System, delegate_finished_line(steps, error));
             }
+            ProgressEvent::WorkerIntentStarted {
+                worker,
+                intent_id,
+                title,
+            } => {
+                self.worker_intent_started(&worker, intent_id, &title);
+            }
+            ProgressEvent::WorkerIntentFinished {
+                worker,
+                intent_id,
+                detail,
+                ok,
+            } => {
+                self.worker_intent_finished(&worker, intent_id, &detail, ok);
+            }
+            ProgressEvent::WorkerToolStarted {
+                worker,
+                tool,
+                target,
+            } => {
+                self.worker_tool_started(&worker, &tool, target.as_deref());
+            }
+            ProgressEvent::WorkerToolFinished {
+                worker,
+                tool,
+                target,
+                duration_ms,
+                detail,
+                ok,
+            } => {
+                self.worker_tool_finished(
+                    &worker,
+                    &tool,
+                    target.as_deref(),
+                    duration_ms,
+                    detail.as_deref(),
+                    ok,
+                );
+            }
             ProgressEvent::Auto { label, text, ok } => {
                 self.auto_event(&label, &text, ok);
             }
@@ -2662,70 +2712,6 @@ fn parse_event_id(text: &str) -> (Option<i64>, &str) {
     let id = rest[..digits].parse().ok();
     let body = rest[digits..].trim_start_matches([' ', '·']).trim_start();
     (id, body)
-}
-
-fn parse_tool_start(text: &str) -> Option<(String, String, String)> {
-    let (worker, rest) = text.split_once(" → ")?;
-    let (tool, target) = rest.split_once(' ').unwrap_or((rest, ""));
-    Some((
-        worker.trim().to_string(),
-        tool.trim().to_string(),
-        target.trim().to_string(),
-    ))
-}
-
-fn parse_tool_finish(text: &str, ok: bool) -> Option<(String, String, Option<u64>, String)> {
-    let (worker, rest) = if ok {
-        text.split_once(" ✓ ")?
-    } else {
-        text.split_once(" ! ")?
-    };
-    let (tool, tail) = if ok {
-        rest.split_once(" · ").unwrap_or((rest, ""))
-    } else {
-        rest.split_once(':').unwrap_or((rest, ""))
-    };
-    let duration_ms = tail
-        .trim()
-        .strip_suffix("ms")
-        .and_then(|n| n.trim().parse::<u64>().ok());
-    Some((
-        worker.trim().to_string(),
-        tool.trim().to_string(),
-        duration_ms,
-        tail.trim().to_string(),
-    ))
-}
-
-fn parse_worker_start(text: &str) -> Option<(String, i64, String)> {
-    let (worker, rest) = text.split_once(" · #")?;
-    let digits = rest.chars().take_while(|c| c.is_ascii_digit()).count();
-    if digits == 0 {
-        return None;
-    }
-    let id = rest[..digits].parse().ok()?;
-    let title = rest[digits..].trim();
-    Some((worker.trim().to_string(), id, title.to_string()))
-}
-
-fn parse_worker_finish(text: &str) -> Option<(String, i64, String, String)> {
-    let (worker, rest) = text.split_once(" · #")?;
-    let digits = rest.chars().take_while(|c| c.is_ascii_digit()).count();
-    if digits == 0 {
-        return None;
-    }
-    let id = rest[..digits].parse().ok()?;
-    let tail = rest[digits..].trim();
-    let (status, counts) = tail.split_once(" · ")?;
-    if status != "done" && status != "blocked" {
-        return None;
-    }
-    Some((
-        worker.trim().to_string(),
-        id,
-        status.to_string(),
-        counts.trim().to_string(),
-    ))
 }
 
 fn split_severity(text: &str) -> (String, Option<String>) {
@@ -8005,15 +7991,18 @@ mod tests {
         ui.entries.clear();
         ui.push(Kind::User, "Assess nida.go.tz and its subdomains.");
         ui.auto_event("plan", "round 5: 5 open goal(s)", true);
-        ui.auto_event(
-            "worker",
-            "worker-1 · #97 Fingerprint every in-scope host",
-            true,
+        ui.worker_intent_started("worker-1", 97, "Fingerprint every in-scope host");
+        ui.worker_tool_started("worker-1", "http_probe", Some("nida.go.tz"));
+        ui.worker_tool_finished("worker-1", "http_probe", Some("nida.go.tz"), Some(1439), None, true);
+        ui.worker_tool_started("worker-1", "http_request", Some("services.nida.go.tz"));
+        ui.worker_tool_finished(
+            "worker-1",
+            "http_request",
+            Some("services.nida.go.tz"),
+            None,
+            Some("connection reset"),
+            false,
         );
-        ui.auto_event("tool", "worker-1 → http_probe nida.go.tz", true);
-        ui.auto_event("tool", "worker-1 ✓ http_probe · 1439ms", true);
-        ui.auto_event("tool", "worker-1 → http_request services.nida.go.tz", true);
-        ui.auto_event("tool", "worker-1 ! http_request: connection reset", false);
         ui.auto_event("finding", "#1 Missing HTTP security headers (info)", true);
         ui.auto_event(
             "finding",
@@ -8030,14 +8019,9 @@ mod tests {
             "#53 services.nida.go.tz is an ASP.NET host behind IIS",
             true,
         );
-        ui.auto_event(
-            "worker",
-            "worker-1 · #97 done · 18 tool(s), 0 fact(s)",
-            true,
-        );
+        ui.worker_intent_finished("worker-1", 97, "18 tool(s), 0 fact(s)", true);
         ui.auto_event("proof", "#15 proven by evidence #89", true);
-        let backend = TestBackend::new(120, 26);
-        let mut terminal = Terminal::new(backend).unwrap();
+        let backend = TestBackend::new(120, 26);        let mut terminal = Terminal::new(backend).unwrap();
         terminal.draw(|f| draw(&mut ui, f)).unwrap();
         let buffer = terminal.backend().buffer();
         for y in 0..26 {
@@ -8060,11 +8044,11 @@ mod tests {
             "model step leaked into the transcript"
         );
 
-        ui.auto_event("tool", "worker-1 → http_probe nida.go.tz", true);
+        ui.worker_tool_started("worker-1", "http_probe", Some("nida.go.tz"));
         assert_eq!(ui.entries.len(), 1);
         assert_eq!(ui.entries[0].kind, Kind::Tool);
         assert_eq!(ui.entries[0].status, Status::Running);
-        ui.auto_event("tool", "worker-1 ✓ http_probe · 1439ms", true);
+        ui.worker_tool_finished("worker-1", "http_probe", Some("nida.go.tz"), Some(1439), None, true);
         assert_eq!(ui.entries.len(), 1, "tool finish must merge, not append");
         assert_eq!(ui.entries[0].status, Status::Done);
         assert_eq!(ui.entries[0].meta.duration_ms, Some(1439));
@@ -8075,14 +8059,10 @@ mod tests {
         assert!(flat.contains("1.4s"), "{flat}");
         assert!(!flat.contains("model:"), "{flat}");
 
-        ui.auto_event("worker", "worker-1 · #97 Fingerprint the hosts", true);
-        ui.auto_event("tool", "worker-1 → dns_lookup nida.go.tz", true);
-        ui.auto_event("tool", "worker-1 ✓ dns_lookup · 12ms", true);
-        ui.auto_event(
-            "worker",
-            "worker-1 · #97 done · 18 tool(s), 0 fact(s)",
-            true,
-        );
+        ui.worker_intent_started("worker-1", 97, "Fingerprint the hosts");
+        ui.worker_tool_started("worker-1", "dns_lookup", Some("nida.go.tz"));
+        ui.worker_tool_finished("worker-1", "dns_lookup", Some("nida.go.tz"), Some(12), None, true);
+        ui.worker_intent_finished("worker-1", 97, "18 tool(s), 0 fact(s)", true);
         let flat = flat_transcript(&ui);
         assert!(flat.contains("WORKER"), "{flat}");
         assert!(flat.contains("18 tool(s)"), "{flat}");
@@ -8798,15 +8778,13 @@ mod tests {
     #[test]
     fn tool_reruns_group_into_one_counted_row() {
         let mut ui = test_ui();
-        
-        ui.auto_worker("worker-2 · #41 Sweep admin panel for XSS", true);
 
-        ui.auto_tool("worker-2 → xss_probe /search?q=1", true);
-        ui.auto_tool("worker-2 ✓ xss_probe · 120ms", true);
-        ui.auto_tool("worker-2 → xss_probe /search?q=1", true);
-        ui.auto_tool("worker-2 ✓ xss_probe · 130ms", true);
-        ui.auto_tool("worker-2 → xss_probe /search?q=2", true);
-        ui.auto_tool("worker-2 ✓ xss_probe · 140ms", true);
+        ui.worker_intent_started("worker-2", 41, "Sweep admin panel for XSS");
+
+        for ms in [120, 130, 140] {
+            ui.worker_tool_started("worker-2", "xss_probe", Some("/search?q=1"));
+            ui.worker_tool_finished("worker-2", "xss_probe", Some("/search?q=1"), Some(ms), None, true);
+        }
         let tool_rows: Vec<&Entry> = ui
             .entries
             .iter()
@@ -8819,6 +8797,29 @@ mod tests {
             Some("sweep-admin-panel"),
             "worker rows must carry a friendly label, never worker-2"
         );
+    }
+
+    #[test]
+    fn tool_runs_on_different_targets_keep_separate_rows() {
+        let mut ui = test_ui();
+        ui.worker_intent_started("worker-2", 41, "Sweep admin panel for XSS");
+        ui.worker_tool_started("worker-2", "xss_probe", Some("/search?q=1"));
+        ui.worker_tool_finished("worker-2", "xss_probe", Some("/search?q=1"), Some(120), None, true);
+        ui.worker_tool_started("worker-2", "xss_probe", Some("/search?q=2"));
+        ui.worker_tool_finished("worker-2", "xss_probe", Some("/search?q=2"), Some(130), None, true);
+        let tool_rows: Vec<&Entry> = ui
+            .entries
+            .iter()
+            .filter(|e| e.kind == Kind::Tool)
+            .collect();
+        assert_eq!(
+            tool_rows.len(),
+            2,
+            "a different target must not merge into the previous run"
+        );
+        assert_eq!(tool_rows[0].meta.target.as_deref(), Some("/search?q=1"));
+        assert_eq!(tool_rows[1].meta.target.as_deref(), Some("/search?q=2"));
+        assert_eq!(tool_rows[1].runs, 1);
     }
 
     #[test]

@@ -55,7 +55,7 @@ pub fn filter_arsenal<'a>(
         .collect()
 }
 
-pub fn next_step(e: &ArsenalEntry) -> String {
+pub fn next_step(e: &ArsenalEntry, restricted_path: &str) -> String {
     if e.status == "dead upstream" {
         return "dead upstream (repository 404): not runnable; do not call - record the \
                 gap or use an alternative from the same category"
@@ -66,10 +66,20 @@ pub fn next_step(e: &ArsenalEntry) -> String {
             .to_string();
     }
     if e.lantern_tool == "catalogue_run" {
+        let installed = crate::tools::catalogue_run::specs()
+            .get(&e.name)
+            .map(|s| crate::exec::binary_installed(&s.binary, restricted_path))
+            .unwrap_or(false);
+        let state = if installed {
+            "binary installed on this host"
+        } else {
+            "binary NOT installed on this host; install via tool_install or route to the operator"
+        };
         format!(
             "call `catalogue_run` with catalogue_tool=\"{}\" and the in-scope target \
-             (verified spec; same scope/--offensive gates)",
-            e.name
+             (verified spec; same scope/--offensive gates; {})",
+            e.name,
+            state
         )
     } else if !e.lantern_tool.is_empty() && !e.lantern_tool.contains('(') {
         format!(
@@ -150,7 +160,7 @@ impl Tool for ArsenalLookup {
     fn execute<'a>(
         &'a self,
         input: serde_json::Value,
-        _ctx: &'a ToolCtx,
+        ctx: &'a ToolCtx,
     ) -> crate::exec::BoxFutureTool<'a, anyhow::Result<ToolOutput>> {
         Box::pin(async move {
             let query = super::opt_str_field(&input, "query");
@@ -215,14 +225,14 @@ impl Tool for ArsenalLookup {
                             } else {
                                 format!("lantern_tool={}", e.lantern_tool)
                             },
-                            next_step(e)
+                            next_step(e, "")
                         ));
                     } else {
                         summary.push_str(&format!(
                             "\n- {} ({}) next: {}",
                             e.name,
                             e.tier,
-                            next_step(e)
+                            next_step(e, "")
                         ));
                     }
                 }
@@ -249,7 +259,7 @@ impl Tool for ArsenalLookup {
                                 "route": e.route,
                                 "lantern_tool": e.lantern_tool,
                                 "status": e.status,
-                                "next_step": next_step(e),
+                                "next_step": next_step(e, ""),
                             })
                         } else {
                             json!({
@@ -257,7 +267,7 @@ impl Tool for ArsenalLookup {
                                 "tier": e.tier,
                                 "status": e.status,
                                 "lantern_tool": e.lantern_tool,
-                                "next_step": next_step(e),
+                                "next_step": next_step(e, ""),
                             })
                         }
                     }).collect::<Vec<_>>(),
@@ -360,14 +370,14 @@ mod tests {
         
         for e in all.iter().filter(|e| e.status == "unverified - operator-run") {
             assert!(e.lantern_tool.is_empty(), "{}: unverified but has a tool", e.name);
-            assert!(next_step(e).contains("unverified - operator-run"), "{}", e.name);
+            assert!(next_step(e, "").contains("unverified - operator-run"), "{}", e.name);
         }
         
         for name in ["S3Scanner", "whichCDN", "linux-exploit-suggester"] {
             let e = all.iter().find(|e| e.name == name).unwrap();
             assert_eq!(e.status, "implemented", "{name}");
             assert_eq!(e.lantern_tool, "catalogue_run", "{name}");
-            assert!(next_step(e).contains("catalogue_run"), "{name}");
+            assert!(next_step(e, "").contains("catalogue_run"), "{name}");
         }
     }
 
@@ -395,10 +405,10 @@ mod tests {
                 .unwrap_or_else(|| panic!("{n} in catalogue"))
         };
         
-        assert!(next_step(by_name("nikto")).contains("host_nikto"));
-        assert!(next_step(by_name("subfinder")).contains("host_subfinder"));
+        assert!(next_step(by_name("nikto"), "").contains("host_nikto"));
+        assert!(next_step(by_name("subfinder"), "").contains("host_subfinder"));
         
-        let t4 = next_step(by_name("mimikatz"));
+        let t4 = next_step(by_name("mimikatz"), "");
         assert!(t4.contains("arsenal-t4-operator-run"), "{t4}");
         assert!(t4.contains("operator-run only"), "{t4}");
         
@@ -406,7 +416,35 @@ mod tests {
             .iter()
             .find(|e| e.tier.starts_with("T1") && e.lantern_tool.is_empty())
             .expect("some T1 routes remain unimplemented");
-        let step = next_step(t1);
+        let step = next_step(t1, "");
         assert!(step.contains("do not invent"), "{step}");
+    }
+
+    #[test]
+    fn catalogue_routes_report_whether_the_binary_exists_on_this_host() {
+        let all = catalogue();
+        let spec_routed: Vec<_> = all
+            .iter()
+            .filter(|e| e.lantern_tool == "catalogue_run")
+            .collect();
+        assert!(!spec_routed.is_empty());
+        let with_installed_binary = spec_routed
+            .iter()
+            .any(|e| next_step(e, "$PATH").contains("binary installed on this host"))
+            || spec_routed
+                .iter()
+                .any(|e| next_step(e, "/nonexistent").contains("NOT installed"));
+        assert!(
+            with_installed_binary,
+            "next_step must distinguish installed from missing binaries"
+        );
+        for e in spec_routed.iter().take(20) {
+            let step = next_step(e, "/nonexistent-path");
+            assert!(
+                step.contains("NOT installed"),
+                "{}: {step}",
+                e.name
+            );
+        }
     }
 }

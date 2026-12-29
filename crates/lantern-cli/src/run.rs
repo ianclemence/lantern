@@ -133,6 +133,40 @@ pub(crate) fn progress_json(ev: &lantern_agent::ProgressEvent) -> serde_json::Va
         E::Auto { label, text, ok } => serde_json::json!({
             "type": "auto", "label": label, "text": text, "ok": ok
         }),
+        E::WorkerToolStarted {
+            worker,
+            tool,
+            target,
+        } => serde_json::json!({
+            "type": "worker_tool_started", "worker": worker, "tool": tool, "target": target
+        }),
+        E::WorkerToolFinished {
+            worker,
+            tool,
+            target,
+            duration_ms,
+            detail,
+            ok,
+        } => serde_json::json!({
+            "type": "worker_tool_finished", "worker": worker, "tool": tool, "target": target,
+            "duration_ms": duration_ms, "detail": detail, "ok": ok
+        }),
+        E::WorkerIntentStarted {
+            worker,
+            intent_id,
+            title,
+        } => serde_json::json!({
+            "type": "worker_intent_started", "worker": worker, "intent_id": intent_id, "title": title
+        }),
+        E::WorkerIntentFinished {
+            worker,
+            intent_id,
+            detail,
+            ok,
+        } => serde_json::json!({
+            "type": "worker_intent_finished", "worker": worker, "intent_id": intent_id,
+            "detail": detail, "ok": ok
+        }),
     }
 }
 

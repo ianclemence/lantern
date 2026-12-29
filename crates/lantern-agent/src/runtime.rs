@@ -100,6 +100,31 @@ pub enum ProgressEvent {
         text: String,
         ok: bool,
     },
+
+    WorkerToolStarted {
+        worker: String,
+        tool: String,
+        target: Option<String>,
+    },
+    WorkerToolFinished {
+        worker: String,
+        tool: String,
+        target: Option<String>,
+        duration_ms: Option<u64>,
+        detail: Option<String>,
+        ok: bool,
+    },
+    WorkerIntentStarted {
+        worker: String,
+        intent_id: i64,
+        title: String,
+    },
+    WorkerIntentFinished {
+        worker: String,
+        intent_id: i64,
+        detail: String,
+        ok: bool,
+    },
 }
 
 pub type ProgressSink = std::sync::Arc<dyn Fn(ProgressEvent) + Send + Sync>;

@@ -92,6 +92,22 @@ pub fn resolve_binary(
     bail!("`{name}` is allowlisted but not found in the restricted PATH");
 }
 
+pub fn binary_installed(name: &str, restricted_path: &str) -> bool {
+    if name.contains('/') || name.contains('\\') || name.contains("..") {
+        return false;
+    }
+    for dir in restricted_path.split(':').filter(|d| !d.is_empty()) {
+        let candidate = Path::new(dir).join(name);
+        if candidate.is_file() {
+            use std::os::unix::fs::PermissionsExt;
+            if candidate.metadata().map(|m| m.permissions().mode() & 0o111 != 0).unwrap_or(false) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 pub async fn run(req: ExecRequest<'_>, ctx: &ToolCtx) -> anyhow::Result<ExecOutcome> {
     if req.offensive && !ctx.offensive {
         bail!(

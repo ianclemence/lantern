@@ -27,7 +27,7 @@ fn default_timeout() -> u64 {
     120
 }
 
-fn specs() -> &'static std::collections::BTreeMap<String, RunnerSpec> {
+pub(crate) fn specs() -> &'static std::collections::BTreeMap<String, RunnerSpec> {
     static SPECS: OnceLock<std::collections::BTreeMap<String, RunnerSpec>> = OnceLock::new();
     SPECS.get_or_init(|| {
         let raw: serde_json::Value =

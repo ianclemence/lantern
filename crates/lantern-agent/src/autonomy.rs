@@ -949,12 +949,13 @@ async fn run_worker(
     node: ExplorationNode,
     worker: String,
 ) -> anyhow::Result<WorkerStats> {
-    emit(
-        shared.opts,
-        "worker",
-        format!("{worker} · #{} {}", node.id, node.title),
-        true,
-    );
+    if let Some(sink) = &shared.opts.progress {
+        sink(ProgressEvent::WorkerIntentStarted {
+            worker: worker.clone(),
+            intent_id: node.id,
+            title: node.title.clone(),
+        });
+    }
     let mut stats = WorkerStats {
         steps: 0,
         tools: 0,
@@ -1170,12 +1171,13 @@ async fn run_worker(
             }
             let host = host_from_args(&args);
             shared.governor.wait(&host).await;
-            emit(
-                shared.opts,
-                "tool",
-                format!("{worker} → {} {}", call.name, host),
-                true,
-            );
+            if let Some(sink) = &shared.opts.progress {
+                sink(ProgressEvent::WorkerToolStarted {
+                    worker: worker.clone(),
+                    tool: call.name.clone(),
+                    target: (!host.is_empty()).then(|| host.clone()),
+                });
+            }
             let started = Instant::now();
             match abortable(
                 shared,
@@ -1202,16 +1204,16 @@ async fn run_worker(
                         stats.findings += 1;
                     }
                     let body = compact_tool_output(&call.name, &out);
-                    emit(
-                        shared.opts,
-                        "tool",
-                        format!(
-                            "{worker} ✓ {} · {}ms",
-                            call.name,
-                            started.elapsed().as_millis()
-                        ),
-                        out.ok,
-                    );
+                    if let Some(sink) = &shared.opts.progress {
+                        sink(ProgressEvent::WorkerToolFinished {
+                            worker: worker.clone(),
+                            tool: call.name.clone(),
+                            target: (!host.is_empty()).then(|| host.clone()),
+                            duration_ms: Some(started.elapsed().as_millis() as u64),
+                            detail: None,
+                            ok: out.ok,
+                        });
+                    }
                     messages.push(Message::tool(
                         &call.id,
                         frame(&shared.nonce, &call.name, &body),
@@ -1222,12 +1224,16 @@ async fn run_worker(
                     if !is_expected_target_failure(&message) {
                         warn(shared, format!("{worker}: {}: {message}", call.name));
                     }
-                    emit(
-                        shared.opts,
-                        "tool",
-                        format!("{worker} ! {}: {e:#}", call.name),
-                        false,
-                    );
+                    if let Some(sink) = &shared.opts.progress {
+                        sink(ProgressEvent::WorkerToolFinished {
+                            worker: worker.clone(),
+                            tool: call.name.clone(),
+                            target: (!host.is_empty()).then(|| host.clone()),
+                            duration_ms: None,
+                            detail: Some(format!("{e:#}")),
+                            ok: false,
+                        });
+                    }
                     messages.push(Message::tool(
                         &call.id,
                         frame(&shared.nonce, &call.name, &format!("ERROR: {e:#}")),
@@ -1312,18 +1318,14 @@ async fn run_worker(
         },
     )?;
     stats.ok = stats.tools > 0 || stats.facts > 0 || stats.findings > 0;
-    emit(
-        shared.opts,
-        "worker",
-        format!(
-            "{worker} · #{} {} · {} tool(s), {} fact(s)",
-            node.id,
-            if stats.ok { "done" } else { "blocked" },
-            stats.tools,
-            stats.facts
-        ),
-        stats.ok,
-    );
+    if let Some(sink) = &shared.opts.progress {
+        sink(ProgressEvent::WorkerIntentFinished {
+            worker: worker.clone(),
+            intent_id: node.id,
+            detail: format!("{} tool(s), {} fact(s)", stats.tools, stats.facts),
+            ok: stats.ok,
+        });
+    }
     Ok(stats)
 }
 
