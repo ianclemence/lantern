@@ -369,6 +369,90 @@ impl Db {
         })
     }
 
+    pub fn add_phish_event(
+        &self,
+        campaign: &str,
+        kind: &str,
+        marker: &str,
+        username: &str,
+        password_present: bool,
+        user_agent: &str,
+        source: &str,
+    ) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO phish_events
+                 (campaign, kind, marker, username, password_present, user_agent, source, ts)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    campaign,
+                    kind,
+                    marker,
+                    username,
+                    password_present as i64,
+                    user_agent,
+                    source,
+                    timeutil::now()
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn phish_events(&self, campaign: &str) -> Result<Vec<PhishEventRow>> {
+        self.with(|c| {
+            let mut st = c.prepare(
+                "SELECT campaign, kind, marker, username, password_present, user_agent, source, ts
+                 FROM phish_events
+                 WHERE ?1 = '' OR campaign = ?1
+                 ORDER BY id",
+            )?;
+            let rows = st.query_map(params![campaign], |r| {
+                Ok(PhishEventRow {
+                    campaign: r.get(0)?,
+                    kind: r.get(1)?,
+                    marker: r.get(2)?,
+                    username: r.get(3)?,
+                    password_present: r.get::<_, i64>(4)? != 0,
+                    user_agent: r.get(5)?,
+                    source: r.get(6)?,
+                    ts: r.get(7)?,
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
+    pub fn add_beacon_checkin(&self, host_id: &str, fingerprint: &str, body: &str) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO beacon_checkins (host_id, fingerprint, body, ts)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![host_id, fingerprint, body, timeutil::now()],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn latest_beacon_checkins(&self) -> Result<Vec<BeaconCheckinRow>> {
+        self.with(|c| {
+            let mut st = c.prepare(
+                "SELECT host_id, fingerprint, body, ts FROM beacon_checkins
+                 WHERE id IN (SELECT MAX(id) FROM beacon_checkins GROUP BY host_id)
+                 ORDER BY host_id",
+            )?;
+            let rows = st.query_map([], |r| {
+                Ok(BeaconCheckinRow {
+                    host_id: r.get(0)?,
+                    fingerprint: r.get(1)?,
+                    body: r.get(2)?,
+                    ts: r.get(3)?,
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
     pub fn add_command(&self, c: &CommandRow) -> Result<i64> {
         self.with(|conn| {
             conn.execute(

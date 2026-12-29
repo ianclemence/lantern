@@ -2,21 +2,19 @@ use crate::ctx::ToolCtx;
 use crate::registry::{Tool, ToolOutput};
 use serde_json::json;
 use std::collections::HashMap;
-use std::sync::Mutex;
 
 const BEACON_HEADER: &str = "LNTN-BEACON/1";
 
-#[derive(Clone)]
-struct BeaconRecord {
-    host_id: String,
-    seen_at: u64,
-    data: serde_json::Value,
-}
-
-static BEACON_LOG: Mutex<Option<Vec<BeaconRecord>>> = Mutex::new(None);
-
-fn beacon_log() -> &'static Mutex<Option<Vec<BeaconRecord>>> {
-    &BEACON_LOG
+fn parse_snapshot(body: &str) -> serde_json::Value {
+    let mut data = serde_json::Map::new();
+    for line in body.lines() {
+        let line = line.trim();
+        let line = line.strip_prefix("v ").unwrap_or(line);
+        if let Some((k, v)) = line.split_once('=') {
+            data.insert(k.trim().to_string(), json!(v.trim()));
+        }
+    }
+    serde_json::Value::Object(data)
 }
 
 fn host_fingerprint(input: &serde_json::Value) -> String {
@@ -289,28 +287,15 @@ impl Tool for BeaconIngest {
         Box::pin(async move {
             let host_id = super::str_field(&input, "host_id")?;
             let body = super::str_field(&input, "body")?;
-            let mut data = serde_json::Map::new();
-            for line in body.lines() {
-                let line = line.trim();
-                let line = line.strip_prefix("v ").unwrap_or(line);
-                if let Some((k, v)) = line.split_once('=') {
-                    data.insert(k.trim().to_string(), json!(v.trim()));
-                }
-            }
-            let data = serde_json::Value::Object(data);
+            let data = parse_snapshot(&body);
             let hostname = data
                 .get("hostname")
                 .and_then(|v| v.as_str())
                 .unwrap_or("unknown")
                 .to_string();
             let fingerprint = host_fingerprint(&data);
-            let record = BeaconRecord {
-                host_id: host_id.clone(),
-                seen_at: now(),
-                data: data.clone(),
-            };
-            if let Ok(mut g) = beacon_log().lock() {
-                g.get_or_insert_with(Vec::new).push(record);
+            if let Err(e) = ctx.db.add_beacon_checkin(&host_id, &fingerprint, &body) {
+                tracing::warn!(error = %e, "failed to record beacon check-in");
             }
             let _ = ctx.db.upsert_asset(
                 ctx.flow_id.as_deref().unwrap_or("_beacon"),
@@ -364,24 +349,21 @@ impl Tool for BeaconStatus {
     fn execute<'a>(
         &'a self,
         _input: serde_json::Value,
-        _ctx: &'a ToolCtx,
+        ctx: &'a ToolCtx,
     ) -> crate::exec::BoxFutureTool<'a, anyhow::Result<ToolOutput>> {
         Box::pin(async move {
-            let g = beacon_log().lock().unwrap_or_else(|e| e.into_inner());
-            let log = g.as_ref().cloned().unwrap_or_default();
-            let mut hosts: HashMap<String, serde_json::Value> = HashMap::new();
-            for r in &log {
-                hosts.insert(
-                    r.host_id.clone(),
+            let rows = ctx.db.latest_beacon_checkins()?;
+            let list: Vec<serde_json::Value> = rows
+                .iter()
+                .map(|r| {
                     json!({
                         "host_id": r.host_id,
-                        "last_seen": r.seen_at,
-                        "age_secs": now().saturating_sub(r.seen_at),
-                        "latest": r.data,
-                    }),
-                );
-            }
-            let list: Vec<serde_json::Value> = hosts.into_values().collect();
+                        "last_seen": r.ts,
+                        "age_secs": now().saturating_sub(r.ts as u64),
+                        "latest": parse_snapshot(&r.body),
+                    })
+                })
+                .collect();
             let n = list.len();
             Ok(ToolOutput::ok(
                 format!("{n} beacon host(s) reporting"),

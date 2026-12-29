@@ -1,20 +1,18 @@
 use crate::ctx::ToolCtx;
 use crate::registry::{Tool, ToolOutput};
+use lantern_core::storage::Db;
 use serde_json::json;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use std::time::Duration;
-
-static CAMPAIGN_COUNTER: AtomicU64 = AtomicU64::new(1);
-static SUBMISSIONS: Mutex<Option<Vec<serde_json::Value>>> = Mutex::new(None);
 
 struct CaptureServer {
     shutdown: tokio::sync::oneshot::Sender<()>,
     port: u16,
 }
 
-static CAPTURE_SERVER: Mutex<Option<CaptureServer>> = Mutex::new(None);
+static CAPTURE_SERVER: std::sync::Mutex<Option<CaptureServer>> = std::sync::Mutex::new(None);
 
 const DEFAULT_TEMPLATE: &str = r#"<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>{{BRAND}} — Security Verification</title></head>
@@ -66,27 +64,26 @@ fn beacon_png_bytes() -> Vec<u8> {
     unb64(BEACON_PNG)
 }
 
-fn record_open(campaign: &str, marker: &str, req: &str) {
+fn record_open(db: &Db, campaign: &str, marker: &str, req: &str) {
     let ua = req
         .lines()
         .find(|l| l.to_lowercase().starts_with("user-agent:"))
         .unwrap_or("")
         .trim()
         .to_string();
-    let entry = json!({
-        "campaign": campaign,
-        "kind": "open",
-        "marker": marker,
-        "user_agent": ua,
-        "ts": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs(),
-    });
-    if let Ok(mut g) = submissions_log().lock() {
-        g.get_or_insert_with(Vec::new).push(entry);
+    if let Err(e) = db.add_phish_event(campaign, "open", marker, "", false, &ua, "") {
+        tracing::warn!(error = %e, "failed to record phish open");
     }
 }
 
 fn campaign_id() -> String {
-    format!("phc_{}", CAMPAIGN_COUNTER.fetch_add(1, Ordering::Relaxed))
+    format!(
+        "phc_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    )
 }
 
 fn render_template(template: &str, vars: &HashMap<&str, String>) -> String {
@@ -97,14 +94,11 @@ fn render_template(template: &str, vars: &HashMap<&str, String>) -> String {
     out
 }
 
-fn submissions_log() -> &'static Mutex<Option<Vec<serde_json::Value>>> {
-    &SUBMISSIONS
-}
-
 fn start_capture_server(
     port: u16,
     page_html: String,
     campaign: String,
+    db: Arc<Db>,
 ) -> anyhow::Result<u16> {
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     let actual = std::sync::Arc::new(std::sync::atomic::AtomicU16::new(port));
@@ -127,6 +121,7 @@ fn start_capture_server(
                     let Ok((mut sock, _)) = accepted else { break };
                     let page = page_html.clone();
                     let camp = campaign2.clone();
+                    let db = db.clone();
                     tokio::spawn(async move {
                         let mut buf = [0u8; 8192];
                         let Ok(n) = tokio::time::timeout(
@@ -150,13 +145,13 @@ fn start_capture_server(
                                 .nth(1)
                                 .and_then(|s| s.split('&').next())
                                 .unwrap_or("");
-                            record_open(&camp, &urldecode(m), &req);
+                            record_open(&db, &camp, &urldecode(m), &req);
                             ("image/png", beacon_png_bytes())
                         } else {
                             let mut body = page.clone();
                             if is_submit {
                                 let payload = req.split("\r\n\r\n").nth(1).unwrap_or("");
-                                record_submission(&camp, &payload, &req);
+                                record_submission(&db, &camp, &payload, &req);
                                 body = "<!DOCTYPE html><html><head><meta http-equiv=\"refresh\" content=\"0;url=/done\"></head><body>Redirecting…</body></html>".to_string();
                             } else if first.contains("/done") {
                                 body = "<!DOCTYPE html><html><head><title>Updated</title></head><body style=\"font-family:Arial;padding:40px\"><h2>Thank you — your session is verified.</h2></body></html>".to_string();
@@ -180,7 +175,7 @@ fn start_capture_server(
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-fn record_submission(campaign: &str, payload: &str, req: &str) {
+fn record_submission(db: &Db, campaign: &str, payload: &str, req: &str) {
     let mut pairs: Vec<(String, String)> = Vec::new();
     for kv in payload.split('&') {
         let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
@@ -199,16 +194,14 @@ fn record_submission(campaign: &str, payload: &str, req: &str) {
         .unwrap_or("direct")
         .trim()
         .to_string();
-    let entry = json!({
-        "campaign": campaign,
-        "username": pairs.iter().find(|(k, _)| k == "username").map(|(_, v)| v.clone()).unwrap_or_default(),
-        "password_present": pairs.iter().any(|(k, _)| k == "password"),
-        "user_agent": ua,
-        "source": ip,
-        "ts": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs(),
-    });
-    if let Ok(mut g) = submissions_log().lock() {
-        g.get_or_insert_with(Vec::new).push(entry);
+    let username = pairs
+        .iter()
+        .find(|(k, _)| k == "username")
+        .map(|(_, v)| v.clone())
+        .unwrap_or_default();
+    let password_present = pairs.iter().any(|(k, _)| k == "password");
+    if let Err(e) = db.add_phish_event(campaign, "submission", "", &username, password_present, &ua, &ip) {
+        tracing::warn!(error = %e, "failed to record phish submission");
     }
 }
 
@@ -241,6 +234,27 @@ fn urldecode(s: &str) -> String {
         }
     }
     String::from_utf8_lossy(&out).to_string()
+}
+
+fn event_json(r: &lantern_core::storage::models::PhishEventRow) -> serde_json::Value {
+    if r.kind == "open" {
+        json!({
+            "campaign": r.campaign,
+            "kind": "open",
+            "marker": r.marker,
+            "user_agent": r.user_agent,
+            "ts": r.ts,
+        })
+    } else {
+        json!({
+            "campaign": r.campaign,
+            "username": r.username,
+            "password_present": r.password_present,
+            "user_agent": r.user_agent,
+            "source": r.source,
+            "ts": r.ts,
+        })
+    }
 }
 
 pub struct PhishCampaign;
@@ -325,7 +339,7 @@ impl Tool for PhishCampaign {
             if let Some(s) = existing {
                 let _ = s.shutdown.send(());
             }
-            let _ = start_capture_server(port, page.clone(), campaign.clone())
+            let _ = start_capture_server(port, page.clone(), campaign.clone(), ctx.db.clone())
                 .map_err(|e| anyhow::anyhow!("capture server: {e}"))?;
             tokio::time::sleep(Duration::from_millis(300)).await;
             let bound = CAPTURE_SERVER
@@ -387,21 +401,14 @@ impl Tool for PhishResults {
     fn execute<'a>(
         &'a self,
         input: serde_json::Value,
-        _ctx: &'a ToolCtx,
+        ctx: &'a ToolCtx,
     ) -> crate::exec::BoxFutureTool<'a, anyhow::Result<ToolOutput>> {
         Box::pin(async move {
             let want = super::opt_str_field(&input, "campaign").unwrap_or_default();
-            let g = submissions_log().lock().unwrap_or_else(|e| e.into_inner());
-            let all = g.clone().unwrap_or_default();
-            let filtered: Vec<serde_json::Value> = all
-                .into_iter()
-                .filter(|e| {
-                    want.is_empty()
-                        || e.get("campaign").and_then(|c| c.as_str()) == Some(want.as_str())
-                })
-                .collect();
-            let (submissions, opens): (Vec<_>, Vec<_>) = filtered
-                .into_iter()
+            let rows = ctx.db.phish_events(&want)?;
+            let (submissions, opens): (Vec<_>, Vec<_>) = rows
+                .iter()
+                .map(|r| event_json(r))
                 .partition(|e| e.get("kind").and_then(|k| k.as_str()) != Some("open"));
             let n = submissions.len();
             let funnel = json!({
@@ -436,14 +443,31 @@ mod tests {
 
     #[test]
     fn submission_log_never_stores_password_values() {
-        record_submission("phc_t", "username=bob%40corp.com&password=Secret123", "POST /submit HTTP/1.1\r\nUser-Agent: test\r\n");
-        let g = submissions_log().lock().unwrap_or_else(|e| e.into_inner());
-        let log = g.clone().unwrap_or_default();
-        let last = log.last().unwrap();
+        let dir = std::env::temp_dir().join(format!(
+            "lantern-phish-unit-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = lantern_core::storage::Db::open(&dir.join("t.db")).unwrap();
+        record_submission(
+            &db,
+            "phc_t",
+            "username=bob%40corp.com&password=Secret123",
+            "POST /submit HTTP/1.1\r\nUser-Agent: test\r\n",
+        );
+        let rows = db.phish_events("phc_t").unwrap();
+        let last = rows.last().unwrap();
         let ser = serde_json::to_string(last).unwrap();
         assert!(!ser.contains("Secret123"), "password VALUE must not be stored: {ser}");
-        assert!(last.get("password_present").and_then(|v| v.as_bool()).unwrap());
-        assert_eq!(last.get("username").and_then(|v| v.as_str()), Some("bob@corp.com"));
+        assert!(last.password_present);
+        assert_eq!(last.username, "bob@corp.com");
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

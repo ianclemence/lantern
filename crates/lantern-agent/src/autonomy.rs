@@ -335,214 +335,284 @@ fn graph_brief(shared: &Shared<'_>) -> String {
     s
 }
 
-fn goals_tools() -> Vec<ToolDef> {
-    vec![
-        ToolDef::new(
-            "set_goals",
-            "Submit the final, independently verifiable goals for this assessment. \
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Surface {
+    Goals,
+    Planner,
+    Worker,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GraphHandler {
+    SetGoals,
+    AddIntents,
+    ProveGoal,
+    AbandonGoal,
+    RecordFact,
+    RecordAsset,
+    ReportFinding,
+    RecordRetest,
+    ListGraph,
+}
+
+struct GraphTool {
+    name: &'static str,
+    description: &'static str,
+    schema: fn() -> Value,
+    handler: GraphHandler,
+    who: &'static [Surface],
+}
+
+const GRAPH_TOOLS: &[GraphTool] = &[
+    GraphTool {
+        name: "set_goals",
+        description: "Submit the final, independently verifiable goals for this assessment. \
              Use one goal per security question; do not describe individual commands.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "goals": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "text": {"type": "string"},
-                                "priority": {"type": "integer", "minimum": 0, "maximum": 10}
-                            },
-                            "required": ["text"]
-                        }
-                    },
-                    "constraints": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "text": {"type": "string"},
-                                "kind": {"type": "string", "enum": ["allow", "deny"]}
-                            },
-                            "required": ["text"]
-                        }
-                    }
-                },
-                "required": ["goals"]
-            }),
-        ),
-        ToolDef::new(
-            "list_graph",
-            "Read the current goals, assets, facts, findings, and intents.",
-            json!({"type": "object", "properties": {}}),
-        ),
-    ]
+        schema: set_goals_schema,
+        handler: GraphHandler::SetGoals,
+        who: &[Surface::Goals],
+    },
+    GraphTool {
+        name: "add_intents",
+        description: "Add concrete exploration directions to the frontier. An intent is one \
+             testable action or investigation, not a whole assessment phase.",
+        schema: add_intents_schema,
+        handler: GraphHandler::AddIntents,
+        who: &[Surface::Planner],
+    },
+    GraphTool {
+        name: "prove_goal",
+        description: "Mark a goal met. Evidence must be a fact or finding node in this flow. \
+             A finding is proof only when it has bound live captured traffic whose host \
+             matches the finding asset.",
+        schema: prove_goal_schema,
+        handler: GraphHandler::ProveGoal,
+        who: &[Surface::Planner],
+    },
+    GraphTool {
+        name: "abandon_goal",
+        description: "Abandon a goal that cannot be tested within scope or available tools.",
+        schema: abandon_goal_schema,
+        handler: GraphHandler::AbandonGoal,
+        who: &[Surface::Planner],
+    },
+    GraphTool {
+        name: "record_fact",
+        description: "Record a conclusion actually observed while executing the intent. Use \
+             observed only when the tool output directly shows it.",
+        schema: record_fact_schema,
+        handler: GraphHandler::RecordFact,
+        who: &[Surface::Worker],
+    },
+    GraphTool {
+        name: "record_asset",
+        description: "Add one discovered asset to the asset graph.",
+        schema: record_asset_schema,
+        handler: GraphHandler::RecordAsset,
+        who: &[Surface::Worker],
+    },
+    GraphTool {
+        name: "report_finding",
+        description: "Record a confirmed security finding. Pass the captured traffic IDs that \
+             support it; a finding without traffic remains recorded but cannot prove a goal.",
+        schema: report_finding_schema,
+        handler: GraphHandler::ReportFinding,
+        who: &[Surface::Worker],
+    },
+    GraphTool {
+        name: "record_retest",
+        description: "Record the result of re-running a finding's proof: reproduced, fixed, or inconclusive.",
+        schema: record_retest_schema,
+        handler: GraphHandler::RecordRetest,
+        who: &[Surface::Worker],
+    },
+    GraphTool {
+        name: "list_graph",
+        description: "Read the current goals, assets, facts, findings, and intents.",
+        schema: list_graph_schema,
+        handler: GraphHandler::ListGraph,
+        who: &[Surface::Goals, Surface::Planner, Surface::Worker],
+    },
+];
+
+fn graph_tools_for(surface: Surface) -> Vec<ToolDef> {
+    GRAPH_TOOLS
+        .iter()
+        .filter(|t| t.who.contains(&surface))
+        .map(|t| ToolDef::new(t.name, t.description, (t.schema)()))
+        .collect()
+}
+
+fn goals_tools() -> Vec<ToolDef> {
+    graph_tools_for(Surface::Goals)
 }
 
 fn planner_tools() -> Vec<ToolDef> {
-    vec![
-        ToolDef::new(
-            "add_intents",
-            "Add concrete exploration directions to the frontier. An intent is one \
-             testable action or investigation, not a whole assessment phase.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "intents": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "summary": {"type": "string"},
-                                "goal_id": {"type": "integer"},
-                                "priority": {"type": "integer", "minimum": 0, "maximum": 10},
-                                "asset_ids": {"type": "array", "items": {"type": "integer"}}
-                            },
-                            "required": ["summary"]
-                        }
-                    },
-                    "summary": {"type": "string"},
-                    "goal_id": {"type": "integer"},
-                    "priority": {"type": "integer", "minimum": 0, "maximum": 10},
-                    "asset_ids": {"type": "array", "items": {"type": "integer"}}
-                }
-            }),
-        ),
-        ToolDef::new(
-            "prove_goal",
-            "Mark a goal met. Evidence must be a fact or finding node in this flow. \
-             A finding is proof only when it has bound live captured traffic whose host \
-             matches the finding asset.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "goal_id": {"type": "integer"},
-                    "evidence_id": {"type": "integer"},
-                    "reason": {"type": "string"}
-                },
-                "required": ["goal_id", "evidence_id", "reason"]
-            }),
-        ),
-        ToolDef::new(
-            "abandon_goal",
-            "Abandon a goal that cannot be tested within scope or available tools.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "goal_id": {"type": "integer"},
-                    "reason": {"type": "string"}
-                },
-                "required": ["goal_id", "reason"]
-            }),
-        ),
-        ToolDef::new(
-            "list_graph",
-            "Read the current goals, assets, facts, findings, and intents.",
-            json!({"type": "object", "properties": {}}),
-        ),
-    ]
+    graph_tools_for(Surface::Planner)
 }
 
 fn worker_tools() -> Vec<ToolDef> {
-    vec![
-        ToolDef::new(
-            "record_fact",
-            "Record a conclusion actually observed while executing the intent. Use \
-             observed only when the tool output directly shows it.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "facts": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "summary": {"type": "string"},
-                                "detail": {"type": "string"},
-                                "confidence": {"type": "string", "enum": ["observed", "inferred"]},
-                                "source": {"type": "string", "enum": ["tool_output", "target_response", "operator_input", "third_party_intel", "inference"]},
-                                "traffic_id": {"type": "integer"},
-                                "asset_ids": {"type": "array", "items": {"type": "integer"}}
-                            },
-                            "required": ["summary"]
-                        }
-                    },
-                    "summary": {"type": "string"},
-                    "detail": {"type": "string"},
-                    "confidence": {"type": "string", "enum": ["observed", "inferred"]},
-                    "source": {"type": "string"},
-                    "traffic_id": {"type": "integer"},
-                    "asset_ids": {"type": "array", "items": {"type": "integer"}}
-                }
-            }),
-        ),
-        ToolDef::new(
-            "record_asset",
-            "Add one discovered asset to the asset graph.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "kind": {"type": "string", "description": "host, url, ip, cidr, service, endpoint, technology, bucket"},
-                    "value": {"type": "string"},
-                    "parent_id": {"type": "integer"},
-                    "attrs": {"type": "object"}
-                },
-                "required": ["kind", "value"]
-            }),
-        ),
-        ToolDef::new(
-            "report_finding",
-            "Record a confirmed security finding. Pass the captured traffic IDs that \
-             support it; a finding without traffic remains recorded but cannot prove a goal.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "title": {"type": "string"},
-                    "severity": {"type": "string", "enum": ["critical", "high", "medium", "low", "info"]},
-                    "asset": {"type": "string"},
-                    "description": {"type": "string"},
-                    "evidence": {"type": "string"},
-                    "remediation": {"type": "string"},
-                    "confidence": {"type": "number", "minimum": 0, "maximum": 1},
-                    "traffic_ids": {"type": "array", "items": {"type": "integer"}},
-                    "asset_ids": {"type": "array", "items": {"type": "integer"}}
-                },
-                "required": ["title", "severity", "description"]
-            }),
-        ),
-        ToolDef::new(
-            "record_retest",
-            "Record the result of re-running a finding's proof: reproduced, fixed, or inconclusive.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "finding_id": {"type": "integer"},
-                    "verdict": {"type": "string", "enum": ["reproduced", "fixed", "inconclusive"]},
-                    "notes": {"type": "string"},
-                    "traffic_id": {"type": "integer"}
-                },
-                "required": ["finding_id", "verdict", "notes"]
-            }),
-        ),
-        ToolDef::new(
-            "list_graph",
-            "Read the current goals, assets, facts, findings, and intents.",
-            json!({"type": "object", "properties": {}}),
-        ),
-    ]
+    graph_tools_for(Surface::Worker)
 }
 
-fn graph_names() -> &'static [&'static str] {
-    &[
-        "set_goals",
-        "list_graph",
-        "add_intents",
-        "prove_goal",
-        "abandon_goal",
-        "record_fact",
-        "record_asset",
-        "report_finding",
-        "record_retest",
-    ]
+fn graph_names() -> Vec<&'static str> {
+    GRAPH_TOOLS.iter().map(|t| t.name).collect()
+}
+
+fn set_goals_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "goals": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "text": {"type": "string"},
+                        "priority": {"type": "integer", "minimum": 0, "maximum": 10}
+                    },
+                    "required": ["text"]
+                }
+            },
+            "constraints": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "text": {"type": "string"},
+                        "kind": {"type": "string", "enum": ["allow", "deny"]}
+                    },
+                    "required": ["text"]
+                }
+            }
+        },
+        "required": ["goals"]
+    })
+}
+
+fn add_intents_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "intents": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "summary": {"type": "string"},
+                        "goal_id": {"type": "integer"},
+                        "priority": {"type": "integer", "minimum": 0, "maximum": 10},
+                        "asset_ids": {"type": "array", "items": {"type": "integer"}}
+                    },
+                    "required": ["summary"]
+                }
+            },
+            "summary": {"type": "string"},
+            "goal_id": {"type": "integer"},
+            "priority": {"type": "integer", "minimum": 0, "maximum": 10},
+            "asset_ids": {"type": "array", "items": {"type": "integer"}}
+        }
+    })
+}
+
+fn prove_goal_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "goal_id": {"type": "integer"},
+            "evidence_id": {"type": "integer"},
+            "reason": {"type": "string"}
+        },
+        "required": ["goal_id", "evidence_id", "reason"]
+    })
+}
+
+fn abandon_goal_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "goal_id": {"type": "integer"},
+            "reason": {"type": "string"}
+        },
+        "required": ["goal_id", "reason"]
+    })
+}
+
+fn record_fact_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "facts": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "summary": {"type": "string"},
+                        "detail": {"type": "string"},
+                        "confidence": {"type": "string", "enum": ["observed", "inferred"]},
+                        "source": {"type": "string", "enum": ["tool_output", "target_response", "operator_input", "third_party_intel", "inference"]},
+                        "traffic_id": {"type": "integer"},
+                        "asset_ids": {"type": "array", "items": {"type": "integer"}}
+                    },
+                    "required": ["summary"]
+                }
+            },
+            "summary": {"type": "string"},
+            "detail": {"type": "string"},
+            "confidence": {"type": "string", "enum": ["observed", "inferred"]},
+            "source": {"type": "string"},
+            "traffic_id": {"type": "integer"},
+            "asset_ids": {"type": "array", "items": {"type": "integer"}}
+        }
+    })
+}
+
+fn record_asset_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "kind": {"type": "string", "description": "host, url, ip, cidr, service, endpoint, technology, bucket"},
+            "value": {"type": "string"},
+            "parent_id": {"type": "integer"},
+            "attrs": {"type": "object"}
+        },
+        "required": ["kind", "value"]
+    })
+}
+
+fn report_finding_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "title": {"type": "string"},
+            "severity": {"type": "string", "enum": ["critical", "high", "medium", "low", "info"]},
+            "asset": {"type": "string"},
+            "description": {"type": "string"},
+            "evidence": {"type": "string"},
+            "remediation": {"type": "string"},
+            "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+            "traffic_ids": {"type": "array", "items": {"type": "integer"}},
+            "asset_ids": {"type": "array", "items": {"type": "integer"}}
+        },
+        "required": ["title", "severity", "description"]
+    })
+}
+
+fn record_retest_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "finding_id": {"type": "integer"},
+            "verdict": {"type": "string", "enum": ["reproduced", "fixed", "inconclusive"]},
+            "notes": {"type": "string"},
+            "traffic_id": {"type": "integer"}
+        },
+        "required": ["finding_id", "verdict", "notes"]
+    })
+}
+
+fn list_graph_schema() -> Value {
+    json!({"type": "object", "properties": {}})
 }
 
 fn all_goals_answered(db: &lantern_core::storage::Db, flow_id: &str) -> bool {
@@ -1442,10 +1512,11 @@ async fn handle_graph_call(
     args: &Value,
     traffic: &mut Vec<i64>,
 ) -> Option<String> {
+    let tool = GRAPH_TOOLS.iter().find(|t| t.name == name)?;
     let db = &shared.agent.db;
-    match name {
-        "list_graph" => Some(graph_brief(shared)),
-        "set_goals" => {
+    match tool.handler {
+        GraphHandler::ListGraph => Some(graph_brief(shared)),
+        GraphHandler::SetGoals => {
             let items = args
                 .get("goals")
                 .and_then(|v| v.as_array())
@@ -1471,7 +1542,7 @@ async fn handle_graph_call(
             }
             Some(json!({"ids": ids}).to_string())
         }
-        "add_intents" => {
+        GraphHandler::AddIntents => {
             let items = if let Some(items) = args.get("intents").and_then(|v| v.as_array()) {
                 items.clone()
             } else {
@@ -1545,7 +1616,7 @@ async fn handle_graph_call(
             }
             Some(json!({"ids": ids}).to_string())
         }
-        "prove_goal" => {
+        GraphHandler::ProveGoal => {
             let goal_id = args.get("goal_id").and_then(|v| v.as_i64()).unwrap_or(0);
             let evidence_id = args
                 .get("evidence_id")
@@ -1554,7 +1625,7 @@ async fn handle_graph_call(
             let reason = args.get("reason").and_then(|v| v.as_str()).unwrap_or("");
             Some(prove_goal(shared, goal_id, evidence_id, reason))
         }
-        "abandon_goal" => {
+        GraphHandler::AbandonGoal => {
             let goal_id = args.get("goal_id").and_then(|v| v.as_i64()).unwrap_or(0);
             let reason = args
                 .get("reason")
@@ -1569,7 +1640,7 @@ async fn handle_graph_call(
             );
             Some(format!("goal {goal_id} abandoned"))
         }
-        "record_asset" => {
+        GraphHandler::RecordAsset => {
             let kind = args.get("kind").and_then(|v| v.as_str()).unwrap_or("host");
             let value = args.get("value").and_then(|v| v.as_str()).unwrap_or("");
             let parent = args.get("parent_id").and_then(|v| v.as_i64());
@@ -1587,7 +1658,7 @@ async fn handle_graph_call(
                 Err(e) => Some(format!("asset rejected: {e:#}")),
             }
         }
-        "record_fact" => {
+        GraphHandler::RecordFact => {
             let mut ids = Vec::new();
             let mut backfilled_any = false;
             for item in fact_items(args) {
@@ -1662,7 +1733,7 @@ async fn handle_graph_call(
             }
             Some(reply.to_string())
         }
-        "report_finding" => {
+        GraphHandler::ReportFinding => {
             let title = args.get("title").and_then(|v| v.as_str()).unwrap_or("");
             if title.trim().is_empty() {
                 return Some("finding rejected: title is required".into());
@@ -1845,7 +1916,7 @@ async fn handle_graph_call(
                 Err(e) => Some(format!("finding rejected: {e:#}")),
             }
         }
-        "record_retest" => {
+        GraphHandler::RecordRetest => {
             let finding_id = args.get("finding_id").and_then(|v| v.as_i64()).unwrap_or(0);
             let verdict = args
                 .get("verdict")
@@ -1886,7 +1957,6 @@ async fn handle_graph_call(
                 Err(e) => Some(format!("retest rejected: {e:#}")),
             }
         }
-        _ => None,
     }
 }
 
@@ -3989,6 +4059,169 @@ mod tests {
         for g in &first {
             assert!(keys.insert(g.key.clone()), "duplicate key {}", g.key);
         }
+    }
+
+    #[test]
+    fn the_graph_tool_table_generates_every_surface_list() {
+        let names: Vec<&str> = GRAPH_TOOLS.iter().map(|t| t.name).collect();
+        assert_eq!(
+            names,
+            vec![
+                "set_goals",
+                "add_intents",
+                "prove_goal",
+                "abandon_goal",
+                "record_fact",
+                "record_asset",
+                "report_finding",
+                "record_retest",
+                "list_graph",
+            ]
+        );
+        let mut sorted = names.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), names.len(), "table names must be unique");
+        assert_eq!(graph_names(), names);
+        let defs_of = |defs: &[ToolDef]| -> Vec<String> {
+            defs.iter().map(|d| d.name.clone()).collect()
+        };
+        assert_eq!(
+            defs_of(&goals_tools()),
+            vec!["set_goals".to_string(), "list_graph".to_string()]
+        );
+        assert_eq!(
+            defs_of(&planner_tools()),
+            vec![
+                "add_intents".to_string(),
+                "prove_goal".to_string(),
+                "abandon_goal".to_string(),
+                "list_graph".to_string()
+            ]
+        );
+        assert_eq!(
+            defs_of(&worker_tools()),
+            vec![
+                "record_fact".to_string(),
+                "record_asset".to_string(),
+                "report_finding".to_string(),
+                "record_retest".to_string(),
+                "list_graph".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn every_table_entry_binds_its_name_to_its_handler_and_who() {
+        let pairs: &[(&str, GraphHandler, &[Surface])] = &[
+            ("set_goals", GraphHandler::SetGoals, &[Surface::Goals]),
+            ("add_intents", GraphHandler::AddIntents, &[Surface::Planner]),
+            ("prove_goal", GraphHandler::ProveGoal, &[Surface::Planner]),
+            ("abandon_goal", GraphHandler::AbandonGoal, &[Surface::Planner]),
+            ("record_fact", GraphHandler::RecordFact, &[Surface::Worker]),
+            ("record_asset", GraphHandler::RecordAsset, &[Surface::Worker]),
+            (
+                "report_finding",
+                GraphHandler::ReportFinding,
+                &[Surface::Worker],
+            ),
+            (
+                "record_retest",
+                GraphHandler::RecordRetest,
+                &[Surface::Worker],
+            ),
+            (
+                "list_graph",
+                GraphHandler::ListGraph,
+                &[Surface::Goals, Surface::Planner, Surface::Worker],
+            ),
+        ];
+        assert_eq!(pairs.len(), GRAPH_TOOLS.len());
+        for (name, handler, who) in pairs {
+            let tool = GRAPH_TOOLS
+                .iter()
+                .find(|t| t.name == *name)
+                .unwrap_or_else(|| panic!("{name} missing from GRAPH_TOOLS"));
+            assert_eq!(&tool.handler, handler, "{name} handler mismatch");
+            assert_eq!(tool.who, *who, "{name} surface mismatch");
+        }
+    }
+
+    #[test]
+    fn graph_tool_schemas_keep_their_contract() {
+        let schema_of = |name: &str| {
+            let tool = GRAPH_TOOLS.iter().find(|t| t.name == name).unwrap();
+            (tool.schema)()
+        };
+        assert_eq!(schema_of("set_goals")["required"], json!(["goals"]));
+        assert_eq!(
+            schema_of("add_intents")["properties"]["intents"]["items"]["required"],
+            json!(["summary"])
+        );
+        assert_eq!(
+            schema_of("prove_goal")["required"],
+            json!(["goal_id", "evidence_id", "reason"])
+        );
+        assert_eq!(
+            schema_of("abandon_goal")["required"],
+            json!(["goal_id", "reason"])
+        );
+        assert_eq!(
+            schema_of("record_fact")["properties"]["facts"]["items"]["properties"]["confidence"]
+                ["enum"],
+            json!(["observed", "inferred"])
+        );
+        assert_eq!(
+            schema_of("record_asset")["required"],
+            json!(["kind", "value"])
+        );
+        assert_eq!(
+            schema_of("report_finding")["required"],
+            json!(["title", "severity", "description"])
+        );
+        assert_eq!(
+            schema_of("record_retest")["required"],
+            json!(["finding_id", "verdict", "notes"])
+        );
+        assert_eq!(schema_of("list_graph")["type"], json!("object"));
+    }
+
+    #[tokio::test]
+    async fn every_table_name_dispatches_and_unknown_names_do_not() {
+        let root = std::env::temp_dir().join(format!(
+            "lantern-dispatch-{}-{}",
+            std::process::id(),
+            std::thread::current().name().unwrap_or("t").replace("::", "_")
+        ));
+        let agent = agent(&root, vec![]);
+        let flow = flow(&agent, "flw_dispatch");
+        let tc = agent.tool_ctx(Some(&flow), false).unwrap();
+        let opts = FlowOptions::new("example.com", "example.com");
+        let shared = Shared {
+            agent: &agent,
+            flow_id: &flow,
+            target: "example.com",
+            scope: "example.com",
+            opts: &opts,
+            tool_ctx: &tc,
+            memory: agent.memory("example.com"),
+            nonce: "n".into(),
+            turns: AtomicUsize::new(0),
+            governor: NoiseGovernor::new(0),
+            warnings: Mutex::new(Vec::new()),
+        };
+        for tool in GRAPH_TOOLS {
+            let out = handle_graph_call(&shared, None, tool.name, &json!({}), &mut Vec::new())
+                .await
+                .unwrap_or_else(|| panic!("{} must dispatch through the table", tool.name));
+            assert!(!out.is_empty(), "{} must return a reply", tool.name);
+        }
+        assert!(
+            handle_graph_call(&shared, None, "not_a_graph_tool", &json!({}), &mut Vec::new())
+                .await
+                .is_none(),
+            "a name outside the table must not dispatch"
+        );
     }
 }
 

@@ -185,6 +185,26 @@ pub struct EventRow {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PhishEventRow {
+    pub campaign: String,
+    pub kind: String,
+    pub marker: String,
+    pub username: String,
+    pub password_present: bool,
+    pub user_agent: String,
+    pub source: String,
+    pub ts: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BeaconCheckinRow {
+    pub host_id: String,
+    pub fingerprint: String,
+    pub body: String,
+    pub ts: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QueueJob {
     pub id: i64,
     pub target: String,

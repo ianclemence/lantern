@@ -1,6 +1,6 @@
 
 
-pub const SCHEMA_VERSION: i64 = 8;
+pub const SCHEMA_VERSION: i64 = 9;
 
 pub const DDL: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -372,6 +372,28 @@ CREATE TABLE IF NOT EXISTS finding_retests (
 );
 CREATE INDEX IF NOT EXISTS idx_retests_finding ON finding_retests(finding_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_retests_traffic ON finding_retests(traffic_id);
+
+CREATE TABLE IF NOT EXISTS phish_events (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    campaign         TEXT NOT NULL,
+    kind             TEXT NOT NULL,
+    marker           TEXT NOT NULL DEFAULT '',
+    username         TEXT NOT NULL DEFAULT '',
+    password_present INTEGER NOT NULL DEFAULT 0,
+    user_agent       TEXT NOT NULL DEFAULT '',
+    source           TEXT NOT NULL DEFAULT '',
+    ts               INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_phish_events_campaign ON phish_events(campaign, id);
+
+CREATE TABLE IF NOT EXISTS beacon_checkins (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    host_id     TEXT NOT NULL,
+    fingerprint TEXT NOT NULL DEFAULT '',
+    body        TEXT NOT NULL DEFAULT '',
+    ts          INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_beacon_checkins_host ON beacon_checkins(host_id, id DESC);
 "#;
 
 pub const PRAGMAS: &[(&str, &str)] = &[

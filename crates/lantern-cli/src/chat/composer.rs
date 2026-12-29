@@ -1,10 +1,9 @@
 use super::*;
 
 use ratatui::layout::Rect;
-use unicode_width::UnicodeWidthStr;
 
 #[derive(Debug, Clone, Default)]
-struct ComposerLayout {
+pub(crate) struct ComposerLayout {
     
     pub(crate) inner: Rect,
     
@@ -16,13 +15,13 @@ struct ComposerLayout {
 }
 
 #[derive(Debug, Default)]
-struct Composer {
+pub(crate) struct Composer {
     pub(crate) text: String,
     
     pub(crate) cursor: usize,
     pub(crate) history: Vec<String>,
-    hist_pos: Option<usize>,
-    saved: String,
+    pub(crate) hist_pos: Option<usize>,
+    pub(crate) saved: String,
 
     pub(crate) scroll: usize,
     
@@ -32,14 +31,14 @@ struct Composer {
 
     pub(crate) undo_stack: Vec<(String, usize)>,
     
-    last_insert: bool,
+    pub(crate) last_insert: bool,
 
     pub(crate) kill_ring: Vec<String>,
     
-    last_kill: bool,
+    pub(crate) last_kill: bool,
     
-    yank_span: Option<(usize, usize)>,
-    yank_idx: usize,
+    pub(crate) yank_span: Option<(usize, usize)>,
+    pub(crate) yank_idx: usize,
     
     pub(crate) jump: Option<bool>,
 }
