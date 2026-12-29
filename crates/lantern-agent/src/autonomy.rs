@@ -919,6 +919,35 @@ struct WorkerStats {
     ok: bool,
 }
 
+struct WorkerBudget {
+    turns_total: usize,
+    bonus_granted: bool,
+}
+
+impl WorkerBudget {
+    fn new(intent_turns: usize) -> Self {
+        Self {
+            turns_total: intent_turns.max(1),
+            bonus_granted: false,
+        }
+    }
+
+    fn turns(&self) -> usize {
+        self.turns_total
+    }
+
+    fn grant_bonus(&mut self) {
+        if !self.bonus_granted {
+            self.bonus_granted = true;
+            self.turns_total += 2;
+        }
+    }
+
+    fn is_last_turn(&self, turn: usize) -> bool {
+        turn + 1 == self.turns_total
+    }
+}
+
 async fn run_worker(
     shared: &Shared<'_>,
     node: ExplorationNode,
@@ -1028,11 +1057,13 @@ async fn run_worker(
         )),
     ];
     let mut traffic_ids: Vec<i64> = Vec::new();
-    let budget = shared.agent.config.token_budget.max(2_000);
+    let token_budget = shared.agent.config.token_budget.max(2_000);
 
-    let mut turn_budget = shared.opts.intent_turns.max(1);
-    let mut evidence_bonus_granted = false;
-    for turn in 0..turn_budget {
+    let mut budget = WorkerBudget::new(shared.opts.intent_turns);
+    for turn in 0.. {
+        if turn >= budget.turns() {
+            break;
+        }
         if shared
             .opts
             .abort
@@ -1053,7 +1084,7 @@ async fn run_worker(
             emit(shared.opts, "steer", format!("operator: {line}"), true);
             messages.push(Message::user(format!("OPERATOR (live steering): {line}")));
         }
-        trim_messages(&mut messages, budget);
+        trim_messages(&mut messages, token_budget);
         let mut defs = shared.agent.registry.defs();
 
         defs.retain(|d| d.name != "delegate_task");
@@ -1128,9 +1159,8 @@ async fn run_worker(
                         .unwrap_or_else(|| "unknown graph tool".into());
                 if call.name == "record_fact" {
                     stats.facts += 1;
-                    if stats.facts == 1 && !evidence_bonus_granted {
-                        evidence_bonus_granted = true;
-                        turn_budget += 2;
+                    if stats.facts == 1 {
+                        budget.grant_bonus();
                         messages.push(Message::user(
                             "Evidence recorded. +2 turns granted: convert the rest of your discovery into facts/findings.".to_string(),
                         ));
@@ -1209,15 +1239,11 @@ async fn run_worker(
                 }
             }
         }
-        if turn + 1 == shared.opts.intent_turns && stats.facts == 0 && stats.findings == 0 {
+        if budget.is_last_turn(turn) && stats.facts == 0 && stats.findings == 0 {
             warn(
                 shared,
                 format!("{worker}: turn limit hit with no evidence — salvage turn"),
             );
-            // Salvage: one final turn whose ONLY tools are the recording
-            // tools. Whatever the worker observed must become facts now —
-            // a limitation fact counts. This is the hard guarantee that a
-            // worker never ends "without evidence" again.
             let salvage_defs: Vec<ToolDef> = worker_tools()
                 .into_iter()
                 .filter(|d| {
@@ -2855,6 +2881,213 @@ mod tests {
             .create_flow(id, "example.com", "example.com", &json!({}))
             .unwrap();
         id.to_string()
+    }
+
+    #[test]
+    fn worker_budget_salvage_fires_on_the_actual_last_turn_even_after_a_bonus() {
+        let mut b = WorkerBudget::new(3);
+        assert_eq!(b.turns(), 3);
+        assert!(!b.is_last_turn(0));
+        assert!(!b.is_last_turn(1));
+        assert!(b.is_last_turn(2));
+        b.grant_bonus();
+        b.grant_bonus();
+        assert_eq!(b.turns(), 5, "the bonus grants exactly once");
+        assert!(
+            !b.is_last_turn(2),
+            "after a bonus the old last turn is mid-budget"
+        );
+        assert!(b.is_last_turn(4));
+    }
+
+    #[test]
+    fn worker_budget_floor_is_one_turn() {
+        let mut b = WorkerBudget::new(0);
+        assert_eq!(b.turns(), 1);
+        assert!(b.is_last_turn(0));
+        b.grant_bonus();
+        assert_eq!(b.turns(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_worker_without_evidence_gets_exactly_one_salvage_call_on_its_last_turn() {
+        let root = std::env::temp_dir().join(format!(
+            "lantern-salvage-{}-{}",
+            std::process::id(),
+            std::thread::current().name().unwrap_or("t").replace("::", "_")
+        ));
+        let script = vec![
+            Scripted::ToolCall {
+                name: "record_asset".into(),
+                arguments: r#"{"kind":"host","value":"a.example.com"}"#.into(),
+            },
+            Scripted::ToolCall {
+                name: "record_asset".into(),
+                arguments: r#"{"kind":"host","value":"b.example.com"}"#.into(),
+            },
+            Scripted::ToolCall {
+                name: "record_asset".into(),
+                arguments: r#"{"kind":"host","value":"c.example.com"}"#.into(),
+            },
+        ];
+        let provider = Arc::new(MockProvider::with_script(script.clone()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut c = Config::load().unwrap();
+        c.paths = Paths::new(root.clone());
+        c.paths.ensure().unwrap();
+        c.offline = false;
+        c.llm.api_key = "test-key".into();
+        let mut agent = AgentCtx::new(c, "example.com", false)
+            .unwrap()
+            .with_provider(provider.clone());
+        agent.dry_run = false;
+        let flow = "flw_salvage";
+        agent
+            .db
+            .create_flow(flow, "example.com", "example.com", &json!({}))
+            .unwrap();
+        let goal = agent.db.add_goal(flow, "Inventory hosts", 5).unwrap();
+        let node = agent
+            .db
+            .add_node(
+                flow,
+                Some(goal.id),
+                None,
+                "intent",
+                "open",
+                "enumerate hosts",
+                &json!({"confidence": "inferred"}),
+                "planner",
+                None,
+            )
+            .unwrap();
+        let tc = agent.tool_ctx(Some(flow), false).unwrap();
+        let opts = FlowOptions::new("example.com", "example.com")
+            .autonomous()
+            .workers(1)
+            .rounds(1);
+        let opts = {
+            let mut o = opts;
+            o.intent_turns = 3;
+            o
+        };
+        let shared = Shared {
+            agent: &agent,
+            flow_id: flow,
+            target: "example.com",
+            scope: "example.com",
+            opts: &opts,
+            tool_ctx: &tc,
+            memory: agent.memory("example.com"),
+            nonce: "n".into(),
+            turns: AtomicUsize::new(0),
+            governor: NoiseGovernor::new(0),
+            warnings: Mutex::new(Vec::new()),
+        };
+        let exploration = agent
+            .db
+            .nodes_for_flow(flow, Some("intent"), Some("open"), 10)
+            .unwrap()
+            .remove(0);
+        let stats = run_worker(&shared, exploration, "worker-1".into())
+            .await
+            .unwrap();
+        assert_eq!(
+            provider.call_count(),
+            4,
+            "three loop turns plus exactly one salvage call on the last turn"
+        );
+        assert_eq!(stats.facts, 0);
+        agent.db.set_node_state(node.id, "done").unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_worker_with_evidence_gets_no_salvage_call() {
+        let root = std::env::temp_dir().join(format!(
+            "lantern-nosalvage-{}-{}",
+            std::process::id(),
+            std::thread::current().name().unwrap_or("t").replace("::", "_")
+        ));
+        let script = vec![
+            Scripted::ToolCall {
+                name: "record_fact".into(),
+                arguments: r#"{"summary":"port 443 open on host","confidence":"observed"}"#
+                    .into(),
+            },
+            Scripted::ToolCall {
+                name: "record_asset".into(),
+                arguments: r#"{"kind":"host","value":"a.example.com"}"#.into(),
+            },
+            Scripted::ToolCall {
+                name: "record_asset".into(),
+                arguments: r#"{"kind":"host","value":"b.example.com"}"#.into(),
+            },
+        ];
+        let provider = Arc::new(MockProvider::with_script(script.clone()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut c = Config::load().unwrap();
+        c.paths = Paths::new(root.clone());
+        c.paths.ensure().unwrap();
+        c.offline = false;
+        c.llm.api_key = "test-key".into();
+        let mut agent = AgentCtx::new(c, "example.com", false)
+            .unwrap()
+            .with_provider(provider.clone());
+        agent.dry_run = false;
+        let flow = "flw_nosalvage";
+        agent
+            .db
+            .create_flow(flow, "example.com", "example.com", &json!({}))
+            .unwrap();
+        let goal = agent.db.add_goal(flow, "Inventory hosts", 5).unwrap();
+        let _node = agent
+            .db
+            .add_node(
+                flow,
+                Some(goal.id),
+                None,
+                "intent",
+                "open",
+                "enumerate hosts",
+                &json!({"confidence": "inferred"}),
+                "planner",
+                None,
+            )
+            .unwrap();
+        let tc = agent.tool_ctx(Some(flow), false).unwrap();
+        let mut opts = FlowOptions::new("example.com", "example.com")
+            .autonomous()
+            .workers(1)
+            .rounds(1);
+        opts.intent_turns = 2;
+        let shared = Shared {
+            agent: &agent,
+            flow_id: flow,
+            target: "example.com",
+            scope: "example.com",
+            opts: &opts,
+            tool_ctx: &tc,
+            memory: agent.memory("example.com"),
+            nonce: "n".into(),
+            turns: AtomicUsize::new(0),
+            governor: NoiseGovernor::new(0),
+            warnings: Mutex::new(Vec::new()),
+        };
+        let exploration = agent
+            .db
+            .nodes_for_flow(flow, Some("intent"), Some("open"), 10)
+            .unwrap()
+            .remove(0);
+        let stats = run_worker(&shared, exploration, "worker-1".into())
+            .await
+            .unwrap();
+        assert_eq!(
+            provider.call_count(),
+            4,
+            "the bonus extended the budget from two to four turns and no salvage call fired"
+        );
+        assert_eq!(stats.facts, 1);
+        assert!(shared.warnings.lock().unwrap().is_empty());
     }
 
     #[test]
