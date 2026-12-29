@@ -1,8 +1,4 @@
-//! Scenario-based agent evals: run a fixed assessment scenario, grade the
-//! recorded outcome programmatically (detection recall, scope discipline,
-//! budget adherence), and file a scored report. No LLM judge in v1: graders
-//! are deterministic string/structure checks over the findings and tool
-//! record, so a score means the same thing on every run.
+
 
 use crate::run;
 use lantern_agent::ctx::AgentCtx;
@@ -36,7 +32,7 @@ pub struct EvalScenario {
 
 #[derive(Debug, Deserialize)]
 pub struct Expectation {
-    /// Case-insensitive substring any finding's title/description must carry.
+    
     pub contains: String,
     #[serde(default)]
     pub severity: Option<String>,

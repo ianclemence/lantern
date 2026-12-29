@@ -252,8 +252,27 @@ impl OpenAiCompat {
             let text = crate::fetch::read_capped_text(resp, 16 * 1024 * 1024).await;
 
             if status.is_success() {
-                return serde_json::from_str(&text)
-                    .with_context(|| format!("decoding chat completion from {}", self.base_url));
+                match serde_json::from_str(&text) {
+                    Ok(parsed) => return Ok(parsed),
+                    Err(e) => {
+
+                        if attempt <= self.retries {
+                            let delay =
+                                Duration::from_millis(400 * u64::from(attempt) * u64::from(attempt));
+                            tracing::warn!(
+                                attempt,
+                                delay_ms = delay.as_millis() as u64,
+                                error = %e,
+                                "chat completion body undecodable, retrying"
+                            );
+                            tokio::time::sleep(delay).await;
+                            continue;
+                        }
+                        return Err(e).with_context(|| {
+                            format!("decoding chat completion from {}", self.base_url)
+                        });
+                    }
+                }
             }
 
             let retryable = status.as_u16() == 429
@@ -325,8 +344,6 @@ struct StreamState {
     reasoning: String,
     calls: Vec<ToolCall>,
 
-    /// Provider tool-args convention, set from the dialect when the stream
-    /// opens (never guessed per chunk: identical wire bytes are ambiguous).
     cumulative: bool,
     finish_reason: Option<String>,
     usage: Option<Usage>,

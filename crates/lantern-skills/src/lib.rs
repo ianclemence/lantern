@@ -341,7 +341,7 @@ mod tests {
     fn lookup_is_case_insensitive_and_bounded() {
         assert!(get("SECURITY-AUDIT").is_some());
         assert!(get("nope").is_none());
-        assert_eq!(library().len(), 117, "the skill library must be complete");
+        assert_eq!(library().len(), 122, "the skill library must be complete");
         assert_eq!(
             commands().len(),
             16,

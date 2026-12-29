@@ -1,6 +1,9 @@
 
 
 pub mod api_schema;
+pub mod browser;
+pub mod brute_force;
+pub mod browser_cdp;
 pub mod arsenal;
 pub mod ask;
 pub mod cloud_posture;

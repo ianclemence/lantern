@@ -183,7 +183,27 @@ pub async fn consolidate(
             }
 
             if let Some(id) = duplicate_of(agent, scope, content, &kind).await {
-                let _ = agent.db.memory_touch(id);
+                let near = agent.db.memory_get(id).ok().flatten();
+                let near_text = near.map(|r| r.text).unwrap_or_default();
+                let verdict = if content.len() > near_text.len() + 40 {
+                    "update"
+                } else if content.to_lowercase().contains("no longer")
+                    || content.to_lowercase().contains("changed to")
+                {
+                    "update"
+                } else {
+                    "skip"
+                };
+                match verdict {
+                    "update" => {
+                        let _ = agent
+                            .db
+                            .memory_update_text(id, &lantern_core::text_clip(content, 1_200));
+                    }
+                    _ => {
+                        let _ = agent.db.memory_touch(id);
+                    }
+                }
                 report.duplicates += 1;
                 continue;
             }

@@ -1192,13 +1192,20 @@ async fn role_loop(
     opts: &FlowOptions,
 ) -> anyhow::Result<(String, usize)> {
     let meta = role(id);
-    let system = prompts::system(
+    let mut system = prompts::system(
         meta,
         target,
         scope,
         tool_ctx.offensive,
         opts.engagement_profile,
     );
+    if let Ok(Some(persona)) = agent.db.memory_persona(scope) {
+        if !persona.trim().is_empty() {
+            system.push_str("\n## WHAT YOU REMEMBER\n");
+            system.push_str(persona.trim());
+            system.push('\n');
+        }
+    }
     let mut window = ContextWindow::new(
         agent.config.token_budget,
         agent.config.summarize_at,

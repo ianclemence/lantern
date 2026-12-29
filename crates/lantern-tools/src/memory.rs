@@ -108,10 +108,17 @@ impl Memory {
     }
 
     pub fn render(rows: &[MemoryRow]) -> String {
-        rows.iter()
-            .map(|r| format!("- [{}] {}", r.kind, r.text))
-            .collect::<Vec<_>>()
-            .join("\n")
+        let mut out = String::new();
+        for r in rows {
+            let line = format!("- [{}] {}", r.kind, r.text);
+            if out.len() + line.len() > 4_000 {
+                out.push_str("- …(memory window truncated; search for more)\n");
+                break;
+            }
+            out.push_str(&line);
+            out.push('\n');
+        }
+        out
     }
 
     #[allow(clippy::too_many_arguments)]

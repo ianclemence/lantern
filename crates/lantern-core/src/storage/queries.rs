@@ -1118,6 +1118,44 @@ impl Db {
         })
     }
 
+    pub fn memory_get(&self, id: i64) -> Result<Option<MemoryRow>> {
+        self.with(|c| {
+            let mut st = c.prepare(&format!(
+                "SELECT {} FROM memory m WHERE m.id=?1",
+                Self::MEMORY_COLUMNS
+            ));
+            let mut st = st?;
+            let row = st
+                .query_row(params![id], |r| {
+                    Ok(MemoryRow {
+                        id: r.get(0)?,
+                        scope: r.get(1)?,
+                        kind: r.get(2)?,
+                        text: r.get(3)?,
+                        hits: r.get(4)?,
+                        created_at: r.get(5)?,
+                        priority: r.get(6)?,
+                        scene: r.get(7)?,
+                        updated_at: r.get(8)?,
+                        score: None,
+                    })
+                })
+                .optional()?;
+            Ok(row)
+        })
+    }
+
+    pub fn memory_update_text(&self, id: i64, text: &str) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE memory SET text=?1, updated_at=unixepoch() WHERE id=?2",
+                params![text, id],
+            )?;
+            c.execute("UPDATE memory_fts SET text=?1 WHERE rowid=?2", params![text, id])?;
+            Ok(())
+        })
+    }
+
     pub fn memory_count(&self) -> Result<i64> {
         self.with(|c| Ok(c.query_row("SELECT COUNT(*) FROM memory", [], |r| r.get(0))?))
     }

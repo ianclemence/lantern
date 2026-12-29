@@ -16,8 +16,7 @@ metadata:
 ---
 
 ## Lantern Tool Mapping
-
-This playbook is adapted from `uphiago/recon-skills` (MIT) and adapted for
+This playbook is 
 Lantern. Use Lantern's native tools where they cover the step: `http_probe`,
 `dns_lookup`, `subdomain_enum`, `port_scan`, `tls_inspect`, `dir_bruteforce`,
 `waf_fingerprint`, `api_schema_scan`, `graphql_introspect`, `secret_scan`, and
