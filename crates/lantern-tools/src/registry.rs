@@ -49,6 +49,19 @@ pub trait Tool: Send + Sync {
     fn requires_offensive(&self) -> bool {
         false
     }
+
+    fn cacheable(&self, input: &serde_json::Value) -> bool {
+        matches!(
+            self.name(),
+            "dns_lookup" | "port_scan" | "tls_inspect" | "tls_versions" | "http_probe"
+                | "postgres_probe" | "smtp_probe" | "tcp_banner" | "subdomain_enum"
+        ) || self.name() == "http_request"
+            && matches!(
+                input.get("method").and_then(|v| v.as_str()),
+                None | Some("GET") | Some("HEAD") | Some("OPTIONS")
+            )
+    }
+
     fn execute<'a>(
         &'a self,
         input: serde_json::Value,
@@ -247,7 +260,14 @@ impl Registry {
         ctx: &ToolCtx,
     ) -> anyhow::Result<ToolOutput> {
         ctx.note_tool_call();
-        let cache_key = cache_key(name, &input);
+        let tool = self.get(name);
+        let cacheable = tool.map(|t| t.cacheable(&input)).unwrap_or(false);
+        let cache_key = cacheable.then(|| {
+            format!(
+                "{name}|{}",
+                serde_json::to_string(&input).unwrap_or_default()
+            )
+        });
         if let Some(key) = &cache_key {
             if let Some(hit) = ctx.cache_get(key) {
                 ctx.event(
@@ -286,23 +306,7 @@ impl Registry {
     }
 }
 
-fn cache_key(name: &str, input: &serde_json::Value) -> Option<String> {
-    let safe = match name {
-        "dns_lookup" | "port_scan" | "tls_inspect" | "tls_versions" | "http_probe"
-        | "postgres_probe" | "smtp_probe" | "tcp_banner" | "subdomain_enum" => true,
-        "http_request" => matches!(
-            input.get("method").and_then(|v| v.as_str()),
-            None | Some("GET") | Some("HEAD") | Some("OPTIONS")
-        ),
-        _ => false,
-    };
-    safe.then(|| {
-        format!(
-            "{name}|{}",
-            serde_json::to_string(input).unwrap_or_default()
-        )
-    })
-}
+#[cfg(test)]
 
 #[cfg(test)]
 mod tests {
@@ -356,20 +360,18 @@ mod tests {
 
     #[test]
     fn only_deterministic_reads_are_cacheable() {
-        assert!(cache_key("dns_lookup", &json!({"host":"example.com"})).is_some());
-        assert!(cache_key("http_probe", &json!({"url":"https://example.com"})).is_some());
-        assert!(cache_key(
-            "http_request",
-            &json!({"url":"https://example.com","method":"GET"})
-        )
-        .is_some());
-        assert!(cache_key(
-            "http_request",
-            &json!({"url":"https://example.com","method":"POST"})
-        )
-        .is_none());
-        assert!(cache_key("sqli_probe", &json!({"url":"https://example.com"})).is_none());
-        assert!(cache_key("idor_probe", &json!({"url":"https://example.com"})).is_none());
+        let (reg, _ctx) = make(false, "");
+        let dns = reg.get("dns_lookup").unwrap();
+        assert!(dns.cacheable(&json!({"host":"example.com"})));
+        let probe = reg.get("http_probe").unwrap();
+        assert!(probe.cacheable(&json!({"url":"https://example.com"})));
+        let request = reg.get("http_request").unwrap();
+        assert!(request.cacheable(&json!({"url":"https://example.com","method":"GET"})));
+        assert!(!request.cacheable(&json!({"url":"https://example.com","method":"POST"})));
+        let sqli = reg.get("sqli_probe").unwrap();
+        assert!(!sqli.cacheable(&json!({"url":"https://example.com"})));
+        let idor = reg.get("idor_probe").unwrap();
+        assert!(!idor.cacheable(&json!({"url":"https://example.com"})));
     }
 
     #[test]
