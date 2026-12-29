@@ -1620,6 +1620,7 @@ async fn handle_graph_call(
         }
         "record_fact" => {
             let mut ids = Vec::new();
+            let mut backfilled_any = false;
             for item in fact_items(args) {
                 let summary = item.get("summary").and_then(|v| v.as_str()).unwrap_or("");
                 if summary.trim().is_empty() {
@@ -1633,10 +1634,11 @@ async fn handle_graph_call(
                     .get("source")
                     .and_then(|v| v.as_str())
                     .unwrap_or("inference");
-                let traffic_id = item
-                    .get("traffic_id")
-                    .and_then(|v| v.as_i64())
-                    .or_else(|| traffic.last().copied());
+                let explicit_traffic = item.get("traffic_id").and_then(|v| v.as_i64());
+                let traffic_id = explicit_traffic.or_else(|| traffic.last().copied());
+                if explicit_traffic.is_none() && traffic_id.is_some() {
+                    backfilled_any = true;
+                }
                 let payload = json!({
                     "summary": summary,
                     "detail": item.get("detail").and_then(|v| v.as_str()).unwrap_or(""),
@@ -1644,6 +1646,7 @@ async fn handle_graph_call(
                     "confidence": confidence,
                     "source": source,
                     "traffic_id": traffic_id,
+                    "traffic_backfilled": explicit_traffic.is_none() && traffic_id.is_some(),
                 });
                 match db.add_node(
                     shared.flow_id,
@@ -1682,7 +1685,13 @@ async fn handle_graph_call(
                     }
                 }
             }
-            Some(json!({"ids": ids}).to_string())
+            let mut reply = json!({"ids": ids});
+            if backfilled_any {
+                reply["note"] = json!(
+                    "some facts were auto-bound to the last recorded exchange; pass explicit traffic_id values so the proof binds the right evidence"
+                );
+            }
+            Some(reply.to_string())
         }
         "report_finding" => {
             let title = args.get("title").and_then(|v| v.as_str()).unwrap_or("");
@@ -1730,18 +1739,19 @@ async fn handle_graph_call(
             };
             let mut refs: Vec<(i64, String, String)> = Vec::new();
             let mut ids = parse_ids(args, "traffic_ids");
-            if ids.is_empty() {
+            let backfilled = ids.is_empty();
+            if backfilled {
                 if let Some(last) = traffic.last() {
                     ids.push(*last);
                 }
             }
 
             let asset_host = lantern_core::storage::graph::host_of(&asset).to_ascii_lowercase();
-            for id in ids {
+            for (i, id) in ids.iter().enumerate() {
                 if refs.len() >= 5 {
                     break;
                 }
-                let Some(t) = db.traffic(id).ok().flatten() else {
+                let Some(t) = db.traffic(*id).ok().flatten() else {
                     continue;
                 };
                 if t.flow_id != shared.flow_id {
@@ -1753,11 +1763,12 @@ async fn handle_graph_call(
                 {
                     continue;
                 }
-                refs.push((
-                    id,
-                    "proof".into(),
-                    "captured by the worker that reported the finding".into(),
-                ));
+                let label = if i == 0 && backfilled {
+                    "auto-bound to the last recorded exchange; the model gave no explicit traffic_ids"
+                } else {
+                    "captured by the worker that reported the finding"
+                };
+                refs.push((*id, "proof".into(), label.to_string()));
             }
             let asset_ids = {
                 let all = db.assets_for_flow(shared.flow_id).unwrap_or_default();
@@ -3246,6 +3257,79 @@ mod tests {
         let out = prove_goal(&shared, goal.id, node.id, "test");
         assert!(out.contains("refused"), "{out}");
         assert_eq!(agent.db.goal(goal.id).unwrap().unwrap().status, "open");
+    }
+
+    #[tokio::test]
+    async fn a_fact_without_an_explicit_traffic_id_is_marked_as_backfilled() {
+        let root = std::env::temp_dir().join(format!(
+            "lantern-backfill-{}-{}",
+            std::process::id(),
+            std::thread::current().name().unwrap_or("t").replace("::", "_")
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut c = Config::load().unwrap();
+        c.paths = Paths::new(root);
+        c.paths.ensure().unwrap();
+        let agent = AgentCtx::new(c, "example.com", true).unwrap();
+        let flow = "flw_backfill";
+        agent
+            .db
+            .create_flow(flow, "example.com", "example.com", &json!({}))
+            .unwrap();
+        let t = agent
+            .db
+            .add_traffic(flow, &evidence("https://example.com/"))
+            .unwrap();
+        let tc = agent.tool_ctx(Some(flow), false).unwrap();
+        let opts = FlowOptions::new("example.com", "example.com");
+        let shared = Shared {
+            agent: &agent,
+            flow_id: flow,
+            target: "example.com",
+            scope: "example.com",
+            opts: &opts,
+            tool_ctx: &tc,
+            memory: agent.memory("example.com"),
+            nonce: "n".into(),
+            turns: AtomicUsize::new(0),
+            governor: NoiseGovernor::new(0),
+            warnings: Mutex::new(Vec::new()),
+        };
+        let backfilled = handle_graph_call(
+            &shared,
+            None,
+            "record_fact",
+            &json!({"summary": "port 443 open", "confidence": "observed"}),
+            &mut vec![t.id],
+        )
+        .await
+        .unwrap();
+        assert!(
+            backfilled.contains("auto-bound"),
+            "the reply must surface the backfill: {backfilled}"
+        );
+        let explicit = handle_graph_call(
+            &shared,
+            None,
+            "record_fact",
+            &json!({"summary": "tls ok", "confidence": "observed", "traffic_id": t.id}),
+            &mut vec![t.id],
+        )
+        .await
+        .unwrap();
+        assert!(
+            !explicit.contains("auto-bound"),
+            "an explicit id must not be marked: {explicit}"
+        );
+        let nodes = agent
+            .db
+            .nodes_for_flow(flow, Some("fact"), None, 10)
+            .unwrap();
+        let marked: Vec<_> = nodes
+            .iter()
+            .filter(|n| n.payload.get("traffic_backfilled") == Some(&json!(true)))
+            .collect();
+        assert_eq!(marked.len(), 1, "exactly the backfilled fact is marked");
     }
 
     #[tokio::test]
