@@ -22,6 +22,8 @@ pub struct Provider {
     pub default_model: &'static str,
     
     pub models: &'static [&'static str],
+
+    pub dialect: &'static str,
 }
 
 pub const DEFAULT_PROVIDER: &str = "deepseek";
@@ -38,7 +40,8 @@ pub const PROVIDERS: &[Provider] = &[
             "dealignai/glm-5.3-flash-uncensored-fp8",
             "openai/gpt-6-luna",
         ],
-    },
+
+        dialect: "no_reasoning",    },
     Provider {
         id: "deepseek",
         name: "DeepSeek",
@@ -47,7 +50,8 @@ pub const PROVIDERS: &[Provider] = &[
         key_env: Some("DEEPSEEK_API_KEY"),
         default_model: "deepseek-flash",
         models: &["deepseek-flash", "deepseek-chat", "deepseek-reasoner"],
-    },
+
+        dialect: "deepseek",    },
     Provider {
         id: "openai",
         name: "OpenAI",
@@ -56,7 +60,8 @@ pub const PROVIDERS: &[Provider] = &[
         key_env: Some("OPENAI_API_KEY"),
         default_model: "gpt-4o-mini",
         models: &["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini", "gpt-4.1"],
-    },
+
+        dialect: "openai",    },
     Provider {
         id: "anthropic",
         name: "Anthropic",
@@ -69,7 +74,8 @@ pub const PROVIDERS: &[Provider] = &[
             "claude-haiku-4-5",
             "claude-3-5-haiku-latest",
         ],
-    },
+
+        dialect: "openai",    },
     Provider {
         id: "gemini",
         name: "Gemini",
@@ -78,7 +84,8 @@ pub const PROVIDERS: &[Provider] = &[
         key_env: Some("GEMINI_API_KEY"),
         default_model: "gemini-2.5-flash",
         models: &["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"],
-    },
+
+        dialect: "openai",    },
     Provider {
         id: "openrouter",
         name: "OpenRouter",
@@ -91,7 +98,8 @@ pub const PROVIDERS: &[Provider] = &[
             "openai/gpt-4o-mini",
             "google/gemini-2.5-flash",
         ],
-    },
+
+        dialect: "openrouter",    },
     Provider {
         id: "groq",
         name: "Groq",
@@ -100,7 +108,8 @@ pub const PROVIDERS: &[Provider] = &[
         key_env: Some("GROQ_API_KEY"),
         default_model: "llama-3.3-70b-versatile",
         models: &["llama-3.3-70b-versatile", "llama-3.1-8b-instant"],
-    },
+
+        dialect: "openai",    },
     Provider {
         id: "mistral",
         name: "Mistral",
@@ -113,7 +122,8 @@ pub const PROVIDERS: &[Provider] = &[
             "mistral-large-latest",
             "open-mistral-nemo",
         ],
-    },
+
+        dialect: "no_reasoning",    },
     Provider {
         id: "xai",
         name: "xAI",
@@ -122,7 +132,8 @@ pub const PROVIDERS: &[Provider] = &[
         key_env: Some("XAI_API_KEY"),
         default_model: "grok-4",
         models: &["grok-4", "grok-3-mini"],
-    },
+
+        dialect: "openai",    },
     Provider {
         id: "qwen",
         name: "Qwen (DashScope)",
@@ -136,7 +147,8 @@ pub const PROVIDERS: &[Provider] = &[
             "qwen3.8-flash",
             "qwen3.5-omni-plus",
         ],
-    },
+
+        dialect: "qwen",    },
     Provider {
         id: "moonshot",
         name: "Moonshot (Kimi)",
@@ -145,7 +157,8 @@ pub const PROVIDERS: &[Provider] = &[
         key_env: Some("MOONSHOT_API_KEY"),
         default_model: "kimi-k3",
         models: &["kimi-k3", "kimi-k2.7-code", "kimi-k2.6"],
-    },
+
+        dialect: "thinking_toggle",    },
     Provider {
         id: "zhipu",
         name: "Zhipu (GLM)",
@@ -160,7 +173,8 @@ pub const PROVIDERS: &[Provider] = &[
             "glm-4.7",
             "glm-4.7-flash",
         ],
-    },
+
+        dialect: "thinking_toggle",    },
     Provider {
         id: "nvidia",
         name: "NVIDIA NIM",
@@ -173,7 +187,8 @@ pub const PROVIDERS: &[Provider] = &[
             "meta/llama-3.3-70b-instruct",
             "qwen/qwq-32b",
         ],
-    },
+
+        dialect: "openai",    },
     Provider {
         id: "shengsuanyun",
         name: "Shengsuanyun router",
@@ -182,7 +197,8 @@ pub const PROVIDERS: &[Provider] = &[
         key_env: Some("SHENGSUANYUN_API_KEY"),
         default_model: "",
         models: &[],
-    },
+
+        dialect: "openai",    },
     Provider {
         id: "vllm",
         name: "vLLM (self-hosted)",
@@ -191,7 +207,8 @@ pub const PROVIDERS: &[Provider] = &[
         key_env: None,
         default_model: "",
         models: &[],
-    },
+
+        dialect: "openai",    },
     Provider {
         id: "ollama",
         name: "Ollama (local)",
@@ -200,7 +217,8 @@ pub const PROVIDERS: &[Provider] = &[
         key_env: None,
         default_model: "",
         models: &[],
-    },
+
+        dialect: "openai",    },
 
     Provider {
         id: "custom",
@@ -210,7 +228,8 @@ pub const PROVIDERS: &[Provider] = &[
         key_env: None,
         default_model: "",
         models: &[],
-    },
+
+        dialect: "openai",    },
 ];
 
 pub fn by_id(id: &str) -> Option<&'static Provider> {

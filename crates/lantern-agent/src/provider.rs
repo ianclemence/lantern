@@ -46,7 +46,7 @@ pub fn provider_for(config: &Config, dry_run: bool) -> anyhow::Result<Arc<dyn Ch
                 Duration::from_secs(config.llm.timeout_secs),
             )
             .context("building model client")?
-            .with_dialect(dialect(&config.llm.provider)),
+            .with_dialect(dialect_for(&config.llm.provider)),
         ) as Arc<dyn ChatProvider>,
         Wire::Anthropic => Arc::new(
             Anthropic::new(
@@ -61,16 +61,11 @@ pub fn provider_for(config: &Config, dry_run: bool) -> anyhow::Result<Arc<dyn Ch
     Ok(client)
 }
 
-fn dialect(provider: &str) -> Dialect {
-    match provider {
-        "deepseek" => Dialect::DeepSeek,
-        "openrouter" => Dialect::OpenRouter,
-        "qwen" => Dialect::Qwen,
-        "moonshot" | "zhipu" => Dialect::ThinkingToggle,
-
-        "numes" => Dialect::NoReasoning,
-        "mistral" => Dialect::NoReasoning,
-        _ => Dialect::OpenAi,
+fn dialect_for(provider: &str) -> Dialect {
+    let preset_dialect = lantern_core::providers::by_id(provider).map(|p| p.dialect);
+    match preset_dialect {
+        Some(name) => Dialect::parse(name).unwrap_or(Dialect::OpenAi),
+        None => Dialect::OpenAi,
     }
 }
 
@@ -94,6 +89,26 @@ mod tests {
         c.llm.api_key.clear();
         c.llm.base_url.clear();
         assert!(provider_for(&c, true).is_ok());
+    }
+
+    #[test]
+    fn every_provider_preset_carries_a_parseable_dialect() {
+        for p in lantern_core::providers::PROVIDERS {
+            assert!(
+                lantern_llm::openai_compat::Dialect::parse(p.dialect).is_some(),
+                "provider `{}` carries an unparseable dialect `{}`",
+                p.id,
+                p.dialect
+            );
+        }
+        assert_eq!(
+            dialect_for("numes"),
+            Dialect::NoReasoning,
+            "numes must keep the cumulative tool-args dialect"
+        );
+        assert_eq!(dialect_for("deepseek"), Dialect::DeepSeek);
+        assert_eq!(dialect_for("moonshot"), Dialect::ThinkingToggle);
+        assert_eq!(dialect_for("unknown-provider"), Dialect::OpenAi);
     }
 
     #[test]
@@ -145,14 +160,14 @@ mod tests {
 
     #[test]
     fn each_provider_gets_its_documented_reasoning_dialect() {
-        assert_eq!(dialect("deepseek"), Dialect::DeepSeek);
-        assert_eq!(dialect("openrouter"), Dialect::OpenRouter);
-        assert_eq!(dialect("qwen"), Dialect::Qwen);
-        assert_eq!(dialect("moonshot"), Dialect::ThinkingToggle);
-        assert_eq!(dialect("zhipu"), Dialect::ThinkingToggle);
-        assert_eq!(dialect("mistral"), Dialect::NoReasoning);
-        assert_eq!(dialect("openai"), Dialect::OpenAi);
-        assert_eq!(dialect("custom"), Dialect::OpenAi);
+        assert_eq!(dialect_for("deepseek"), Dialect::DeepSeek);
+        assert_eq!(dialect_for("openrouter"), Dialect::OpenRouter);
+        assert_eq!(dialect_for("qwen"), Dialect::Qwen);
+        assert_eq!(dialect_for("moonshot"), Dialect::ThinkingToggle);
+        assert_eq!(dialect_for("zhipu"), Dialect::ThinkingToggle);
+        assert_eq!(dialect_for("mistral"), Dialect::NoReasoning);
+        assert_eq!(dialect_for("openai"), Dialect::OpenAi);
+        assert_eq!(dialect_for("custom"), Dialect::OpenAi);
     }
 
     #[test]

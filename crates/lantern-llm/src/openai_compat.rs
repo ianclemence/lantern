@@ -24,6 +24,20 @@ pub enum Dialect {
     NoReasoning,
 }
 
+impl Dialect {
+    pub fn parse(name: &str) -> Option<Dialect> {
+        match name {
+            "openai" => Some(Dialect::OpenAi),
+            "deepseek" => Some(Dialect::DeepSeek),
+            "openrouter" => Some(Dialect::OpenRouter),
+            "qwen" => Some(Dialect::Qwen),
+            "thinking_toggle" => Some(Dialect::ThinkingToggle),
+            "no_reasoning" => Some(Dialect::NoReasoning),
+            _ => None,
+        }
+    }
+}
+
 pub struct OpenAiCompat {
     client: reqwest::Client,
     base_url: String,
