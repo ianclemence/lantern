@@ -416,8 +416,14 @@ async fn serve_conn(mut sock: tokio::net::TcpStream, routes: Arc<Vec<MockRoute>>
     let request_path = request_line.split_whitespace().nth(1).unwrap_or("/");
     let path = request_path.split(['?', '#']).next().unwrap_or("/");
     let query = request_path.split_once('?').map(|(_, q)| q).unwrap_or("");
+    let first = query.split('&').next().unwrap_or("");
+    let value = match first.split_once('=') {
+        Some((_, v)) => v,
+        None => first,
+    };
+    let value = percent_decode(value);
     let (status, headers, body) = match routes.iter().find(|r| r.path == path) {
-        Some(r) => (r.status, r.headers.clone(), r.body.replace("{{query}}", query)),
+        Some(r) => (r.status, r.headers.clone(), r.body.replace("{{query}}", &value)),
         None => (
             404,
             std::collections::BTreeMap::new(),
@@ -443,6 +449,35 @@ async fn serve_conn(mut sock: tokio::net::TcpStream, routes: Arc<Vec<MockRoute>>
     let _ = sock.write_all(resp.as_bytes()).await;
     let _ = sock.write_all(body.as_bytes()).await;
     let _ = sock.shutdown().await;
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' if i + 3 <= bytes.len() => match u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                Ok(b) => {
+                    out.push(b);
+                    i += 3;
+                }
+                Err(_) => {
+                    out.push(b'%');
+                    i += 1;
+                }
+            },
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).to_string()
 }
 
 pub async fn run_all(config: &Config, dir: &str) -> anyhow::Result<bool> {
