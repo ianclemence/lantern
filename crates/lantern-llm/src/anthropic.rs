@@ -258,7 +258,28 @@ impl Anthropic {
         }
     }
 
-    async fn post(&self, body: &WireRequest<'_>) -> anyhow::Result<WireResponse> {
+    fn collect_blocks(content: Vec<WireBlock>) -> (String, String, Vec<ToolCall>) {
+    let mut text = String::new();
+    let mut reasoning = String::new();
+    let mut calls = Vec::new();
+    for block in content {
+        match block.kind.as_str() {
+            "text" => text.push_str(block.text.as_deref().unwrap_or_default()),
+            "thinking" => reasoning.push_str(block.text.as_deref().unwrap_or_default()),
+            "tool_use" => {
+                calls.push(ToolCall {
+                    id: block.id.unwrap_or_default(),
+                    name: block.name.unwrap_or_default(),
+                    arguments: block.input.unwrap_or(serde_json::json!({})).to_string(),
+                });
+            }
+            _ => {}
+        }
+    }
+    (text, reasoning, calls)
+}
+
+async fn post(&self, body: &WireRequest<'_>) -> anyhow::Result<WireResponse> {
         let url = self.url();
         let mut attempt = 0u32;
         loop {
@@ -566,21 +587,7 @@ impl ChatProvider for Anthropic {
 
             let resp: WireResponse = self.post(&body).await?;
 
-            let mut text = String::new();
-            let mut calls = Vec::new();
-            for block in resp.content {
-                match block.kind.as_str() {
-                    "text" => text.push_str(block.text.as_deref().unwrap_or_default()),
-                    "tool_use" => {
-                        calls.push(ToolCall {
-                            id: block.id.unwrap_or_default(),
-                            name: block.name.unwrap_or_default(),
-                            arguments: block.input.unwrap_or(serde_json::json!({})).to_string(),
-                        });
-                    }
-                    _ => {}
-                }
-            }
+            let (text, reasoning, calls) = Self::collect_blocks(resp.content);
             if text.is_empty() && calls.is_empty() {
                 return Err(anyhow!("anthropic returned no content"));
             }
@@ -599,7 +606,11 @@ impl ChatProvider for Anthropic {
                     content: text,
                     tool_call_id: None,
                     tool_calls: calls,
-                    reasoning_content: None,
+                    reasoning_content: if reasoning.is_empty() {
+                        None
+                    } else {
+                        Some(reasoning)
+                    },
                 },
                 finish_reason,
                 usage: resp.usage.map(|u| Usage {
@@ -653,6 +664,37 @@ mod tests {
 
     fn req(messages: Vec<Message>) -> WireRequest<'static> {
         build_body("claude-test", &messages, &[], 1_000, 0.2, false, None)
+    }
+
+    #[test]
+    fn non_streaming_chat_keeps_thinking_blocks() {
+        let content = vec![
+            WireBlock {
+                kind: "thinking".into(),
+                text: Some("plan the probe".into()),
+                id: None,
+                name: None,
+                input: None,
+            },
+            WireBlock {
+                kind: "text".into(),
+                text: Some("answer".into()),
+                id: None,
+                name: None,
+                input: None,
+            },
+            WireBlock {
+                kind: "tool_use".into(),
+                text: None,
+                id: Some("t1".into()),
+                name: Some("dns_lookup".into()),
+                input: Some(serde_json::json!({"host": "x"})),
+            },
+        ];
+        let (text, reasoning, calls) = Anthropic::collect_blocks(content);
+        assert_eq!(text, "answer");
+        assert_eq!(reasoning, "plan the probe", "thinking must survive the non-stream path");
+        assert_eq!(calls.len(), 1);
     }
 
     #[test]
