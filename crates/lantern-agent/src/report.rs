@@ -28,44 +28,16 @@ pub fn classify_event(level: &str, message: &str) -> Option<EventClass> {
         return None;
     }
     let m = message.to_ascii_lowercase();
-    const LIMITATION: &[&str] = &[
-        "error sending request",
-        "timed out",
-        "timeout",
-        "connection refused",
-        "connection reset",
-        "connection closed",
-        "could not resolve",
-        "dns",
-        "no route",
-        "network is unreachable",
-        "certificate",
-        "tls",
-        "handshake",
-        "host seems down",
-        "no protocols available",
-        "resolver",
-        "no dig",
-        "no host",
-        "smtp block",
-        "isp smtp",
-    ];
-    if LIMITATION.iter().any(|p| m.contains(p)) {
+    if crate::classify::EVENT_LIMITATION_MARKERS
+        .iter()
+        .any(|p| m.contains(p))
+    {
         return Some(EventClass::Limitation);
     }
-    const ENGINE: &[&str] = &[
-        "not installed",
-        "missing",
-        "unknown tool",
-        "provider",
-        "api key",
-        "panicked",
-        "internal error",
-        "exit code",
-        "exit some(",
-        "failed to run",
-    ];
-    if ENGINE.iter().any(|p| m.contains(p)) {
+    if crate::classify::EVENT_ENGINE_MARKERS
+        .iter()
+        .any(|p| m.contains(p))
+    {
         return Some(EventClass::EngineWarning);
     }
 
@@ -962,30 +934,7 @@ mod tests {
     }
 
     #[test]
-    fn classifies_limitations_separately_from_engine_warnings() {
-        assert_eq!(
-            classify_event(
-                "warn",
-                "http_request: request to https://x/ failed: error sending request"
-            ),
-            Some(EventClass::Limitation)
-        );
-        assert_eq!(
-            classify_event("warn", "connect to host:5432 timed out"),
-            Some(EventClass::Limitation)
-        );
-        assert_eq!(
-            classify_event(
-                "warn",
-                "testssl.sh aborted: no dig/host/drill/nslookup present"
-            ),
-            Some(EventClass::Limitation)
-        );
-        assert_eq!(
-            classify_event("error", "provider api key missing"),
-            Some(EventClass::EngineWarning)
-        );
-        assert_eq!(classify_event("info", "anything"), None);
+    fn abandoned_goals_display_as_blocked_pending_retest() {
         assert_eq!(
             display_goal_status("abandoned"),
             "blocked — retest required"

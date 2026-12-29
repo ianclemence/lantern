@@ -1,6 +1,7 @@
 
 
 pub mod autonomy;
+pub mod classify;
 pub mod ctx;
 pub mod findings;
 pub mod graph;

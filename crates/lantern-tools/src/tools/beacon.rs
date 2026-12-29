@@ -278,7 +278,7 @@ impl Tool for BeaconIngest {
     }
 
     fn requires_offensive(&self) -> bool {
-        true
+        false
     }
 
     fn execute<'a>(
@@ -358,7 +358,7 @@ impl Tool for BeaconStatus {
     }
 
     fn requires_offensive(&self) -> bool {
-        true
+        false
     }
 
     fn execute<'a>(

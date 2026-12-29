@@ -1,5 +1,6 @@
 
 
+use crate::classify::{expected_target_failure, finding_class, proof_score};
 use crate::ctx::AgentCtx;
 use crate::prompts;
 use crate::roles::RoleId;
@@ -220,20 +221,7 @@ fn warn(shared: &Shared<'_>, text: impl Into<String>) {
 }
 
 fn is_expected_target_failure(message: &str) -> bool {
-    let lower = message.to_ascii_lowercase();
-    [
-        "error sending request",
-        "timed out",
-        "connection refused",
-        "connection reset",
-        "no route to host",
-        "failed to lookup",
-        "dns error",
-        "tls handshake",
-        "unexpected eof",
-    ]
-    .iter()
-    .any(|needle| lower.contains(needle))
+    expected_target_failure(message)
 }
 
 fn host_from_args(args: &Value) -> String {
@@ -707,24 +695,7 @@ pub fn explicit_goal_candidates(directive: &str, target: &str) -> Vec<ExplicitGo
         }
     }
     let lower = directive.to_ascii_lowercase();
-    const CLASSES: &[(&str, &str)] = &[
-        ("sql injection", "SQL injection"),
-        ("sqli", "SQL injection"),
-        ("remote code execution", "remote code execution"),
-        ("rce", "remote code execution"),
-        ("authentication bypass", "authentication bypass"),
-        ("auth bypass", "authentication bypass"),
-        ("auth-bypass", "authentication bypass"),
-        ("idor", "IDOR / broken object-level authorization"),
-        ("smtp", "SMTP STARTTLS and relay behavior"),
-        ("postgres", "PostgreSQL exposure and authentication"),
-        ("subdomain", "subdomain enumeration"),
-        ("all ports", "full TCP 1-65535 port scan"),
-        ("full port", "full TCP 1-65535 port scan"),
-        ("tls", "TLS version and cipher negotiation"),
-        ("django", "Django debug/configuration disclosure"),
-    ];
-    for (needle, label) in CLASSES {
+    for (needle, label) in crate::classify::KEYWORD_CLASSES {
 
         let matched = if needle.chars().all(|c| c.is_ascii_alphanumeric()) && needle.len() <= 5 {
             lower
@@ -1919,310 +1890,8 @@ async fn handle_graph_call(
     }
 }
 
-const LIMITATION_MARKERS: &[&str] = &[
-    "scope gate",
-    "outside of declared scope",
-    "out of scope",
-    "could not",
-    "cannot",
-    "can't",
-    "not testable",
-    "not tested",
-    "no conclusion",
-    "not captured",
-    "unable to",
-    "blocked by",
-    "not run",
-    "not performed",
-    "limitation",
-    "inconclusive",
-    "not possible",
-    "no evidence",
-];
-
 fn is_limitation(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    LIMITATION_MARKERS
-        .iter()
-        .any(|marker| lower.contains(marker))
-}
-
-fn goal_class(goal: &str) -> &'static str {
-    let g = goal.to_ascii_lowercase();
-    let has = |terms: &[&str]| terms.iter().any(|t| g.contains(t));
-    if has(&[
-        "port",
-        "ports",
-        "tcp",
-        "open port",
-        "port scan",
-        "listening",
-        "service",
-    ]) {
-        "inventory"
-    } else if has(&["tls", "certificate", "cipher", "protocol", "ssl", "https"]) {
-        "tls"
-    } else if has(&["header", "cookie", "hsts", "csp", "referrer", "permissions"]) {
-        "headers"
-    } else if has(&[
-        "authentication",
-        "authorization",
-        "login",
-        "idor",
-        "oauth",
-        "saml",
-        "mfa",
-        "bypass",
-        "credential",
-    ]) {
-        "auth"
-    } else if has(&[
-        "file",
-        "backup",
-        "config",
-        "env",
-        ".git",
-        "sensitive",
-        "traversal",
-    ]) {
-        "files"
-    } else if has(&["subdomain", "takeover", "dns", "cname", "zone transfer"]) {
-        "dns"
-    } else if has(&["inject", "sqli", "xss", "ssrf", "template", "deserial"]) {
-        "injection"
-    } else if has(&["version", "cve", "outdated", "patch"]) {
-        "versions"
-    } else if has(&["redirect", "catch-all", "location"]) {
-        "redirect"
-    } else {
-        "all"
-    }
-}
-
-fn positive_score(goal: &str, fact: &str) -> usize {
-    let goal = goal.to_ascii_lowercase();
-    let fact = fact.to_ascii_lowercase();
-    let words = |text: &str| -> std::collections::HashSet<String> {
-        text.split(|c: char| !c.is_alphanumeric())
-            .filter(|word| word.len() >= 4)
-            .map(str::to_string)
-            .collect()
-    };
-    let overlap = words(&goal).intersection(&words(&fact)).count();
-    let class = goal_class(&goal);
-
-    if class == "all" && overlap < 2 {
-        return 0;
-    }
-    let groups: &[(&str, &[&str], &[&str])] = &[
-        (
-            "tls",
-            &["tls", "certificate", "cipher", "protocol", "https", "ssl"],
-            &[
-                "tls",
-                "cert",
-                "cipher",
-                "protocol",
-                "ssl",
-                "sectigo",
-                "handshake",
-            ],
-        ),
-        (
-            "headers",
-            &[
-                "header",
-                "cookie",
-                "hsts",
-                "csp",
-                "x-frame",
-                "x-content",
-                "referrer",
-                "permissions",
-                "samesite",
-                "httponly",
-            ],
-            &[
-                "header",
-                "cookie",
-                "hsts",
-                "csp",
-                "x-frame",
-                "x-content",
-                "referrer",
-                "permissions",
-                "samesite",
-                "httponly",
-                "secure",
-            ],
-        ),
-        (
-            "redirect",
-            &[
-                "redirect",
-                "catch-all",
-                "catchall",
-                "location",
-                "destination",
-            ],
-            &[
-                "redirect",
-                "catch-all",
-                "catchall",
-                "location",
-                "final_url",
-                "301",
-                "302",
-            ],
-        ),
-        (
-            "dns",
-            &["subdomain", "host", "attack surface", "asset", "surface"],
-            &[
-                "subdomain",
-                "hostname",
-                "host",
-                "asset",
-                "crt.sh",
-                "certificate transparency",
-                "dns",
-            ],
-        ),
-        (
-            "auth",
-            &[
-                "authentication",
-                "authorization",
-                "login",
-                "credential",
-                "password",
-                "rate limit",
-                "unauth",
-                "oauth",
-                "saml",
-                "mfa",
-                "idor",
-                "bypass",
-            ],
-            &[
-                "login",
-                "authenticat",
-                "authoriz",
-                "unauth",
-                "credential",
-                "password",
-                "rate limit",
-                "401",
-                "403",
-                "session",
-                "oauth",
-                "saml",
-                "mfa",
-                "idor",
-                "bypass",
-                "cookie",
-                "token",
-            ],
-        ),
-        (
-            "dns",
-            &["dns", "dmarc", "dnssec", "spf", "cname", "nameserver"],
-            &[
-                "dns",
-                "dmarc",
-                "dnssec",
-                "spf",
-                "cname",
-                "nameserver",
-                "mx",
-                "soa",
-            ],
-        ),
-        (
-            "files",
-            &["file", "backup", "traversal", "sensitive", "config", "env"],
-            &[
-                "file",
-                "backup",
-                "traversal",
-                "env",
-                ".git",
-                "config",
-                "403",
-                "404",
-                "disclosure",
-            ],
-        ),
-        (
-            "inventory",
-            &[
-                "port",
-                "ports",
-                "tcp",
-                "open",
-                "scan",
-                "service",
-                "listening",
-            ],
-            &[
-                "port",
-                "scan",
-                "tcp",
-                "open",
-                "closed",
-                "filtered",
-                "listening",
-                "connect",
-            ],
-        ),
-        (
-            "injection",
-            &["inject", "sqli", "xss", "ssrf", "template", "traversal"],
-            &[
-                "sql",
-                "inject",
-                "xss",
-                "ssrf",
-                "traversal",
-                "template",
-                "payload",
-                "quote",
-                "boolean",
-                "canary",
-            ],
-        ),
-        (
-            "versions",
-            &["version", "cve", "outdated", "patch"],
-            &[
-                "version", "cve", "outdated", "patch", "banner", "apache", "php",
-            ],
-        ),
-    ];
-    let mut best = 0usize;
-    for (group_class, goal_terms, fact_terms) in groups {
-
-        if class != "all" && *group_class != class {
-            continue;
-        }
-        if goal_terms.iter().any(|term| goal.contains(term)) {
-            let score = fact_terms
-                .iter()
-                .filter(|term| fact.contains(**term))
-                .count();
-            best = best.max(score);
-        }
-    }
-
-    best.max(overlap)
-}
-
-fn proof_score(goal: &str, fact: &str) -> Option<usize> {
-    if is_limitation(fact) {
-        return None;
-    }
-    let score = positive_score(goal, fact);
-    (score >= 2).then_some(score)
+    crate::classify::is_limitation(text)
 }
 
 pub fn intent_key(summary: &str) -> String {
@@ -2257,56 +1926,6 @@ fn apex_key(asset: &str) -> String {
         labels[labels.len() - 3..].join(".")
     } else {
         labels[labels.len() - 2..].join(".")
-    }
-}
-
-fn finding_class(title: &str, description: &str) -> Option<&'static str> {
-    let text = format!("{title} {description}").to_ascii_lowercase();
-    let has = |needle: &str| text.contains(needle);
-    if has("x-content-type-options")
-        || has("referrer-policy")
-        || has("permissions-policy")
-        || has("security headers")
-    {
-        Some("missing-security-headers")
-    } else if (has("asp.net") || has("aspnet"))
-        && (has("stack trace")
-            || has("customerrors")
-            || has("verbose")
-            || has("error page")
-            || has("framework version"))
-    {
-        Some("verbose-aspnet-error")
-    } else if has("hsts") || has("strict-transport-security") {
-        Some("missing-hsts")
-    } else if has("dmarc") {
-        Some("dmarc-policy")
-    } else if has("django")
-        && (has("debug") || has("traceback") || has("disallowedhost") || has("settings"))
-    {
-        Some("django-debug-disclosure")
-    } else if (has("postgres") || has("postgresql") || has("5432"))
-        && (has("expos") || has("reachable") || has("internet") || has("public") || has("auth"))
-    {
-        Some("public-database")
-    } else if has("source map") || has(".map") {
-        Some("exposed-source-map")
-    } else if has("directory listing") || has("index of /") {
-        Some("directory-listing")
-    } else if (has("admin") || has("dashboard"))
-        && (has("expos") || has("public") || has("unauthenticated"))
-    {
-        Some("exposed-admin")
-    } else if (has("cookie") || has("samesite") || has("httponly"))
-        && (has("samesite") || has("httponly") || has("missing"))
-    {
-        Some("insecure-cookie")
-    } else if (has("certificate") || has("chain"))
-        && (has("incomplete") || has("untrusted") || has("does not validate") || has("invalid"))
-    {
-        Some("tls-chain-invalid")
-    } else {
-        None
     }
 }
 
@@ -3100,29 +2719,6 @@ mod tests {
     }
 
     #[test]
-    fn port_goal_is_not_proven_by_a_tls_fact() {
-        let goal = "Which hosts exist and which ports/protocols are open on each?";
-        let tls = "TLS certificate on host:443 does not cover the apex; protocol TLSv1.2";
-        let ports = "TCP connect scan of host: only 25/tcp, 80/tcp and 443/tcp open; 3306 closed";
-        assert_eq!(goal_class(goal), "inventory");
-        assert_eq!(
-            proof_score(goal, tls),
-            None,
-            "a TLS fact cannot prove a port goal"
-        );
-        assert!(proof_score(goal, ports).is_some());
-    }
-
-    #[test]
-    fn goal_class_separates_tls_auth_files_and_injection() {
-        assert_eq!(goal_class("Which TLS versions are accepted?"), "tls");
-        assert_eq!(goal_class("Can authentication be bypassed?"), "auth");
-        assert_eq!(goal_class("Are .git/config or .env exposed?"), "files");
-        assert_eq!(goal_class("Are there SQLi or XSS flaws?"), "injection");
-        assert_eq!(goal_class("Which ports are open?"), "inventory");
-    }
-
-    #[test]
     fn all_goals_answered_only_when_every_goal_is_proven_or_blocked() {
         let root =
             std::env::temp_dir().join(format!("lantern-autonomy-answered-{}", std::process::id()));
@@ -3138,76 +2734,6 @@ mod tests {
         a.db.set_goal_status(g2.id, "abandoned", Some("network blocked"))
             .unwrap();
         assert!(all_goals_answered(&a.db, &f));
-    }
-
-    #[test]
-    fn finding_titles_collapse_to_one_issue_class() {
-        for (title, description) in [
-            (
-                "Missing HTTP security headers",
-                "X-Content-Type-Options, Referrer-Policy",
-            ),
-            (
-                "Missing security response headers",
-                "missing X-Content-Type-Options and Permissions-Policy",
-            ),
-            (
-                "services root response headers",
-                "Referrer-Policy is absent",
-            ),
-        ] {
-            assert_eq!(
-                finding_class(title, description),
-                Some("missing-security-headers"),
-                "{title}"
-            );
-        }
-        assert_eq!(
-            finding_class(
-                "Verbose ASP.NET error page",
-                "customErrors mode Off with full stack trace"
-            ),
-            Some("verbose-aspnet-error")
-        );
-        assert_eq!(
-            finding_class(
-                "Django DEBUG=True technical error page",
-                "DisallowedHost at / with settings and traceback"
-            ),
-            Some("django-debug-disclosure")
-        );
-        assert_eq!(
-            finding_class(
-                "PostgreSQL exposed to the internet",
-                "port 5432 reachable, SCRAM auth"
-            ),
-            Some("public-database")
-        );
-        assert_eq!(
-            finding_class(
-                "TLS certificate chain incomplete",
-                "issuer certificate not sent; chain does not validate"
-            ),
-            Some("tls-chain-invalid")
-        );
-        assert_eq!(
-            finding_class("Cookie missing SameSite", "session cookie"),
-            Some("insecure-cookie")
-        );
-        assert_eq!(finding_class("An open port", "nothing else"), None);
-    }
-
-    #[test]
-    fn reachability_failures_are_limitations_not_warnings() {
-        for message in [
-            "http_probe: request failed: error sending request for url",
-            "tls_inspect: connect to host:443 timed out",
-            "port_scan: connection refused",
-        ] {
-            assert!(is_expected_target_failure(message), "{message}");
-        }
-        assert!(!is_expected_target_failure("missing required field `host`"));
-        assert!(!is_expected_target_failure("tool panicked"));
     }
 
     #[tokio::test]
@@ -4362,20 +3888,6 @@ mod tests {
 
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(256))]
-
-        #[test]
-        fn a_limitation_never_scores_as_proof(
-            goal in ".{0,300}",
-            fact in ".{0,300}",
-        ) {
-            if let Some(score) = proof_score(&goal, &fact) {
-                prop_assert!(score >= 2, "accepted a weak fact: {score}");
-                prop_assert!(!is_limitation(&fact), "accepted a limitation: {fact:?}");
-            }
-            if is_limitation(&fact) {
-                prop_assert_eq!(proof_score(&goal, &fact), None);
-            }
-        }
 
         #[test]
         fn every_budget_cut_keeps_tool_pairs(
