@@ -41,7 +41,9 @@ async fn beacon_deploys_collects_and_ingests_end_to_end() {
         .arg("once")
         .output()
         .unwrap();
-    assert!(run.status.success(), "beacon run failed: {}", String::from_utf8_lossy(&run.stderr));
+    if !run.status.success() {
+        panic!("beacon run failed: {} | stdout: {}", String::from_utf8_lossy(&run.stderr), String::from_utf8_lossy(&run.stdout).chars().take(300).collect::<String>());
+    }
 
     let ingest = reg.get("beacon_ingest").unwrap();
     let raw = std::fs::read_to_string(&script).unwrap();
