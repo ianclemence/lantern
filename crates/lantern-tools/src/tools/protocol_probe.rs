@@ -210,9 +210,9 @@ impl Tool for PostgresProbe {
         ctx: &'a ToolCtx,
     ) -> crate::exec::BoxFutureTool<'a, anyhow::Result<ToolOutput>> {
         Box::pin(async move {
-            let host = super::str_field(&input, "host")?;
-            ctx.check_scope(&host)?;
-            ctx.note_network_op()?;
+            let (host, _resolved) = ctx
+                .scoped_target(&super::str_field(&input, "host")?)
+                .await?;
             let port = super::opt_u64(&input, "port", 5432).min(65_535) as u16;
             let user = super::opt_str_field(&input, "user").unwrap_or_else(|| "postgres".into());
             let database = super::opt_str_field(&input, "database").unwrap_or_else(|| user.clone());
@@ -221,9 +221,6 @@ impl Tool for PostgresProbe {
                 super::opt_u64(&input, "timeout_ms", 8_000).clamp(500, 30_000),
             );
 
-            if let Ok(ips) = crate::tools::dns::resolve_addresses(&host).await {
-                ctx.note_resolved(&host, &ips);
-            }
             let addr = format!("{host}:{port}");
             let mut transcript_req = String::new();
             let mut transcript_resp = String::new();
@@ -424,9 +421,9 @@ impl Tool for SmtpProbe {
         ctx: &'a ToolCtx,
     ) -> crate::exec::BoxFutureTool<'a, anyhow::Result<ToolOutput>> {
         Box::pin(async move {
-            let host = super::str_field(&input, "host")?;
-            ctx.check_scope(&host)?;
-            ctx.note_network_op()?;
+            let (host, _resolved) = ctx
+                .scoped_target(&super::str_field(&input, "host")?)
+                .await?;
             let port = super::opt_u64(&input, "port", 25).min(65_535) as u16;
             let helo =
                 super::opt_str_field(&input, "helo").unwrap_or_else(|| "lantern.invalid".into());
@@ -448,9 +445,6 @@ impl Tool for SmtpProbe {
                 }
             }
 
-            if let Ok(ips) = crate::tools::dns::resolve_addresses(&host).await {
-                ctx.note_resolved(&host, &ips);
-            }
             let addr = format!("{host}:{port}");
             let implicit_tls = input
                 .get("implicit_tls")
@@ -755,9 +749,9 @@ impl Tool for TcpBanner {
         ctx: &'a ToolCtx,
     ) -> crate::exec::BoxFutureTool<'a, anyhow::Result<ToolOutput>> {
         Box::pin(async move {
-            let host = super::str_field(&input, "host")?;
-            ctx.check_scope(&host)?;
-            ctx.note_network_op()?;
+            let (host, _resolved) = ctx
+                .scoped_target(&super::str_field(&input, "host")?)
+                .await?;
             let port = super::opt_u64(&input, "port", 80).min(65_535) as u16;
             let read_ms = super::opt_u64(&input, "read_ms", 1_500).clamp(100, 15_000);
             let max_bytes = super::opt_u64(&input, "max_bytes", 4_096).min(65_536) as usize;
@@ -765,9 +759,6 @@ impl Tool for TcpBanner {
                 .map(|s| unescape(&s))
                 .unwrap_or_default();
             let use_tls = input.get("tls").and_then(|v| v.as_bool()).unwrap_or(false);
-            if let Ok(ips) = crate::tools::dns::resolve_addresses(&host).await {
-                ctx.note_resolved(&host, &ips);
-            }
             let addr = format!("{host}:{port}");
             let stream = tokio::time::timeout(Duration::from_secs(8), TcpStream::connect(&addr))
                 .await

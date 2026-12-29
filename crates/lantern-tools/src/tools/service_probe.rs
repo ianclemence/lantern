@@ -175,16 +175,13 @@ impl Tool for MysqlProbe {
         ctx: &'a ToolCtx,
     ) -> crate::exec::BoxFutureTool<'a, anyhow::Result<ToolOutput>> {
         Box::pin(async move {
-            let host = super::str_field(&input, "host")?;
-            ctx.check_scope(&host)?;
-            ctx.note_network_op()?;
+            let (host, _resolved) = ctx
+                .scoped_target(&super::str_field(&input, "host")?)
+                .await?;
             let port = super::opt_u64(&input, "port", 3306).min(65_535) as u16;
             let timeout = Duration::from_millis(
                 super::opt_u64(&input, "timeout_ms", 6_000).clamp(500, 30_000),
             );
-            if let Ok(ips) = crate::tools::dns::resolve_addresses(&host).await {
-                ctx.note_resolved(&host, &ips);
-            }
             let mut stream =
                 tokio::time::timeout(timeout, TcpStream::connect((host.as_str(), port)))
                     .await
@@ -276,16 +273,13 @@ impl Tool for RedisProbe {
         ctx: &'a ToolCtx,
     ) -> crate::exec::BoxFutureTool<'a, anyhow::Result<ToolOutput>> {
         Box::pin(async move {
-            let host = super::str_field(&input, "host")?;
-            ctx.check_scope(&host)?;
-            ctx.note_network_op()?;
+            let (host, _resolved) = ctx
+                .scoped_target(&super::str_field(&input, "host")?)
+                .await?;
             let port = super::opt_u64(&input, "port", 6379).min(65_535) as u16;
             let timeout = Duration::from_millis(
                 super::opt_u64(&input, "timeout_ms", 5_000).clamp(500, 30_000),
             );
-            if let Ok(ips) = crate::tools::dns::resolve_addresses(&host).await {
-                ctx.note_resolved(&host, &ips);
-            }
             let mut stream =
                 tokio::time::timeout(timeout, TcpStream::connect((host.as_str(), port)))
                     .await
@@ -378,16 +372,13 @@ impl Tool for SshProbe {
         ctx: &'a ToolCtx,
     ) -> crate::exec::BoxFutureTool<'a, anyhow::Result<ToolOutput>> {
         Box::pin(async move {
-            let host = super::str_field(&input, "host")?;
-            ctx.check_scope(&host)?;
-            ctx.note_network_op()?;
+            let (host, _resolved) = ctx
+                .scoped_target(&super::str_field(&input, "host")?)
+                .await?;
             let port = super::opt_u64(&input, "port", 22).min(65_535) as u16;
             let timeout = Duration::from_millis(
                 super::opt_u64(&input, "timeout_ms", 5_000).clamp(500, 30_000),
             );
-            if let Ok(ips) = crate::tools::dns::resolve_addresses(&host).await {
-                ctx.note_resolved(&host, &ips);
-            }
             let mut stream =
                 tokio::time::timeout(timeout, TcpStream::connect((host.as_str(), port)))
                     .await
@@ -521,17 +512,14 @@ impl Tool for DockerProbe {
         ctx: &'a ToolCtx,
     ) -> crate::exec::BoxFutureTool<'a, anyhow::Result<ToolOutput>> {
         Box::pin(async move {
-            let host = super::str_field(&input, "host")?;
-            ctx.check_scope(&host)?;
-            ctx.note_network_op()?;
+            let (host, _resolved) = ctx
+                .scoped_target(&super::str_field(&input, "host")?)
+                .await?;
             let port = super::opt_u64(&input, "port", 2375).min(65_535) as u16;
             let tls = input.get("tls").and_then(|v| v.as_bool()).unwrap_or(false);
             let timeout = Duration::from_millis(
                 super::opt_u64(&input, "timeout_ms", 6_000).clamp(500, 30_000),
             );
-            if let Ok(ips) = crate::tools::dns::resolve_addresses(&host).await {
-                ctx.note_resolved(&host, &ips);
-            }
             let (request, response) = tcp_http(&host, port, tls, "/version", timeout).await?;
             let reply = parse_http_reply(response.as_bytes());
             let anonymous = reply.as_ref().map(|r| r.status == 200).unwrap_or(false);
@@ -598,16 +586,13 @@ impl Tool for KubeletProbe {
         ctx: &'a ToolCtx,
     ) -> crate::exec::BoxFutureTool<'a, anyhow::Result<ToolOutput>> {
         Box::pin(async move {
-            let host = super::str_field(&input, "host")?;
-            ctx.check_scope(&host)?;
-            ctx.note_network_op()?;
+            let (host, _resolved) = ctx
+                .scoped_target(&super::str_field(&input, "host")?)
+                .await?;
             let port = super::opt_u64(&input, "port", 10250).min(65_535) as u16;
             let timeout = Duration::from_millis(
                 super::opt_u64(&input, "timeout_ms", 6_000).clamp(500, 30_000),
             );
-            if let Ok(ips) = crate::tools::dns::resolve_addresses(&host).await {
-                ctx.note_resolved(&host, &ips);
-            }
             let (request, response) = tcp_http(&host, port, true, "/pods", timeout).await?;
             let reply = parse_http_reply(response.as_bytes());
             let pod_list = reply
@@ -702,16 +687,13 @@ impl Tool for LdapProbe {
         ctx: &'a ToolCtx,
     ) -> crate::exec::BoxFutureTool<'a, anyhow::Result<ToolOutput>> {
         Box::pin(async move {
-            let host = super::str_field(&input, "host")?;
-            ctx.check_scope(&host)?;
-            ctx.note_network_op()?;
+            let (host, _resolved) = ctx
+                .scoped_target(&super::str_field(&input, "host")?)
+                .await?;
             let port = super::opt_u64(&input, "port", 389).min(65_535) as u16;
             let timeout = Duration::from_millis(
                 super::opt_u64(&input, "timeout_ms", 6_000).clamp(500, 30_000),
             );
-            if let Ok(ips) = crate::tools::dns::resolve_addresses(&host).await {
-                ctx.note_resolved(&host, &ips);
-            }
             let mut stream =
                 tokio::time::timeout(timeout, TcpStream::connect((host.as_str(), port)))
                     .await
@@ -826,16 +808,13 @@ impl Tool for RdpProbe {
         ctx: &'a ToolCtx,
     ) -> crate::exec::BoxFutureTool<'a, anyhow::Result<ToolOutput>> {
         Box::pin(async move {
-            let host = super::str_field(&input, "host")?;
-            ctx.check_scope(&host)?;
-            ctx.note_network_op()?;
+            let (host, _resolved) = ctx
+                .scoped_target(&super::str_field(&input, "host")?)
+                .await?;
             let port = super::opt_u64(&input, "port", 3389).min(65_535) as u16;
             let timeout = Duration::from_millis(
                 super::opt_u64(&input, "timeout_ms", 6_000).clamp(500, 30_000),
             );
-            if let Ok(ips) = crate::tools::dns::resolve_addresses(&host).await {
-                ctx.note_resolved(&host, &ips);
-            }
             let mut stream =
                 tokio::time::timeout(timeout, TcpStream::connect((host.as_str(), port)))
                     .await

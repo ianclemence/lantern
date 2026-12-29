@@ -1484,6 +1484,7 @@ impl Db {
     }
 
     fn queue_from_row(r: &Row<'_>) -> rusqlite::Result<QueueJob> {
+        let options: Option<String> = r.get(7)?;
         Ok(QueueJob {
             id: r.get(0)?,
             target: r.get(1)?,
@@ -1492,12 +1493,13 @@ impl Db {
             offensive: r.get::<_, i64>(4)? != 0,
             dry_run: r.get::<_, i64>(5)? != 0,
             steps: r.get(6)?,
-            status: r.get(7)?,
-            flow_id: r.get(8)?,
-            error: r.get(9)?,
-            created_at: r.get(10)?,
-            started_at: r.get(11)?,
-            finished_at: r.get(12)?,
+            options: options.and_then(|s| serde_json::from_str(&s).ok()),
+            status: r.get(8)?,
+            flow_id: r.get(9)?,
+            error: r.get(10)?,
+            created_at: r.get(11)?,
+            started_at: r.get(12)?,
+            finished_at: r.get(13)?,
         })
     }
 
@@ -1510,13 +1512,23 @@ impl Db {
         offensive: bool,
         dry_run: bool,
         steps: Option<i64>,
+        options: Option<&serde_json::Value>,
     ) -> Result<QueueJob> {
         let now = timeutil::now();
         let id = self.with(|c| {
             c.execute(
-                "INSERT INTO queue (target, scope, roles, offensive, dry_run, steps, status, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7)",
-                params![target, scope, roles, offensive as i64, dry_run as i64, steps, now],
+                "INSERT INTO queue (target, scope, roles, offensive, dry_run, steps, options, status, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8)",
+                params![
+                    target,
+                    scope,
+                    roles,
+                    offensive as i64,
+                    dry_run as i64,
+                    steps,
+                    options.map(|v| v.to_string()),
+                    now
+                ],
             )?;
             Ok(c.last_insert_rowid())
         })?;
@@ -1526,7 +1538,7 @@ impl Db {
 
     pub fn get_queue_job(&self, id: i64) -> Result<Option<QueueJob>> {
         self.one(
-            "SELECT id, target, scope, roles, offensive, dry_run, steps, status, flow_id,
+            "SELECT id, target, scope, roles, offensive, dry_run, steps, options, status, flow_id,
                     error, created_at, started_at, finished_at
              FROM queue WHERE id = ?1",
             params![id],
@@ -1538,12 +1550,12 @@ impl Db {
         self.with(|c| {
             let mut st = match status {
                 Some(_) => c.prepare(
-                    "SELECT id, target, scope, roles, offensive, dry_run, steps, status, flow_id,
+                    "SELECT id, target, scope, roles, offensive, dry_run, steps, options, status, flow_id,
                             error, created_at, started_at, finished_at
                      FROM queue WHERE status = ?1 ORDER BY created_at DESC",
                 )?,
                 None => c.prepare(
-                    "SELECT id, target, scope, roles, offensive, dry_run, steps, status, flow_id,
+                    "SELECT id, target, scope, roles, offensive, dry_run, steps, options, status, flow_id,
                             error, created_at, started_at, finished_at
                      FROM queue ORDER BY created_at DESC",
                 )?,
@@ -1571,7 +1583,7 @@ impl Db {
                 params![id, timeutil::now()],
             )?;
             let mut st = c.prepare(
-                "SELECT id, target, scope, roles, offensive, dry_run, steps, status, flow_id,
+                "SELECT id, target, scope, roles, offensive, dry_run, steps, options, status, flow_id,
                         error, created_at, started_at, finished_at
                  FROM queue WHERE id = ?1",
             )?;
@@ -1954,7 +1966,15 @@ mod tests {
     fn queue_jobs_are_claimed_oldest_first_and_exactly_once() {
         let db = db("queue-order");
         let a = db
-            .enqueue("a.example.com", "a.example.com", None, false, false, None)
+            .enqueue(
+                "a.example.com",
+                "a.example.com",
+                None,
+                false,
+                false,
+                None,
+                None,
+            )
             .unwrap();
         std::thread::sleep(std::time::Duration::from_millis(5));
         let b = db
@@ -1965,6 +1985,7 @@ mod tests {
                 true,
                 false,
                 Some(4),
+                None,
             )
             .unwrap();
         assert_eq!(a.status, "pending");
@@ -1989,7 +2010,15 @@ mod tests {
     fn finishing_a_job_records_success_or_failure() {
         let db = db("queue-finish");
         let job = db
-            .enqueue("x.example.com", "x.example.com", None, false, false, None)
+            .enqueue(
+                "x.example.com",
+                "x.example.com",
+                None,
+                false,
+                false,
+                None,
+                None,
+            )
             .unwrap();
         db.claim_next_queued().unwrap();
         db.finish_queue_job(job.id, Some("flw_abc"), None).unwrap();
@@ -2000,7 +2029,15 @@ mod tests {
         assert!(done.finished_at.is_some());
 
         let job2 = db
-            .enqueue("y.example.com", "y.example.com", None, false, false, None)
+            .enqueue(
+                "y.example.com",
+                "y.example.com",
+                None,
+                false,
+                false,
+                None,
+                None,
+            )
             .unwrap();
         db.claim_next_queued().unwrap();
         db.finish_queue_job(job2.id, None, Some("boom")).unwrap();
@@ -2013,7 +2050,15 @@ mod tests {
     fn removing_a_running_job_is_refused() {
         let db = db("queue-remove");
         let job = db
-            .enqueue("z.example.com", "z.example.com", None, false, false, None)
+            .enqueue(
+                "z.example.com",
+                "z.example.com",
+                None,
+                false,
+                false,
+                None,
+                None,
+            )
             .unwrap();
         assert!(
             db.remove_queue_job(job.id).unwrap(),
@@ -2022,7 +2067,15 @@ mod tests {
         assert!(db.get_queue_job(job.id).unwrap().is_none());
 
         let job2 = db
-            .enqueue("w.example.com", "w.example.com", None, false, false, None)
+            .enqueue(
+                "w.example.com",
+                "w.example.com",
+                None,
+                false,
+                false,
+                None,
+                None,
+            )
             .unwrap();
         db.claim_next_queued().unwrap();
         let err = db.remove_queue_job(job2.id).unwrap_err();
@@ -2036,13 +2089,58 @@ mod tests {
     }
 
     #[test]
+    fn enqueue_stores_options_and_the_claim_returns_them() {
+        let db = db("queue-options");
+        let job = db
+            .enqueue(
+                "o.example.com",
+                "o.example.com",
+                None,
+                false,
+                true,
+                None,
+                Some(&serde_json::json!({"autonomous": true, "workers": 5})),
+            )
+            .unwrap();
+        assert_eq!(job.options.as_ref().unwrap()["workers"], 5);
+
+        let claimed = db.claim_next_queued().unwrap().expect("claimed");
+        assert_eq!(claimed.id, job.id);
+        assert_eq!(
+            claimed.options.as_ref().unwrap()["autonomous"],
+            serde_json::Value::Bool(true)
+        );
+
+        let legacy = db
+            .enqueue("l.example.com", "l.example.com", None, false, false, None, None)
+            .unwrap();
+        assert!(legacy.options.is_none(), "a legacy row has no options");
+    }
+
+    #[test]
     fn list_queue_filters_by_status() {
         let db = db("queue-list");
         let a = db
-            .enqueue("a.example.com", "a.example.com", None, false, false, None)
+            .enqueue(
+                "a.example.com",
+                "a.example.com",
+                None,
+                false,
+                false,
+                None,
+                None,
+            )
             .unwrap();
         let _b = db
-            .enqueue("b.example.com", "b.example.com", None, false, false, None)
+            .enqueue(
+                "b.example.com",
+                "b.example.com",
+                None,
+                false,
+                false,
+                None,
+                None,
+            )
             .unwrap();
         db.claim_next_queued().unwrap();
         db.finish_queue_job(a.id, Some("flw_a"), None).unwrap();

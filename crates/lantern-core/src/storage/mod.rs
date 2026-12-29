@@ -73,6 +73,13 @@ impl Db {
                     "UPDATE memory SET updated_at = created_at WHERE updated_at = 0;",
                 )?;
             }
+            if version >= 1 && version < 10 {
+                if let Err(e) = conn.execute_batch("ALTER TABLE queue ADD COLUMN options TEXT;") {
+                    if !e.to_string().contains("duplicate column name") {
+                        return Err(e.into());
+                    }
+                }
+            }
             conn.execute_batch(schema::DDL)?;
             conn.execute_batch(&format!("PRAGMA user_version={}", schema::SCHEMA_VERSION))?;
             tracing::info!(

@@ -643,6 +643,18 @@ enum QueueCmd {
         dry_run: bool,
         #[arg(long)]
         steps: Option<usize>,
+        #[arg(long)]
+        autonomous: bool,
+        #[arg(long, default_value_t = 2)]
+        workers: usize,
+        #[arg(long, default_value_t = 6)]
+        rounds: usize,
+        #[arg(long, default_value_t = 8)]
+        intent_turns: usize,
+        #[arg(long, default_value_t = 0)]
+        max_requests_per_host: u32,
+        #[arg(long, default_value_t = 0)]
+        max_total_requests: u32,
     },
     
     List {
@@ -1355,8 +1367,28 @@ async fn real_main() -> anyhow::Result<()> {
                         offensive,
                         dry_run,
                         steps,
+                        autonomous,
+                        workers,
+                        rounds,
+                        intent_turns,
+                        max_requests_per_host,
+                        max_total_requests,
                     } => {
-                        daemon::queue_add(&config, target, scope, roles, offensive, dry_run, steps)?
+                        daemon::queue_add(
+                            &config,
+                            target,
+                            scope,
+                            roles,
+                            offensive,
+                            dry_run,
+                            steps,
+                            autonomous,
+                            workers,
+                            rounds,
+                            intent_turns,
+                            max_requests_per_host,
+                            max_total_requests,
+                        )?
                     }
                     QueueCmd::List { status } => daemon::queue_list(&config, status)?,
                     QueueCmd::Remove { id } => daemon::queue_remove(&config, id)?,

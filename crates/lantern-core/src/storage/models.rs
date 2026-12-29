@@ -213,6 +213,7 @@ pub struct QueueJob {
     pub offensive: bool,
     pub dry_run: bool,
     pub steps: Option<i64>,
+    pub options: Option<serde_json::Value>,
     pub status: String,
     pub flow_id: Option<String>,
     pub error: Option<String>,

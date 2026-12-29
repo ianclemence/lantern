@@ -294,6 +294,20 @@ impl ToolCtx {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    pub async fn scoped_target(&self, raw: &str) -> anyhow::Result<(String, String)> {
+        let host = raw.to_string();
+        self.check_scope(&host)?;
+        self.note_network_op()?;
+        let mut resolved = String::new();
+        if let Ok(ips) = crate::tools::dns::resolve_addresses(&host).await {
+            self.note_resolved(&host, &ips);
+            if let Some(ip) = ips.first() {
+                resolved = ip.to_string();
+            }
+        }
+        Ok((host, resolved))
+    }
+
     fn note_host_request(&self, host: &str) -> anyhow::Result<()> {
         self.note_network_op()?;
         let max = self
@@ -552,6 +566,18 @@ mod tests {
         assert!(c.check_scope("8.8.8.8").is_err());
         assert!(c.check_scope("example.com").is_ok());
         assert!(c.check_scope("evil.com").is_err());
+    }
+
+    #[tokio::test]
+    async fn scoped_target_gates_scope_and_records_resolution() {
+        let c = ctx();
+        assert!(c.scoped_target("8.8.8.8").await.is_err());
+        assert_eq!(c.total_network_ops(), 0);
+        let (host, resolved) = c.scoped_target("10.1.2.3").await.unwrap();
+        assert_eq!(host, "10.1.2.3");
+        assert_eq!(resolved, "10.1.2.3");
+        assert_eq!(c.total_network_ops(), 1);
+        assert!(c.check_scope("10.1.2.3").is_ok());
     }
 
     #[test]

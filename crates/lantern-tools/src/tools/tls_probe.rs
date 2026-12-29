@@ -188,17 +188,14 @@ impl Tool for TlsVersions {
         ctx: &'a ToolCtx,
     ) -> crate::exec::BoxFutureTool<'a, anyhow::Result<ToolOutput>> {
         Box::pin(async move {
-            let host = super::str_field(&input, "host")?;
-            ctx.check_scope(&host)?;
-            ctx.note_network_op()?;
+            let (host, _resolved) = ctx
+                .scoped_target(&super::str_field(&input, "host")?)
+                .await?;
             let port = super::opt_u64(&input, "port", 443).min(65_535) as u16;
             let sni = super::opt_str_field(&input, "servername").unwrap_or_else(|| host.clone());
             let timeout = Duration::from_millis(
                 super::opt_u64(&input, "timeout_ms", 8_000).clamp(500, 30_000),
             );
-            if let Ok(ips) = crate::tools::dns::resolve_addresses(&host).await {
-                ctx.note_resolved(&host, &ips);
-            }
 
             let mut results = Vec::new();
             let mut traffic_ids = Vec::new();

@@ -4,8 +4,58 @@ use crate::run::{self, short_flow_id};
 use lantern_core::config::Config;
 use lantern_core::storage::Db;
 use lantern_core::timeutil;
+use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct QueueOptions {
+    pub roles: Option<String>,
+    pub offensive: bool,
+    pub dry_run: bool,
+    pub steps: Option<usize>,
+    pub interactive: bool,
+    pub autonomous: bool,
+    pub workers: usize,
+    pub rounds: usize,
+    pub intent_turns: usize,
+    pub noise_ms: u64,
+    pub canary: Option<String>,
+    pub test_accounts: Vec<String>,
+    pub tenants: Vec<String>,
+    pub max_requests_per_host: u32,
+    pub max_total_requests: u32,
+    pub strict_evidence: bool,
+    pub verify_findings: bool,
+    pub events: bool,
+}
+
+impl Default for QueueOptions {
+    fn default() -> Self {
+        Self {
+            roles: None,
+            offensive: false,
+            dry_run: false,
+            steps: None,
+            interactive: false,
+            autonomous: false,
+            workers: 2,
+            rounds: 6,
+            intent_turns: 8,
+            noise_ms: 200,
+            canary: None,
+            test_accounts: Vec::new(),
+            tenants: Vec::new(),
+            max_requests_per_host: 0,
+            max_total_requests: 0,
+            strict_evidence: false,
+            verify_findings: false,
+            events: false,
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn queue_add(
     config: &Config,
     target: String,
@@ -14,10 +64,29 @@ pub fn queue_add(
     offensive: bool,
     dry_run: bool,
     steps: Option<usize>,
+    autonomous: bool,
+    workers: usize,
+    rounds: usize,
+    intent_turns: usize,
+    max_requests_per_host: u32,
+    max_total_requests: u32,
 ) -> anyhow::Result<()> {
 
     run::parse_roles(roles.as_deref())?;
     let db = Db::open(&config.paths.db())?;
+    let options = QueueOptions {
+        roles: roles.clone(),
+        offensive,
+        dry_run,
+        steps,
+        autonomous,
+        workers,
+        rounds,
+        intent_turns,
+        max_requests_per_host,
+        max_total_requests,
+        ..QueueOptions::default()
+    };
     let job = db.enqueue(
         &target,
         &scope,
@@ -25,6 +94,7 @@ pub fn queue_add(
         offensive,
         dry_run,
         steps.map(|s| s as i64),
+        Some(&serde_json::to_value(&options)?),
     )?;
     println!("queued job #{} - {target} (scope: {scope})", job.id);
     Ok(())
@@ -234,27 +304,38 @@ async fn claim_one(config: &Config) -> anyhow::Result<Option<()>> {
     };
     println!("lantern daemon: running job #{} - {}", job.id, job.target);
 
+    let options: QueueOptions = match &job.options {
+        Some(opts) => serde_json::from_value(opts.clone())?,
+        None => QueueOptions {
+            roles: job.roles.clone(),
+            offensive: job.offensive,
+            dry_run: job.dry_run,
+            steps: job.steps.map(|s| s as usize),
+            ..QueueOptions::default()
+        },
+    };
+
     let args = run::Args {
         target: job.target.clone(),
         scope: job.scope.clone(),
         resume_of: None,
-        roles: job.roles.clone(),
-        offensive: job.offensive,
-        dry_run: job.dry_run,
-        steps: job.steps.map(|s| s as usize),
-        interactive: false, 
-        autonomous: false,
-        workers: 2,
-        rounds: 6,
-        intent_turns: 8,
-        noise_ms: 200,
-        canary: None,
-        test_accounts: Vec::new(),
-        tenants: Vec::new(),
-        max_requests_per_host: 0,
-        max_total_requests: 0,
-        strict_evidence: false,
-        verify_findings: false,
+        roles: options.roles,
+        offensive: options.offensive,
+        dry_run: options.dry_run,
+        steps: options.steps,
+        interactive: false,
+        autonomous: options.autonomous,
+        workers: options.workers,
+        rounds: options.rounds,
+        intent_turns: options.intent_turns,
+        noise_ms: options.noise_ms,
+        canary: options.canary,
+        test_accounts: options.test_accounts,
+        tenants: options.tenants,
+        max_requests_per_host: options.max_requests_per_host,
+        max_total_requests: options.max_total_requests,
+        strict_evidence: options.strict_evidence,
+        verify_findings: options.verify_findings,
         events: false,
     };
 
@@ -413,6 +494,12 @@ mod tests {
             false,
             true,
             None,
+            false,
+            2,
+            6,
+            8,
+            0,
+            0,
         )
         .unwrap_err();
         assert!(err.to_string().contains("unknown role"), "{err}");
@@ -434,6 +521,12 @@ mod tests {
             false,
             true,
             None,
+            false,
+            2,
+            6,
+            8,
+            0,
+            0,
         )
         .unwrap();
         let db = Db::open(&config.paths.db()).unwrap();
@@ -459,6 +552,12 @@ mod tests {
             false,
             true,
             Some(1),
+            false,
+            2,
+            6,
+            8,
+            0,
+            0,
         )
         .unwrap();
         let db = Db::open(&config.paths.db()).unwrap();
@@ -488,6 +587,12 @@ mod tests {
             false,
             true, 
             Some(1),
+            false,
+            2,
+            6,
+            8,
+            0,
+            0,
         )
         .unwrap();
 
@@ -503,5 +608,104 @@ mod tests {
             claim_one(&config).await.unwrap().is_none(),
             "nothing left to claim"
         );
+    }
+
+    #[test]
+    fn queue_options_round_trip_through_the_store() {
+        let config = test_config("queue-options");
+        queue_add(
+            &config,
+            "b.example.com".into(),
+            "b.example.com".into(),
+            Some("researcher".into()),
+            true,
+            true,
+            Some(3),
+            true,
+            4,
+            9,
+            12,
+            33,
+            44,
+        )
+        .unwrap();
+
+        let db = Db::open(&config.paths.db()).unwrap();
+        let jobs = db.list_queue(None).unwrap();
+        assert_eq!(jobs.len(), 1);
+        let stored = jobs[0].options.as_ref().expect("options were stored");
+        let o: QueueOptions = serde_json::from_value(stored.clone()).unwrap();
+        assert!(o.autonomous);
+        assert_eq!(o.workers, 4);
+        assert_eq!(o.rounds, 9);
+        assert_eq!(o.intent_turns, 12);
+        assert_eq!(o.max_requests_per_host, 33);
+        assert_eq!(o.max_total_requests, 44);
+        assert_eq!(o.steps, Some(3));
+        assert!(o.offensive);
+        assert!(o.dry_run);
+        assert_eq!(o.roles.as_deref(), Some("researcher"));
+    }
+
+    #[tokio::test]
+    async fn claim_one_runs_a_queued_autonomous_job_with_its_stored_options() {
+        let config = test_config("claim-autonomous");
+        queue_add(
+            &config,
+            "example.com".into(),
+            "example.com".into(),
+            None,
+            false,
+            true,
+            None,
+            true,
+            2,
+            1,
+            1,
+            0,
+            0,
+        )
+        .unwrap();
+
+        claim_one(&config).await.unwrap().unwrap();
+
+        let db = Db::open(&config.paths.db()).unwrap();
+        let jobs = db.list_queue(None).unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].status, "done", "{:?}", jobs[0].error);
+        let flow_id = jobs[0].flow_id.as_deref().expect("the job ran a flow");
+        let flow = db.get_flow(flow_id).unwrap().expect("the flow exists");
+        assert_eq!(
+            flow.options["autonomous"],
+            true,
+            "the queued job ran in autonomous mode"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_legacy_job_without_stored_options_still_runs_with_the_old_defaults() {
+        let config = test_config("claim-legacy");
+        let db = Db::open(&config.paths.db()).unwrap();
+        let job = db
+            .enqueue(
+                "example.com",
+                "example.com",
+                None,
+                false,
+                true,
+                Some(1),
+                None,
+            )
+            .unwrap();
+        drop(db);
+
+        claim_one(&config).await.unwrap().unwrap();
+
+        let db = Db::open(&config.paths.db()).unwrap();
+        let jobs = db.list_queue(None).unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].id, job.id);
+        assert!(jobs[0].options.is_none(), "the legacy row keeps null options");
+        assert_eq!(jobs[0].status, "done", "{:?}", jobs[0].error);
     }
 }

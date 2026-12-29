@@ -411,6 +411,13 @@ fn authority_of(url: &str) -> String {
         .to_string()
 }
 
+fn offline_binary(binary: &str) -> bool {
+    matches!(
+        binary,
+        "yara" | "gitleaks" | "jadx" | "bulk_extractor" | "vol" | "trufflehog" | "checksec"
+    )
+}
+
 fn is_bare_cidr(s: &str) -> bool {
     match s.split_once('/') {
         Some((addr, prefix)) => {
@@ -2995,15 +3002,15 @@ impl Tool for HostTool {
                 .iter()
                 .find_map(|k| input.get(*k).and_then(|v| v.as_str()))
                 .unwrap_or_default();
-            if target.is_empty() && !matches!(self.entry.binary, "yara" | "gitleaks" | "jadx" | "bulk_extractor" | "vol" | "trufflehog" | "checksec") {
+            if target.is_empty() && !offline_binary(&self.entry.binary) {
                 anyhow::bail!("missing target for {}", self.entry.binary);
             }
             let has_scheme = target.contains("://");
             let scope_target = scope_target_of(target);
-            if scope_target.is_empty() && !matches!(self.entry.binary, "yara" | "gitleaks" | "jadx" | "bulk_extractor" | "vol" | "trufflehog" | "checksec") {
+            if scope_target.is_empty() && !offline_binary(&self.entry.binary) {
                 anyhow::bail!("missing target for {}", self.entry.binary);
             }
-            if !matches!(self.entry.binary, "yara" | "gitleaks" | "jadx" | "bulk_extractor" | "vol" | "trufflehog" | "checksec") {
+            if !offline_binary(&self.entry.binary) {
                 ctx.check_scope(&scope_target)?;
                 if has_scheme {
                     ctx.check_scope(&authority_of(target))?;
@@ -3011,7 +3018,7 @@ impl Tool for HostTool {
             }
 
             let mut resolved_ips: Vec<String> = Vec::new();
-            if !matches!(self.entry.binary, "yara" | "gitleaks" | "jadx" | "bulk_extractor" | "vol" | "trufflehog" | "checksec")
+            if !offline_binary(&self.entry.binary)
                 && scope_target.parse::<std::net::IpAddr>().is_err()
                 && !scope_target.contains('/')
             {
@@ -3136,6 +3143,23 @@ mod tests {
             .into_iter()
             .find(|e| e.binary == binary)
             .unwrap()
+    }
+
+    #[test]
+    fn offline_binaries_skip_the_target_preamble() {
+        for b in [
+            "yara",
+            "gitleaks",
+            "jadx",
+            "bulk_extractor",
+            "vol",
+            "trufflehog",
+            "checksec",
+        ] {
+            assert!(offline_binary(b), "{b}");
+        }
+        assert!(!offline_binary("nmap"));
+        assert!(!offline_binary("nikto"));
     }
 
     #[test]

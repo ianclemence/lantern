@@ -65,9 +65,9 @@ impl Tool for TlsInspect {
         ctx: &'a ToolCtx,
     ) -> crate::exec::BoxFutureTool<'a, anyhow::Result<ToolOutput>> {
         Box::pin(async move {
-            let host = super::str_field(&input, "host")?;
-            ctx.check_scope(&host)?;
-            ctx.note_network_op()?;
+            let (host, _resolved) = ctx
+                .scoped_target(&super::str_field(&input, "host")?)
+                .await?;
             let port = super::opt_u64(&input, "port", 443).min(65_535) as u16;
             let servername =
                 super::opt_str_field(&input, "servername").unwrap_or_else(|| host.clone());
@@ -78,9 +78,6 @@ impl Tool for TlsInspect {
                 .build()
                 .map_err(|e| anyhow::anyhow!("building tls connector: {e}"))?;
 
-            if let Ok(ips) = crate::tools::dns::resolve_addresses(&host).await {
-                ctx.note_resolved(&host, &ips);
-            }
             let addr = format!("{host}:{port}");
             let stream = tokio::time::timeout(
                 Duration::from_secs(10),

@@ -1,6 +1,6 @@
 
 
-pub const SCHEMA_VERSION: i64 = 9;
+pub const SCHEMA_VERSION: i64 = 10;
 
 pub const DDL: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -219,6 +219,7 @@ CREATE TABLE IF NOT EXISTS queue (
     offensive   INTEGER NOT NULL DEFAULT 0,
     dry_run     INTEGER NOT NULL DEFAULT 0,
     steps       INTEGER,
+    options     TEXT,
     status      TEXT NOT NULL DEFAULT 'pending',
     flow_id     TEXT,
     error       TEXT,
