@@ -166,6 +166,17 @@ fn tool_and_input(args: &Args) -> anyhow::Result<(&'static str, Value)> {
             "cve_match",
             json!({"text": args.banner.clone().unwrap_or_default()}),
         ),
+        "dirb" | "dirs" | "dirbruteforce" => (
+            "dir_bruteforce",
+            json!({"url": args.target, "wordlist": "small"}),
+        ),
+        "form-brute" | "formbrute" => (
+            "form_brute",
+            json!({
+                "url": args.target,
+                "users": args.user.clone().map(|u| vec![u]).unwrap_or_default(),
+            }),
+        ),
         "exploit" | "exploits" | "exploit-run" => (
             "exploit_run",
             json!({

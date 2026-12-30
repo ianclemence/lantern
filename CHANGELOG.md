@@ -4,6 +4,28 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.8.2] - 2026-12-30
+
+### Live-fire hardening
+
+- **exploit_run auto-match requires a product fingerprint** — templates without
+  a banner_regex no longer flood the match set (a "drupal" banner selected 637
+  templates before; now only the 16 whose fingerprints actually match). The
+  false-positive audit that drove this also verified every CONFIRMED verdict
+  against the captured traffic before reporting.
+- The auto-login pattern (CVE-2025-13390 template) proved its verify contract
+  live: pattern present on a Drupal target, bypass honestly NOT confirmed —
+  leads and verdicts stay separated.
+- probe kinds: dirb/form-brute added to the CLI dispatcher.
+
+### Live engagements (six total, 2026-12-29/30)
+
+Deep strikes on three government systems: Malawi MoF (Drupal 8.8.4 EOL +
+install wizard exposed), Ethiopia PMO (internal-IP redirect leak, spoofable
+identity, strong TLS positive), Zimbabwe Treasury (self-signed localhost
+certificate on 443). Bank of Botswana: hardened (honest negative). Full
+evidence trail in the engagement reports.
+
 ## [0.8.1] - 2026-12-30
 
 ### The live-fire release
