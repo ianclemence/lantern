@@ -4,6 +4,64 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.8.0] - 2026-12-30
+
+### The exploitation release
+
+### Added
+
+- **Exploit template engine + `exploit_run`** (`lantern-tools/src/tools/exploit.rs`,
+  `assets/exploits.json`): 135 SAFE exploit-verification templates across six
+  groups — exposed admin panels (Tomcat/Jenkins/Actuator/Grafana/Kibana/Solr/
+  RabbitMQ/MinIO/phpMyAdmin/Adminer/WebLogic/JBoss/Zabbix/PRTG/Portainer),
+  EOL-software banner CVEs (nginx, httpd 2.4.49/50, OpenSSL, PHP, log4j,
+  Struts, Drupal, Exchange), cloud/container (Docker API, kubelet, etcd,
+  Consul, k8s anonymous), secrets exposure (.git/.env/.svn/dumps/telescope/
+  server-status), mail/auth surfaces (OWA/EWS/ECP/ProxyLogon fingerprint),
+  IoT/network gear (Fortinet/F5/Citrix/Pulse/pfSense/MikroTik/UniFi). Every
+  CVE ID verified against the projectdiscovery/nuclei-templates corpus. A
+  CONFIRMED verdict carries captured traffic — banner-confirmed becomes
+  proof-confirmed.
+- **form_brute** (`form_brute.rs`): generic HTML-form credential attack —
+  form/field auto-discovery, CSRF-token rotation (re-fetch per attempt),
+  ordered success classification (signature → cookie+no-failure → redirect
+  shape), lockout budgets (max 3-6/user, jittered delays, hard 60-combo cap),
+  and every hit RE-VERIFIED with a fresh token before reporting.
+- **ntlm_spray** (`ntlm_spray.rs`): NTLMv2 over HTTP in pure Rust — MD4/HMAC
+  pinned to RFC 1320/2202 + the well-known NT-hash vectors, type-1/2/3 wire
+  layout per MS-NLMP, one attempt per user (spray semantics, lockout-safe by
+  construction), domain harvested from the type-2 AV_PAIRS.
+- **kerberos_enum** (`kerberos_enum.rs`): AS-REQ username enumeration over
+  one UDP datagram per user (never touches badPwdCount/Event 4625), KDC
+  oracle classification (6/25/24), AS-REP roast detection with hashcat -m
+  18200 hash emission; minimal DER writer in-file.
+- **rea_analyze** (`rea_tools.rs`): reverse-engineering via the REA framework
+  (morluto/rea) — JS bundle analysis (endpoints/keys/crypto), native binary
+  analysis (Ghidra headless free path), Android APK (manifest/components/
+  secrets), web session analysis; Evidence JSON stored as artifacts; graceful
+  degradation when REA is absent.
+- **Beacon v2 — command channel**: the collector queues jobs
+  (`beacon_jobs` tool: queue/list), the beacon executes them on the target
+  (timeout 60, 8KB output cap) and reports results on the next check-in;
+  charset-validated at both ends; e2e-tested.
+- **reverse-engineering-methodology skill** (library 125): the four RE
+  surfaces (JS bundles, APKs, binaries/firmware, live runtime), the evidence
+  contract, and the Honeycoin hardcoded-key case as the worked example.
+- **Phase 7 orchestrator pattern**: autonomous workers are now named by their
+  domain (`worker-owa-spray`, `worker-mysql-plane`) instead of worker-N, and
+  each worker brief carries OWNED / DO-NOT-TOUCH sibling lines — the
+  parallel-build pattern that shipped this release, encoded in the agent.
+
+### Benchmark (measured, 2026-12-30)
+
+Same coverage class, both engines: nuclei spent 13,436 requests / 1m31s to
+clear a target Lantern cleared with 11 requests by matching templates to the
+observed surface first (1,221x fewer requests); on the live geo-throttled
+target Lantern confirmed CVE-2017-7529 inside the window nuclei spent
+draining its 12,060-request queue. The claim is structural (surface-aware
+selection), not a faster HTTP client; details in
+research-notes/nuclei-metasploit-study.md.
+
 ## [0.7.21] - 2026-12-30
 
 ### Added
