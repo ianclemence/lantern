@@ -13,7 +13,13 @@ const HARD_MAX_OBJECTS: u64 = 20000;
 const MAX_PATH_DEPTH: usize = 12;
 const MAX_PATHS_PER_TARGET: usize = 10;
 const MAX_PATH_STARTERS: usize = 500;
+const ALL_PATHS_MAX_DEPTH: usize = 6;
+const MAX_ENUM_PATHS_PER_START: usize = 1000;
 const RECENT_ACTIVITY_DAYS: i64 = 14;
+const MAX_LOCAL_ADMIN_HOSTS: usize = 20;
+const LOCAL_ADMIN_SPACING_MS: u64 = 300;
+const LOCAL_ADMIN_TIMEOUT_SECS: u64 = 75;
+const LOCAL_ADMIN_COMMAND: &str = "net localgroup Administrators";
 
 const UAC_ACCOUNTDISABLE: u32 = 0x0000_0002;
 const UAC_TRUSTED_FOR_DELEGATION: u32 = 0x0008_0000;
@@ -129,6 +135,7 @@ pub enum EdgeKind {
     MemberOf,
     Session,
     Trusted,
+    AdminTo,
 }
 
 impl EdgeKind {
@@ -137,6 +144,7 @@ impl EdgeKind {
             EdgeKind::MemberOf => "member_of",
             EdgeKind::Session => "session",
             EdgeKind::Trusted => "trusted",
+            EdgeKind::AdminTo => "admin_to",
         }
     }
 }
@@ -168,6 +176,7 @@ pub struct AttackPath {
     pub target: String,
     pub user: String,
     pub length: usize,
+    pub cost: usize,
     pub chain: Vec<ChainNode>,
 }
 
@@ -215,6 +224,25 @@ impl Graph {
 
     pub fn edge_total(&self) -> usize {
         self.edges
+    }
+
+    pub fn nodes(&self) -> impl Iterator<Item = &Node> {
+        self.nodes.values()
+    }
+
+    pub fn neighbors_of(&self, id: &str) -> &[(String, EdgeKind)] {
+        self.adjacency.get(id).map(|v| v.as_slice()).unwrap_or(&[])
+    }
+
+    pub fn all_edges(&self) -> Vec<(String, String, EdgeKind)> {
+        self.adjacency
+            .iter()
+            .flat_map(|(from, edges)| {
+                edges
+                    .iter()
+                    .map(move |(to, kind)| (from.clone(), to.clone(), *kind))
+            })
+            .collect()
     }
 
     pub fn node_counts(&self) -> BTreeMap<&'static str, usize> {
@@ -316,29 +344,111 @@ impl Graph {
     }
 
     pub fn attack_paths(&self, max_depth: usize, per_target: usize) -> Vec<AttackPath> {
+        let depth = max_depth.min(ALL_PATHS_MAX_DEPTH);
         let targets = self.privileged_targets();
         let mut out = Vec::new();
         for target in &targets {
-            let single: BTreeSet<String> = BTreeSet::from([target.clone()]);
-            let mut found = Vec::new();
+            let target_name = self
+                .node(target)
+                .map(|n| n.name.clone())
+                .unwrap_or_else(|| target.clone());
+            let mut found: Vec<AttackPath> = Vec::new();
             for user in self.enabled_users_sorted().into_iter().take(MAX_PATH_STARTERS) {
-                if let Some(path) = self.shortest_path(&user.id, &single, max_depth) {
+                if user.id == *target {
+                    continue;
+                }
+                let mut routes: Vec<(usize, usize, Vec<String>)> = Vec::new();
+                let mut visited = BTreeSet::from([user.id.clone()]);
+                let mut path = vec![user.id.clone()];
+                self.enumerate_paths(
+                    &user.id,
+                    target,
+                    depth,
+                    &mut visited,
+                    &mut path,
+                    0,
+                    0,
+                    &mut routes,
+                );
+                for (hops, cost, chain) in routes {
                     found.push(AttackPath {
-                        target: self
-                            .node(target)
-                            .map(|n| n.name.clone())
-                            .unwrap_or_else(|| target.clone()),
+                        target: target_name.clone(),
                         user: user.name.clone(),
-                        length: path.len().saturating_sub(1),
-                        chain: path.iter().map(|id| self.chain_node(id)).collect(),
+                        length: hops,
+                        cost,
+                        chain: chain.iter().map(|id| self.chain_node(id)).collect(),
                     });
                 }
             }
-            found.sort_by(|a, b| a.length.cmp(&b.length).then(a.user.cmp(&b.user)));
+            found.sort_by(|a, b| {
+                a.cost
+                    .cmp(&b.cost)
+                    .then(a.length.cmp(&b.length))
+                    .then(a.user.cmp(&b.user))
+                    .then_with(|| {
+                        let a_ids: Vec<&str> = a.chain.iter().map(|c| c.id.as_str()).collect();
+                        let b_ids: Vec<&str> = b.chain.iter().map(|c| c.id.as_str()).collect();
+                        a_ids.cmp(&b_ids)
+                    })
+            });
             found.truncate(per_target);
             out.extend(found);
         }
         out
+    }
+
+    fn enumerate_paths(
+        &self,
+        current: &str,
+        target: &str,
+        max_depth: usize,
+        visited: &mut BTreeSet<String>,
+        path: &mut Vec<String>,
+        hops: usize,
+        cost: usize,
+        out: &mut Vec<(usize, usize, Vec<String>)>,
+    ) {
+        if out.len() >= MAX_ENUM_PATHS_PER_START {
+            return;
+        }
+        if current == target {
+            out.push((hops, cost, path.clone()));
+            return;
+        }
+        if hops >= max_depth {
+            return;
+        }
+        let neighbors = self
+            .adjacency
+            .get(current)
+            .map(|v| v.as_slice())
+            .unwrap_or(&[]);
+        for (next, _kind) in neighbors {
+            if visited.contains(next) {
+                continue;
+            }
+            let extra = match self.nodes.get(next) {
+                Some(n) if n.privileged => 1,
+                _ => 0,
+            };
+            visited.insert(next.clone());
+            path.push(next.clone());
+            self.enumerate_paths(
+                next,
+                target,
+                max_depth,
+                visited,
+                path,
+                hops + 1,
+                cost + extra,
+                out,
+            );
+            path.pop();
+            visited.remove(next);
+            if out.len() >= MAX_ENUM_PATHS_PER_START {
+                return;
+            }
+        }
     }
 
     pub fn flagged_names(&self, pred: impl Fn(&Node) -> bool, cap: usize) -> Vec<String> {
@@ -498,6 +608,10 @@ enum Action {
     Kerberoastable,
     AsRep,
     Session,
+    LocalAdmins,
+    Laps,
+    Gpo,
+    ExportBloodhound,
 }
 
 impl Action {
@@ -508,8 +622,12 @@ impl Action {
             "kerberoastable" => Ok(Action::Kerberoastable),
             "asrep" => Ok(Action::AsRep),
             "session" => Ok(Action::Session),
+            "local-admins" => Ok(Action::LocalAdmins),
+            "laps" => Ok(Action::Laps),
+            "gpo" => Ok(Action::Gpo),
+            "export-bloodhound" => Ok(Action::ExportBloodhound),
             other => Err(anyhow::anyhow!(
-                "unknown action `{other}`; expected enum|paths|kerberoastable|asrep|session"
+                "unknown action `{other}`; expected enum|paths|kerberoastable|asrep|session|local-admins|laps|gpo|export-bloodhound"
             )),
         }
     }
@@ -660,6 +778,500 @@ fn trust_evidence(data: &Collected) -> Vec<serde_json::Value> {
         .collect()
 }
 
+pub fn parse_localgroup_output(output: &str) -> Vec<String> {
+    let mut members = Vec::new();
+    let mut in_members = false;
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.len() >= 5 && trimmed.chars().all(|c| c == '-') {
+            if in_members {
+                break;
+            }
+            in_members = true;
+            continue;
+        }
+        if !in_members {
+            continue;
+        }
+        if trimmed.is_empty() || trimmed.starts_with("The command") {
+            break;
+        }
+        members.push(trimmed.to_string());
+    }
+    members
+}
+
+pub fn laps_report(entries: &[SearchEntry], reveal: bool) -> Vec<serde_json::Value> {
+    entries
+        .iter()
+        .map(|e| {
+            let v1 = attr_first(e, "ms-MCS-AdmPwd");
+            let v2 = attr_first(e, "ms-LAPS-Password");
+            let readable = v1.is_some() || v2.is_some();
+            let version = if v1.is_some() {
+                "laps_v1"
+            } else if v2.is_some() {
+                "laps_v2"
+            } else {
+                "unknown"
+            };
+            json!({
+                "computer": attr_first(e, "sAMAccountName").map(|s| s.trim_end_matches('$').to_string()),
+                "dns": attr_first(e, "dNSHostName"),
+                "os": attr_first(e, "operatingSystem"),
+                "laps_version": version,
+                "readable": readable,
+                "password": if reveal { v1.or(v2) } else { None },
+            })
+        })
+        .collect()
+}
+
+async fn laps_search(
+    ldap: &mut Ldap,
+    root_dn: &str,
+    max_objects: usize,
+) -> anyhow::Result<Vec<SearchEntry>> {
+    let mut budget = max_objects;
+    paged_search(
+        ldap,
+        root_dn,
+        "(&(objectCategory=computer)(|(ms-MCS-AdmPwd=*)(ms-LAPS-Password=*)))",
+        &[
+            "sAMAccountName",
+            "dNSHostName",
+            "operatingSystem",
+            "ms-MCS-AdmPwd",
+            "ms-LAPS-Password",
+        ],
+        &mut budget,
+    )
+    .await
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GpoLink {
+    pub dn: String,
+    pub enabled: bool,
+    pub enforced: bool,
+}
+
+pub fn parse_gplink(raw: &str) -> Vec<GpoLink> {
+    let mut links = Vec::new();
+    let mut rest = raw.trim();
+    while let Some(start) = rest.find('[') {
+        let Some(end) = rest[start..].find(']') else {
+            break;
+        };
+        let item = &rest[start + 1..start + end];
+        rest = &rest[start + end + 1..];
+        let item = item.strip_prefix("LDAP://").unwrap_or(item);
+        let Some((dn, flag)) = item.rsplit_once(';') else {
+            links.push(GpoLink {
+                dn: item.trim().to_string(),
+                enabled: true,
+                enforced: false,
+            });
+            continue;
+        };
+        let flag: u32 = flag.trim().parse().unwrap_or(0);
+        links.push(GpoLink {
+            dn: dn.trim().to_string(),
+            enabled: flag & 1 == 0,
+            enforced: flag & 2 != 0,
+        });
+    }
+    links
+}
+
+pub fn build_gpo_map(gpos: &[SearchEntry], ous: &[SearchEntry]) -> serde_json::Value {
+    let mut gpo_names: BTreeMap<String, String> = BTreeMap::new();
+    for g in gpos {
+        let name = attr_first(g, "displayName").unwrap_or_else(|| cn_of_dn(&g.dn));
+        gpo_names.insert(g.dn.to_lowercase(), name);
+    }
+    let linked_by_dn: BTreeMap<String, Vec<GpoLink>> = ous
+        .iter()
+        .map(|ou| {
+            (
+                ou.dn.to_lowercase(),
+                parse_gplink(&attr_first(ou, "gPLink").unwrap_or_default()),
+            )
+        })
+        .collect();
+    let mut ou_rows = Vec::new();
+    for ou in ous {
+        let dn_lower = ou.dn.to_lowercase();
+        let mut chain: Vec<String> = Vec::new();
+        let mut cursor = dn_lower.as_str();
+        loop {
+            chain.push(cursor.to_string());
+            let Some((_head, tail)) = cursor.split_once(',') else {
+                break;
+            };
+            cursor = tail;
+        }
+        let linked: Vec<serde_json::Value> = linked_by_dn
+            .get(&dn_lower)
+            .into_iter()
+            .flatten()
+            .map(|link| {
+                let name = gpo_names
+                    .get(&link.dn.to_lowercase())
+                    .cloned()
+                    .unwrap_or_else(|| cn_of_dn(&link.dn));
+                json!({
+                    "name": name,
+                    "dn": link.dn,
+                    "enabled": link.enabled,
+                    "enforced": link.enforced,
+                })
+            })
+            .collect();
+        let mut applied: Vec<serde_json::Value> = Vec::new();
+        for ancestor in chain.iter().rev() {
+            for link in linked_by_dn.get(ancestor).into_iter().flatten() {
+                let name = gpo_names
+                    .get(&link.dn.to_lowercase())
+                    .cloned()
+                    .unwrap_or_else(|| cn_of_dn(&link.dn));
+                applied.push(json!({
+                    "name": name,
+                    "dn": link.dn,
+                    "source_ou": ancestor,
+                    "enabled": link.enabled,
+                    "enforced": link.enforced,
+                }));
+            }
+        }
+        ou_rows.push(json!({
+            "ou": attr_first(ou, "name").unwrap_or_else(|| cn_of_dn(&ou.dn)),
+            "dn": ou.dn,
+            "linked": linked,
+            "applied": applied,
+        }));
+    }
+    let gpo_rows: Vec<serde_json::Value> = gpos
+        .iter()
+        .map(|g| {
+            json!({
+                "name": attr_first(g, "displayName").unwrap_or_else(|| cn_of_dn(&g.dn)),
+                "dn": g.dn,
+                "file_sys_path": attr_first(g, "gPCFileSysPath"),
+            })
+        })
+        .collect();
+    json!({"gpos": gpo_rows, "ous": ou_rows})
+}
+
+async fn gpo_search(
+    ldap: &mut Ldap,
+    root_dn: &str,
+    max_objects: usize,
+) -> anyhow::Result<(Vec<SearchEntry>, Vec<SearchEntry>)> {
+    let mut budget = max_objects;
+    let gpos = paged_search(
+        ldap,
+        root_dn,
+        "(objectClass=groupPolicyContainer)",
+        &["displayName", "gPCFileSysPath"],
+        &mut budget,
+    )
+    .await?;
+    let ous = paged_search(
+        ldap,
+        root_dn,
+        "(objectClass=organizationalUnit)",
+        &["name", "gPLink", "gPOptions"],
+        &mut budget,
+    )
+    .await?;
+    Ok((gpos, ous))
+}
+
+pub fn domain_from_dn(dn: &str) -> String {
+    dn.split(',')
+        .filter_map(|c| {
+            let t = c.trim();
+            if t.len() >= 3 && t[..3].eq_ignore_ascii_case("dc=") {
+                let label = t[3..].trim();
+                if label.is_empty() {
+                    None
+                } else {
+                    Some(label.to_string())
+                }
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+pub fn bloodhound_export(
+    graph: &Graph,
+    local_admins: &[(String, Vec<String>)],
+) -> serde_json::Value {
+    let edges = graph.all_edges();
+    let name_to_id: BTreeMap<String, String> = graph
+        .nodes()
+        .map(|n| (n.name.to_lowercase(), n.id.clone()))
+        .collect();
+    let mut group_members: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (from, to, kind) in &edges {
+        if *kind == EdgeKind::MemberOf {
+            group_members.entry(to.clone()).or_default().push(from.clone());
+        }
+    }
+    let mut admin_on: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (computer, members) in local_admins {
+        for member in members {
+            let bare = member
+                .rsplit('\\')
+                .next()
+                .unwrap_or(member.as_str())
+                .trim()
+                .to_lowercase();
+            let Some(id) = name_to_id.get(&bare) else {
+                continue;
+            };
+            let mut stack = vec![id.clone()];
+            let mut seen = BTreeSet::new();
+            while let Some(cur) = stack.pop() {
+                if !seen.insert(cur.clone()) {
+                    continue;
+                }
+                match graph.node(&cur) {
+                    Some(n) if n.kind == NodeKind::User && n.enabled => {
+                        admin_on
+                            .entry(n.name.clone())
+                            .or_default()
+                            .insert(computer.clone());
+                    }
+                    Some(n) if n.kind == NodeKind::Group => {
+                        if let Some(ms) = group_members.get(&cur) {
+                            stack.extend(ms.iter().cloned());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    let mut users = Vec::new();
+    let mut groups = Vec::new();
+    let mut computers = Vec::new();
+    let mut domains = Vec::new();
+    for node in graph.nodes() {
+        let domain = {
+            let d = domain_from_dn(&node.id);
+            if d.is_empty() {
+                "unknown".to_string()
+            } else {
+                d
+            }
+        };
+        let member_of: Vec<String> = graph
+            .neighbors_of(&node.id)
+            .iter()
+            .filter(|(_, k)| *k == EdgeKind::MemberOf)
+            .filter_map(|(to, _)| graph.node(to).map(|n| n.name.clone()))
+            .collect();
+        match node.kind {
+            NodeKind::User => {
+                let admin_to = admin_on
+                    .get(&node.name)
+                    .map(|s| s.iter().cloned().collect::<Vec<_>>())
+                    .unwrap_or_default();
+                users.push(json!({
+                    "Properties": {
+                        "name": node.name,
+                        "domain": domain,
+                        "enabled": node.enabled,
+                        "admincount": node.admin_count,
+                        "spn": node.has_spn,
+                        "kerberoastable": node.kerberoastable,
+                        "asrep_roastable": node.asrep_roastable,
+                        "unconstrained_delegation": node.unconstrained_delegation,
+                    },
+                    "MemberOf": member_of,
+                    "AdminTo": admin_to,
+                    "Sessions": [],
+                    "HasSIDHistory": [],
+                }));
+            }
+            NodeKind::Group => {
+                let members: BTreeSet<String> = edges
+                    .iter()
+                    .filter(|(_f, t, k)| *k == EdgeKind::MemberOf && t == &node.id)
+                    .filter_map(|(f, _, _)| graph.node(f).map(|n| n.name.clone()))
+                    .collect();
+                groups.push(json!({
+                    "Properties": {
+                        "name": node.name,
+                        "domain": domain,
+                        "admincount": node.admin_count,
+                        "privileged": node.privileged,
+                    },
+                    "Members": members.into_iter().collect::<Vec<_>>(),
+                    "MemberOf": member_of,
+                }));
+            }
+            NodeKind::Computer => {
+                computers.push(json!({
+                    "Properties": {
+                        "name": node.name.trim_end_matches('$'),
+                        "domain": domain,
+                        "enabled": node.enabled,
+                        "os": node.os,
+                        "admincount": node.admin_count,
+                    },
+                    "MemberOf": member_of,
+                    "Sessions": [],
+                }));
+            }
+            NodeKind::Domain => {
+                domains.push(json!({
+                    "Properties": {"name": node.name, "domain": domain},
+                }));
+            }
+            NodeKind::Trust => {}
+        }
+    }
+    json!({
+        "data": {
+            "users": users,
+            "groups": groups,
+            "computers": computers,
+            "domains": domains,
+        },
+        "meta": {
+            "count": users.len() + groups.len() + computers.len() + domains.len(),
+            "version": 3,
+        },
+    })
+}
+
+fn parse_local_admin_input(value: Option<&serde_json::Value>) -> Vec<(String, Vec<String>)> {
+    let Some(items) = value.and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            let computer = item.get("computer")?.as_str()?.trim().to_string();
+            if computer.is_empty() {
+                return None;
+            }
+            let members = item
+                .get("members")
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|m| {
+                            m.as_str()
+                                .map(|s| s.trim().to_string())
+                                .filter(|s| !s.is_empty())
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            Some((computer, members))
+        })
+        .collect()
+}
+
+fn resolve_local_admin_hosts(
+    data: &Collected,
+    graph: &Graph,
+    input: &serde_json::Value,
+) -> anyhow::Result<Vec<String>> {
+    if let Some(list) = input.get("computers").and_then(|v| v.as_array()) {
+        let mut hosts: Vec<String> = list
+            .iter()
+            .filter_map(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        hosts.sort();
+        hosts.dedup();
+        hosts.truncate(MAX_LOCAL_ADMIN_HOSTS);
+        return Ok(hosts);
+    }
+    let mut dns_by_name: BTreeMap<String, String> = BTreeMap::new();
+    for entry in &data.computers {
+        let sam = attr_first(entry, "sAMAccountName").unwrap_or_else(|| cn_of_dn(&entry.dn));
+        let bare = sam.trim_end_matches('$').to_lowercase();
+        if let Some(dns) = attr_first(entry, "dNSHostName") {
+            dns_by_name.insert(bare, dns);
+        }
+    }
+    let mut hosts: Vec<String> = Vec::new();
+    for node in graph.nodes() {
+        if node.kind != NodeKind::Computer || !node.enabled {
+            continue;
+        }
+        let bare = node.name.trim_end_matches('$').to_lowercase();
+        hosts.push(
+            dns_by_name
+                .get(&bare)
+                .cloned()
+                .unwrap_or_else(|| node.name.trim_end_matches('$').to_string()),
+        );
+    }
+    hosts.sort();
+    hosts.dedup();
+    hosts.truncate(MAX_LOCAL_ADMIN_HOSTS);
+    Ok(hosts)
+}
+
+fn merge_admin_edges(graph: &mut Graph, host: &str, members: &[String]) -> usize {
+    let host_id = format!("computer:{}", host.to_lowercase());
+    if graph.node(&host_id).is_none() {
+        graph.insert_node(Node {
+            id: host_id.clone(),
+            kind: NodeKind::Computer,
+            name: host.to_string(),
+            enabled: true,
+            admin_count: false,
+            has_spn: false,
+            kerberoastable: false,
+            asrep_roastable: false,
+            unconstrained_delegation: false,
+            privileged: false,
+            os: None,
+        });
+    }
+    let mut added = 0;
+    for member in members {
+        let bare = member
+            .rsplit('\\')
+            .next()
+            .unwrap_or(member.as_str())
+            .trim()
+            .to_string();
+        if bare.is_empty() || bare.ends_with('$') {
+            continue;
+        }
+        let matches: Vec<String> = graph
+            .nodes()
+            .filter(|n| {
+                (n.kind == NodeKind::User || n.kind == NodeKind::Group)
+                    && n.name.eq_ignore_ascii_case(&bare)
+            })
+            .map(|n| n.id.clone())
+            .collect();
+        for uid in matches {
+            let before = graph.edge_total();
+            graph.add_edge(&uid, &host_id, EdgeKind::AdminTo);
+            if graph.edge_total() > before {
+                added += 1;
+            }
+        }
+    }
+    added
+}
+
 pub struct AdGraph;
 
 impl Tool for AdGraph {
@@ -670,14 +1282,19 @@ impl Tool for AdGraph {
     fn description(&self) -> &'static str {
         "Active Directory attack-path analysis over LDAP against a Domain \
          Controller: enumerates users, groups, computers and domain trusts \
-         (paged searches), builds a directed graph of memberOf/session/trust \
+         (paged searches), builds a directed graph of memberOf/admin-to/trust \
          edges, flags Kerberoastable (SPN set, enabled), AS-REP roastable \
          (DONT_REQ_PREAUTH) and unconstrained-delegation accounts \
-         (TRUSTED_FOR_DELEGATION), and computes BFS shortest paths from \
-         enabled users to privileged groups (adminCount or well-known \
-         privileged group names). Read-only authenticated recon: no credential \
-         extraction, no writes. Actions: enum, paths, kerberoastable, asrep, \
-         session."
+         (TRUSTED_FOR_DELEGATION), and enumerates ALL simple paths from \
+         enabled users to privileged groups up to depth 6, cost-ranked \
+         (hops + privileged-jumps), top 10 per target. Actions: enum, paths, \
+         kerberoastable, asrep, session, local-admins (WinRM `net localgroup \
+         Administrators` per host via lateral_exec transport, max 20 hosts), \
+         laps (ms-MCS-AdmPwd / ms-LAPS-Password presence and readability, \
+         values only with reveal:true), gpo (groupPolicyContainer + OU \
+         gPLink -> OU-to-GPO map with inheritance), export-bloodhound \
+         (BloodHound-style JSON artifact). Read-only authenticated recon: \
+         no credential extraction, no writes."
     }
 
     fn requires_offensive(&self) -> bool {
@@ -693,8 +1310,17 @@ impl Tool for AdGraph {
                 "bind_user": {"type": "string", "description": "bind account, optional; anonymous bind when absent"},
                 "bind_pass": {"type": "string", "description": "bind password, optional"},
                 "domain": {"type": "string", "description": "DNS domain (e.g. corp.local); derived from rootDSE when absent"},
-                "action": {"type": "string", "description": "enum | paths | kerberoastable | asrep | session, default enum"},
-                "max_objects": {"type": "integer", "description": "cap on total enumerated objects, default 5000, hard maximum 20000"}
+                "action": {"type": "string", "description": "enum | paths | kerberoastable | asrep | session | local-admins | laps | gpo | export-bloodhound, default enum"},
+                "max_objects": {"type": "integer", "description": "cap on total enumerated objects, default 5000, hard maximum 20000"},
+                "computers": {"type": "array", "items": {"type": "string"}, "description": "local-admins: hostnames to enumerate, default all graph computers (max 20)"},
+                "authorization": {"type": "string", "description": "local-admins: engagement reference (e.g. 'ERO-2026-114, operator approval in-session')"},
+                "winrm_user": {"type": "string", "description": "local-admins: account for WinRM, `DOMAIN\\\\user`"},
+                "winrm_password": {"type": "string", "description": "local-admins: password for the WinRM account"},
+                "winrm_nthash": {"type": "string", "description": "local-admins: NT hash (32 hex) for WinRM pass-the-hash"},
+                "winrm_port": {"type": "integer", "description": "local-admins: WinRM port, default 5985"},
+                "winrm_https": {"type": "boolean", "description": "local-admins: WinRM over TLS, default false"},
+                "reveal": {"type": "boolean", "description": "laps: include readable password values, default false"},
+                "local_admins": {"type": "array", "description": "export-bloodhound: [{computer, members: []}] rows from action=local-admins to derive AdminTo edges"}
             },
             "required": ["host"]
         })
@@ -713,9 +1339,9 @@ impl Tool for AdGraph {
             let domain = super::opt_str_field(&input, "domain");
             let bind_user = super::opt_str_field(&input, "bind_user");
             let bind_pass = super::opt_str_field(&input, "bind_pass");
-            let action = Action::parse(
-                &super::opt_str_field(&input, "action").unwrap_or_else(|| "enum".to_string()),
-            )?;
+            let action_raw =
+                super::opt_str_field(&input, "action").unwrap_or_else(|| "enum".to_string());
+            let action = Action::parse(&action_raw)?;
             let max_objects =
                 super::opt_u64(&input, "max_objects", DEFAULT_MAX_OBJECTS).min(HARD_MAX_OBJECTS)
                     as usize;
@@ -764,6 +1390,14 @@ impl Tool for AdGraph {
             );
 
             let data = collect(&mut ldap, &root_dn, max_objects).await?;
+            let laps_entries = match action {
+                Action::Laps => Some(laps_search(&mut ldap, &root_dn, max_objects).await?),
+                _ => None,
+            };
+            let (gpo_entries, ou_entries) = match action {
+                Action::Gpo => gpo_search(&mut ldap, &root_dn, max_objects).await?,
+                _ => (Vec::new(), Vec::new()),
+            };
             let _ = ldap.unbind().await;
             let truncated = data.total() >= max_objects;
             let graph = build_graph(&data);
@@ -829,7 +1463,7 @@ impl Tool for AdGraph {
                 "url": url,
                 "root_dn": root_dn,
                 "bound_as": bound_as,
-                "action": action,
+                "action": action_raw,
                 "graph": {
                     "nodes": node_counts,
                     "edges": edge_counts,
@@ -887,6 +1521,136 @@ impl Tool for AdGraph {
                          collection, so this action reports lastLogonTimestamp \
                          recency instead of user->computer session edges"
                     );
+                }
+                Action::LocalAdmins => {
+                    let auth = super::str_field(&input, "authorization")?;
+                    anyhow::ensure!(
+                        auth.trim().len() >= 6,
+                        "a real authorization reference is required for local admin \
+                         enumeration (engagement id or operator approval)"
+                    );
+                    let winrm_user = super::str_field(&input, "winrm_user")?;
+                    let winrm_password = super::opt_str_field(&input, "winrm_password");
+                    let winrm_nthash = super::opt_str_field(&input, "winrm_nthash");
+                    anyhow::ensure!(
+                        winrm_password.is_some() != winrm_nthash.is_some(),
+                        "provide exactly one of winrm_password or winrm_nthash"
+                    );
+                    let hosts = resolve_local_admin_hosts(&data, &graph, &input)?;
+                    anyhow::ensure!(
+                        !hosts.is_empty(),
+                        "no computers to enumerate; pass `computers` or run action=enum first"
+                    );
+                    let winrm_input = json!({
+                        "user": winrm_user,
+                        "password": winrm_password,
+                        "nthash": winrm_nthash,
+                        "port": super::opt_u64(&input, "winrm_port", 5985),
+                        "https": input.get("winrm_https").and_then(|v| v.as_bool()).unwrap_or(false),
+                    });
+                    let mut graph = graph;
+                    let mut rows = Vec::new();
+                    let mut admin_edges = 0usize;
+                    for (idx, target_host) in hosts.iter().enumerate() {
+                        if idx > 0 {
+                            tokio::time::sleep(Duration::from_millis(LOCAL_ADMIN_SPACING_MS)).await;
+                        }
+                        let outcome = tokio::time::timeout(
+                            Duration::from_secs(LOCAL_ADMIN_TIMEOUT_SECS),
+                            super::lateral::winrm_exec(
+                                ctx,
+                                &winrm_input,
+                                target_host,
+                                LOCAL_ADMIN_COMMAND,
+                            ),
+                        )
+                        .await;
+                        match outcome {
+                            Ok(Ok(res)) => {
+                                let members = parse_localgroup_output(&res.stdout);
+                                admin_edges += merge_admin_edges(&mut graph, target_host, &members);
+                                rows.push(json!({
+                                    "computer": target_host,
+                                    "members": members,
+                                    "exit_code": res.exit_code,
+                                }));
+                            }
+                            Ok(Err(e)) => {
+                                rows.push(json!({"computer": target_host, "members": [], "error": e.to_string()}));
+                            }
+                            Err(_) => {
+                                rows.push(json!({
+                                    "computer": target_host,
+                                    "members": [],
+                                    "error": format!("timed out after {LOCAL_ADMIN_TIMEOUT_SECS}s"),
+                                }));
+                            }
+                        }
+                    }
+                    summary = format!(
+                        "{summary}; local Administrators from {} host(s), {} admin-on edge(s)",
+                        rows.len(),
+                        admin_edges
+                    );
+                    payload["local_admins"] = json!(rows);
+                    payload["graph"]["edges"] = json!(graph.edge_counts());
+                    payload["graph"]["edge_total"] = json!(graph.edge_total());
+                    payload["evidence"]["admin_edges_added"] = json!(admin_edges);
+                }
+                Action::Laps => {
+                    let reveal = input
+                        .get("reveal")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    let rows = laps_report(laps_entries.as_deref().unwrap_or(&[]), reveal);
+                    let readable = rows
+                        .iter()
+                        .filter(|r| r["readable"] == json!(true))
+                        .count();
+                    summary = format!(
+                        "{summary}; {} computer(s) with LAPS, {} readable by bind{}",
+                        rows.len(),
+                        readable,
+                        if reveal {
+                            "; values included"
+                        } else {
+                            "; pass reveal:true for values"
+                        }
+                    );
+                    payload["laps"] = json!(rows);
+                    payload["laps_readable"] = json!(readable);
+                    payload["laps_reveal"] = json!(reveal);
+                }
+                Action::Gpo => {
+                    let map = build_gpo_map(&gpo_entries, &ou_entries);
+                    let gpo_count = map["gpos"].as_array().map(|a| a.len()).unwrap_or(0);
+                    let ou_count = map["ous"].as_array().map(|a| a.len()).unwrap_or(0);
+                    summary = format!("{summary}; {gpo_count} GPO(s) across {ou_count} OU(s)");
+                    payload["gpo"] = map;
+                }
+                Action::ExportBloodhound => {
+                    let local_admins = parse_local_admin_input(input.get("local_admins"));
+                    let doc = bloodhound_export(&graph, &local_admins);
+                    let counts = json!({
+                        "users": doc["data"]["users"].as_array().map(|a| a.len()).unwrap_or(0),
+                        "groups": doc["data"]["groups"].as_array().map(|a| a.len()).unwrap_or(0),
+                        "computers": doc["data"]["computers"].as_array().map(|a| a.len()).unwrap_or(0),
+                        "domains": doc["data"]["domains"].as_array().map(|a| a.len()).unwrap_or(0),
+                    });
+                    let bytes = serde_json::to_vec_pretty(&doc)?;
+                    let path = ctx.write_artifact("ad_graph_bloodhound.json", &bytes)?;
+                    summary = format!(
+                        "{summary}; BloodHound export ({} objects) written to {}",
+                        counts["users"].as_u64().unwrap_or(0)
+                            + counts["groups"].as_u64().unwrap_or(0)
+                            + counts["computers"].as_u64().unwrap_or(0)
+                            + counts["domains"].as_u64().unwrap_or(0),
+                        path.display()
+                    );
+                    payload["bloodhound"] = json!({
+                        "artifact": path.display().to_string(),
+                        "counts": counts,
+                    });
                 }
             }
 
@@ -1267,7 +2031,345 @@ mod tests {
         assert_eq!(Action::parse("kerberoastable").unwrap(), Action::Kerberoastable);
         assert_eq!(Action::parse("asrep").unwrap(), Action::AsRep);
         assert_eq!(Action::parse("session").unwrap(), Action::Session);
+        assert_eq!(Action::parse("local-admins").unwrap(), Action::LocalAdmins);
+        assert_eq!(Action::parse("laps").unwrap(), Action::Laps);
+        assert_eq!(Action::parse("gpo").unwrap(), Action::Gpo);
+        assert_eq!(
+            Action::parse("export-bloodhound").unwrap(),
+            Action::ExportBloodhound
+        );
         assert!(Action::parse("roast").is_err());
+    }
+
+    fn plain_node(id: &str, kind: NodeKind, name: &str, privileged: bool) -> Node {
+        Node {
+            id: id.to_string(),
+            kind,
+            name: name.to_string(),
+            enabled: true,
+            admin_count: privileged,
+            has_spn: false,
+            kerberoastable: false,
+            asrep_roastable: false,
+            unconstrained_delegation: false,
+            privileged,
+            os: None,
+        }
+    }
+
+    #[test]
+    fn parses_net_localgroup_output() {
+        let canned = "Alias name     Administrators\r\nComment        Built-in Administrators\r\n\r\nMembers\r\n\r\n-------------------------------------------------------------------------------\r\nAdministrator\r\nCORP\\Domain Admins\r\nCORP\\alice\r\nSQL01$\r\nThe command completed successfully.\r\n";
+        assert_eq!(
+            parse_localgroup_output(canned),
+            vec![
+                "Administrator".to_string(),
+                "CORP\\Domain Admins".to_string(),
+                "CORP\\alice".to_string(),
+                "SQL01$".to_string(),
+            ]
+        );
+        assert!(parse_localgroup_output("System error 5 has occurred.").is_empty());
+        assert!(parse_localgroup_output("").is_empty());
+    }
+
+    #[test]
+    fn laps_presence_and_reveal_gating() {
+        let wks1 = entry(
+            "CN=WKS1,OU=Workstations,DC=corp,DC=local",
+            vec![
+                ("sAMAccountName", vec!["WKS1$"]),
+                ("dNSHostName", vec!["wks1.corp.local"]),
+                ("operatingSystem", vec!["Windows 11"]),
+                ("ms-MCS-AdmPwd", vec!["s3cretPass1"]),
+            ],
+        );
+        let wks2 = entry(
+            "CN=WKS2,OU=Workstations,DC=corp,DC=local",
+            vec![
+                ("sAMAccountName", vec!["WKS2$"]),
+                ("dNSHostName", vec!["wks2.corp.local"]),
+                ("ms-LAPS-Password", vec!["{\"p\":\"l4psPass2\"}"]),
+            ],
+        );
+        let empty_value = entry(
+            "CN=WKS3,OU=Workstations,DC=corp,DC=local",
+            vec![
+                ("sAMAccountName", vec!["WKS3$"]),
+                ("ms-MCS-AdmPwd", vec![""]),
+            ],
+        );
+        let entries = vec![wks1, wks2, empty_value];
+        let hidden = laps_report(&entries, false);
+        assert_eq!(hidden.len(), 3);
+        assert!(hidden.iter().all(|r| r["password"].is_null()));
+        assert_eq!(hidden[0]["readable"], true);
+        assert_eq!(hidden[0]["laps_version"], "laps_v1");
+        assert_eq!(hidden[0]["computer"], "WKS1");
+        assert_eq!(hidden[1]["laps_version"], "laps_v2");
+        assert_eq!(hidden[2]["readable"], false);
+        assert_eq!(hidden[2]["laps_version"], "unknown");
+        let revealed = laps_report(&entries, true);
+        assert_eq!(revealed[0]["password"], "s3cretPass1");
+        assert_eq!(revealed[1]["password"], "{\"p\":\"l4psPass2\"}");
+        assert_eq!(revealed[2]["password"].is_null(), true);
+    }
+
+    #[test]
+    fn gplink_parsing_and_ou_map() {
+        let links = parse_gplink("[LDAP://CN={31B2F340-016D-11D2-945F-00C04FB984F9},CN=Policies,CN=System,DC=corp,DC=local;0][LDAP://CN={6AC1786C-016F-11D2-945F-00C04FB984F9},CN=Policies,CN=System,DC=corp,DC=local;2]");
+        assert_eq!(links.len(), 2);
+        assert!(links[0].enabled && !links[0].enforced);
+        assert!(!links[1].enabled && links[1].enforced);
+        assert!(parse_gplink("not-a-gplink").is_empty());
+        let gpos = vec![entry(
+            "CN={31B2F340-016D-11D2-945F-00C04FB984F9},CN=Policies,CN=System,DC=corp,DC=local",
+            vec![
+                ("displayName", vec!["Default Domain Policy"]),
+                (
+                    "gPCFileSysPath",
+                    vec!["\\\\corp.local\\SysVol\\corp.local\\Policies\\{31B2F340-016D-11D2-945F-00C04FB984F9}"],
+                ),
+            ],
+        )];
+        let ous = vec![
+            entry(
+                "OU=Sales,OU=West,DC=corp,DC=local",
+                vec![
+                    ("name", vec!["Sales"]),
+                    ("gPLink", vec!["[LDAP://CN={6AC1786C-016F-11D2-945F-00C04FB984F9},CN=Policies,CN=System,DC=corp,DC=local;0]"]),
+                ],
+            ),
+            entry(
+                "OU=West,DC=corp,DC=local",
+                vec![
+                    ("name", vec!["West"]),
+                    ("gPLink", vec!["[LDAP://CN={31B2F340-016D-11D2-945F-00C04FB984F9},CN=Policies,CN=System,DC=corp,DC=local;0]"]),
+                ],
+            ),
+        ];
+        let map = build_gpo_map(&gpos, &ous);
+        let sales = map["ous"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["ou"] == "Sales")
+            .unwrap();
+        assert_eq!(sales["linked"].as_array().unwrap().len(), 1);
+        let applied = sales["applied"].as_array().unwrap();
+        assert_eq!(applied.len(), 2);
+        assert_eq!(applied[0]["name"], "Default Domain Policy");
+        assert_eq!(applied[0]["source_ou"], "ou=west,dc=corp,dc=local");
+        assert_eq!(
+            applied[1]["name"],
+            "{6AC1786C-016F-11D2-945F-00C04FB984F9}"
+        );
+        assert_eq!(map["gpos"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn bloodhound_export_shape() {
+        let graph = build_graph(&synthetic_domain());
+        let doc = bloodhound_export(
+            &graph,
+            &[(
+                "SQL01".to_string(),
+                vec![
+                    "CORP\\bob".to_string(),
+                    "CORP\\IT Staff".to_string(),
+                    "SQL01$".to_string(),
+                    "GHOST\\nobody".to_string(),
+                ],
+            )],
+        );
+        let users = doc["data"]["users"].as_array().unwrap();
+        assert_eq!(users.len(), 3);
+        let bob = users
+            .iter()
+            .find(|u| u["Properties"]["name"] == "bob")
+            .unwrap();
+        assert_eq!(bob["Properties"]["domain"], "corp.local");
+        assert_eq!(bob["Properties"]["enabled"], true);
+        assert_eq!(bob["Properties"]["admincount"], false);
+        assert_eq!(bob["Properties"]["spn"], false);
+        let member_of = bob["MemberOf"].as_array().unwrap();
+        assert!(member_of.contains(&json!("Domain Admins")));
+        assert!(member_of.contains(&json!("IT Staff")));
+        assert_eq!(bob["AdminTo"].as_array().unwrap(), &vec![json!("SQL01")]);
+        assert!(bob["HasSIDHistory"].as_array().unwrap().is_empty());
+        let alice = users
+            .iter()
+            .find(|u| u["Properties"]["name"] == "alice")
+            .unwrap();
+        assert_eq!(
+            alice["AdminTo"].as_array().unwrap(),
+            &vec![json!("SQL01")]
+        );
+        let carol = users
+            .iter()
+            .find(|u| u["Properties"]["name"] == "carol")
+            .unwrap();
+        assert_eq!(carol["AdminTo"].as_array().unwrap().len(), 0);
+        assert!(carol["Sessions"].as_array().unwrap().is_empty());
+        let groups = doc["data"]["groups"].as_array().unwrap();
+        let da = groups
+            .iter()
+            .find(|g| g["Properties"]["name"] == "Domain Admins")
+            .unwrap();
+        assert_eq!(da["Members"].as_array().unwrap(), &vec![json!("bob")]);
+        assert_eq!(da["Properties"]["admincount"], true);
+        let computers = doc["data"]["computers"].as_array().unwrap();
+        assert_eq!(computers.len(), 1);
+        assert_eq!(computers[0]["Properties"]["name"], "SQL01");
+        let domains = doc["data"]["domains"].as_array().unwrap();
+        assert_eq!(domains.len(), 1);
+        assert_eq!(domains[0]["Properties"]["domain"], "corp.local");
+        assert_eq!(doc["meta"]["count"], 8);
+        assert_eq!(doc["meta"]["version"], 3);
+    }
+
+    #[test]
+    fn all_paths_enumerates_beyond_shortest_on_diamond() {
+        let mut data = Collected {
+            root_dn: "DC=corp,DC=local".to_string(),
+            ..Default::default()
+        };
+        data.users = vec![entry(
+            "CN=dave,DC=corp,DC=local",
+            vec![
+                ("sAMAccountName", vec!["dave"]),
+                ("userAccountControl", vec!["512"]),
+            ],
+        )];
+        data.groups = vec![
+            group(
+                "CN=Left,OU=Groups,DC=corp,DC=local",
+                "Left",
+                false,
+                vec!["CN=dave,DC=corp,DC=local"],
+            ),
+            group(
+                "CN=Right,OU=Groups,DC=corp,DC=local",
+                "Right",
+                false,
+                vec!["CN=dave,DC=corp,DC=local"],
+            ),
+            group(
+                "CN=Ops Admins,OU=Groups,DC=corp,DC=local",
+                "Ops Admins",
+                true,
+                vec![
+                    "CN=Left,OU=Groups,DC=corp,DC=local",
+                    "CN=Right,OU=Groups,DC=corp,DC=local",
+                ],
+            ),
+        ];
+        let graph = build_graph(&data);
+        let targets = graph.privileged_targets();
+        let dave = "cn=dave,dc=corp,dc=local";
+        let shortest = graph.shortest_path(dave, &targets, MAX_PATH_DEPTH).unwrap();
+        assert_eq!(shortest.len(), 3);
+        let paths = graph.attack_paths(MAX_PATH_DEPTH, MAX_PATHS_PER_TARGET);
+        assert_eq!(paths.len(), 2);
+        assert!(paths
+            .iter()
+            .all(|p| p.user == "dave" && p.length == 2 && p.cost == 3));
+        assert_eq!(paths[0].chain[1].name, "Left");
+        assert_eq!(paths[1].chain[1].name, "Right");
+    }
+
+    #[test]
+    fn cost_ranking_prefers_paths_without_privileged_hops() {
+        let mut graph = Graph::default();
+        graph.insert_node(plain_node(
+            "cn=eve,dc=corp,dc=local",
+            NodeKind::User,
+            "eve",
+            false,
+        ));
+        graph.insert_node(plain_node(
+            "cn=helpdesk,ou=groups,dc=corp,dc=local",
+            NodeKind::Group,
+            "Helpdesk",
+            false,
+        ));
+        graph.insert_node(plain_node(
+            "cn=domain admins,dc=corp,dc=local",
+            NodeKind::Group,
+            "Domain Admins",
+            true,
+        ));
+        graph.insert_node(plain_node(
+            "cn=sql admins,ou=groups,dc=corp,dc=local",
+            NodeKind::Group,
+            "SQL Admins",
+            true,
+        ));
+        let eve = "cn=eve,dc=corp,dc=local";
+        let helpdesk = "cn=helpdesk,ou=groups,dc=corp,dc=local";
+        let da = "cn=domain admins,dc=corp,dc=local";
+        let sql = "cn=sql admins,ou=groups,dc=corp,dc=local";
+        graph.add_edge(eve, helpdesk, EdgeKind::MemberOf);
+        graph.add_edge(eve, da, EdgeKind::MemberOf);
+        graph.add_edge(helpdesk, sql, EdgeKind::MemberOf);
+        graph.add_edge(da, sql, EdgeKind::MemberOf);
+        let paths = graph.attack_paths(MAX_PATH_DEPTH, MAX_PATHS_PER_TARGET);
+        let sql_paths: Vec<&AttackPath> = paths
+            .iter()
+            .filter(|p| p.target == "SQL Admins")
+            .collect();
+        assert_eq!(sql_paths.len(), 2);
+        assert_eq!(sql_paths[0].chain[1].name, "Helpdesk");
+        assert_eq!(sql_paths[0].cost, 3);
+        assert_eq!(sql_paths[1].chain[1].name, "Domain Admins");
+        assert_eq!(sql_paths[1].cost, 4);
+        let da_paths: Vec<&AttackPath> = paths
+            .iter()
+            .filter(|p| p.target == "Domain Admins")
+            .collect();
+        assert_eq!(da_paths.len(), 1);
+        assert_eq!(da_paths[0].cost, 1);
+    }
+
+    #[test]
+    fn local_admin_hosts_resolution_and_edge_merge() {
+        let data = synthetic_domain();
+        let graph = build_graph(&data);
+        let listed = resolve_local_admin_hosts(
+            &data,
+            &graph,
+            &json!({"computers": ["wks9.corp.local", "wks9.corp.local", "db01"]}),
+        )
+        .unwrap();
+        assert_eq!(listed, vec!["db01".to_string(), "wks9.corp.local".to_string()]);
+        let derived = resolve_local_admin_hosts(&data, &graph, &json!({})).unwrap();
+        assert_eq!(derived, vec!["SQL01".to_string()]);
+        let mut graph = graph;
+        let added = merge_admin_edges(
+            &mut graph,
+            "SQL01",
+            &[
+                "CORP\\bob".to_string(),
+                "CORP\\alice".to_string(),
+                "SQL01$".to_string(),
+                "GHOST\\nobody".to_string(),
+            ],
+        );
+        assert_eq!(added, 2);
+        let edge_counts = graph.edge_counts();
+        assert_eq!(edge_counts.get("admin_to"), Some(&2));
+        let sql_id = "computer:sql01";
+        let admins: Vec<&str> = graph
+            .neighbors_of(sql_id)
+            .iter()
+            .filter(|(_, k)| *k == EdgeKind::AdminTo)
+            .map(|(from, _)| graph.node(from).map(|n| n.name.as_str()).unwrap_or(from))
+            .collect();
+        assert!(admins.contains(&"alice"));
+        assert!(admins.contains(&"bob"));
+        let again = merge_admin_edges(&mut graph, "SQL01", &["CORP\\bob".to_string()]);
+        assert_eq!(again, 0);
+        assert_eq!(graph.edge_counts().get("admin_to"), Some(&2));
     }
 
     #[tokio::test]

@@ -65,11 +65,11 @@ enum SshAuth {
     Key { path: String },
 }
 
-struct ExecResult {
-    exit_code: Option<i32>,
-    stdout: String,
-    stderr: String,
-    truncated: bool,
+pub(crate) struct ExecResult {
+    pub(crate) exit_code: Option<i32>,
+    pub(crate) stdout: String,
+    pub(crate) stderr: String,
+    pub(crate) truncated: bool,
 }
 
 struct SoapReply {
@@ -246,6 +246,31 @@ async fn dispatch(
             anyhow::bail!("identity_file only applies to the ssh transport")
         }
     }
+}
+
+pub(crate) async fn winrm_exec(
+    ctx: &ToolCtx,
+    input: &serde_json::Value,
+    host: &str,
+    command: &str,
+) -> anyhow::Result<ExecResult> {
+    validate_target(host)?;
+    ctx.check_scope(host)?;
+    let https = input.get("https").and_then(|v| v.as_bool()).unwrap_or(false);
+    let transport = Transport::Winrm { https };
+    let user = super::str_field(input, "user")?;
+    validate_user(&user)?;
+    validate_command(command)?;
+    let cred = parse_cred(input, &transport)?;
+    ctx.note_network_op()?;
+    let default_port = if https {
+        WINRM_HTTPS_PORT
+    } else {
+        WINRM_HTTP_PORT
+    };
+    let port = super::opt_u64(input, "port", default_port).clamp(1, 65_535);
+    let (res, _evidence) = dispatch(ctx, &transport, &cred, host, port, &user, command).await?;
+    Ok(res)
 }
 
 fn validate_target(target: &str) -> anyhow::Result<()> {

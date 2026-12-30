@@ -57,6 +57,89 @@ pub struct ToolCtx {
     pub ua_cursor: std::sync::atomic::AtomicUsize,
     pub per_host_last_request:
         Arc<Mutex<std::collections::HashMap<String, std::time::Instant>>>,
+    alt_clients: Mutex<std::collections::HashMap<(TlsStack, bool), Arc<HttpClientSet>>>,
+    bursts: Mutex<std::collections::HashMap<String, Option<BurstState>>>,
+    header_cursor: std::sync::atomic::AtomicUsize,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct BurstState {
+    left: u32,
+}
+
+struct HttpClientSet {
+    follow: reqwest::Client,
+    no_redirect: reqwest::Client,
+    insecure_follow: reqwest::Client,
+    insecure_no_redirect: reqwest::Client,
+}
+
+static RUSTLS_FALLBACK_WARNED: std::sync::Once = std::sync::Once::new();
+static HTTP2_FALLBACK_WARNED: std::sync::Once = std::sync::Once::new();
+
+impl HttpClientSet {
+    fn build(user_agent: &str, stack: TlsStack, http2: bool) -> anyhow::Result<Self> {
+        if stack == TlsStack::Rustls {
+            RUSTLS_FALLBACK_WARNED.call_once(|| {
+                tracing::warn!(
+                    "tls=rustls requested but reqwest was built without a rustls backend; \
+                     using the native-tls stack for the rustls client pair"
+                )
+            });
+        }
+        if http2 {
+            HTTP2_FALLBACK_WARNED.call_once(|| {
+                tracing::warn!(
+                    "http2=true requested but reqwest was built without the http2 feature; \
+                     using default version negotiation"
+                )
+            });
+        }
+        let builder = |redirect: reqwest::redirect::Policy, insecure: bool| {
+            let mut b = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(20))
+                .connect_timeout(std::time::Duration::from_secs(8))
+                .redirect(redirect)
+                .user_agent(user_agent);
+            if insecure {
+                b = b.danger_accept_invalid_certs(true);
+            }
+            b
+        };
+        Ok(Self {
+            follow: builder(reqwest::redirect::Policy::limited(5), false)
+                .build()
+                .context("building evasion http client")?,
+            no_redirect: builder(reqwest::redirect::Policy::none(), false)
+                .build()
+                .context("building evasion non-following http client")?,
+            insecure_follow: builder(reqwest::redirect::Policy::limited(5), true)
+                .build()
+                .context("building evasion diagnostic http client")?,
+            insecure_no_redirect: builder(reqwest::redirect::Policy::none(), true)
+                .build()
+                .context("building evasion diagnostic non-following http client")?,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PacingMode {
+    #[default]
+    Fixed,
+    HumanBursts,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Pacing {
+    pub mode: PacingMode,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TlsStack {
+    #[default]
+    Native,
+    Rustls,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -65,6 +148,12 @@ pub struct EvasionProfile {
     pub rotate_ua: bool,
     pub delay_ms: (u64, u64),
     pub rate_per_host_per_sec: u32,
+    pub pacing: Pacing,
+    pub tls_stack: TlsStack,
+    pub http2: bool,
+    pub headers: Vec<(String, String)>,
+    pub auto_headers: bool,
+    pub now: fn() -> std::time::Instant,
 }
 
 impl EvasionProfile {
@@ -74,6 +163,12 @@ impl EvasionProfile {
             rotate_ua: false,
             delay_ms: (0, 0),
             rate_per_host_per_sec: 0,
+            pacing: Pacing::default(),
+            tls_stack: TlsStack::default(),
+            http2: false,
+            headers: Vec::new(),
+            auto_headers: false,
+            now: std::time::Instant::now,
         }
     }
 
@@ -85,6 +180,12 @@ impl EvasionProfile {
             rotate_ua: true,
             delay_ms: (250, 500),
             rate_per_host_per_sec: 0,
+            pacing: Pacing::default(),
+            tls_stack: TlsStack::default(),
+            http2: false,
+            headers: Vec::new(),
+            auto_headers: true,
+            now: std::time::Instant::now,
         }
     }
 
@@ -107,6 +208,129 @@ impl EvasionProfile {
         };
         std::time::Duration::from_millis(delay.max(rate_floor))
     }
+
+    fn extra_headers(&self, user_agent: &str) -> Vec<(String, String)> {
+        let mut extras = self.headers.clone();
+        if self.auto_headers {
+            for (name, value) in family_headers(user_agent) {
+                if !extras
+                    .iter()
+                .any(|(existing, _)| existing.eq_ignore_ascii_case(&name))
+                {
+                    extras.push((name, value));
+                }
+            }
+        }
+        extras
+    }
+}
+
+static CLOCK_ANCHOR: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+fn clock_entropy(now: fn() -> std::time::Instant) -> u64 {
+    let anchor = *CLOCK_ANCHOR.get_or_init(std::time::Instant::now);
+    let since = now().checked_duration_since(anchor).unwrap_or_default();
+    mix(since.as_nanos() as u64)
+}
+
+fn mix(mut x: u64) -> u64 {
+    x ^= x >> 33;
+    x = x.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    x ^= x >> 33;
+    x = x.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+    x ^= x >> 33;
+    x
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UaFamily {
+    Chrome,
+    Firefox,
+    WebKit,
+    Other,
+}
+
+fn ua_family(user_agent: &str) -> UaFamily {
+    if user_agent.contains("Firefox") {
+        UaFamily::Firefox
+    } else if user_agent.contains("Chrome/") || user_agent.contains("Edg/") {
+        UaFamily::Chrome
+    } else if user_agent.contains("Safari") {
+        UaFamily::WebKit
+    } else {
+        UaFamily::Other
+    }
+}
+
+fn chrome_major(user_agent: &str) -> Option<String> {
+    let rest = user_agent.split("Chrome/").nth(1)?;
+    let major: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if major.is_empty() {
+        None
+    } else {
+        Some(major)
+    }
+}
+
+fn ua_platform(user_agent: &str) -> &'static str {
+    if user_agent.contains("iPhone") || user_agent.contains("iPad") {
+        "iOS"
+    } else if user_agent.contains("Android") {
+        "Android"
+    } else if user_agent.contains("Windows") {
+        "Windows"
+    } else if user_agent.contains("Macintosh") || user_agent.contains("Mac OS") {
+        "macOS"
+    } else if user_agent.contains("Linux") || user_agent.contains("X11") {
+        "Linux"
+    } else {
+        "Windows"
+    }
+}
+
+fn navigation_metadata() -> [(&'static str, &'static str); 5] {
+    [
+        ("Sec-Fetch-Dest", "document"),
+        ("Sec-Fetch-Mode", "navigate"),
+        ("Sec-Fetch-Site", "none"),
+        ("Sec-Fetch-User", "?1"),
+        ("Upgrade-Insecure-Requests", "1"),
+    ]
+}
+
+fn family_headers(user_agent: &str) -> Vec<(String, String)> {
+    let mut headers = Vec::new();
+    match ua_family(user_agent) {
+        UaFamily::Chrome => {
+            if let Some(major) = chrome_major(user_agent) {
+                headers.push((
+                    "Sec-CH-UA".to_string(),
+                    format!("\"Chromium\";v=\"{major}\", \"Google Chrome\";v=\"{major}\""),
+                ));
+                headers.push(("Sec-CH-UA-Mobile".to_string(), "?0".to_string()));
+                headers.push((
+                    "Sec-CH-UA-Platform".to_string(),
+                    ua_platform(user_agent).to_string(),
+                ));
+            }
+            headers.push(("Accept-Language".to_string(), "en-US,en;q=0.9".to_string()));
+            for (name, value) in navigation_metadata() {
+                headers.push((name.to_string(), value.to_string()));
+            }
+        }
+        UaFamily::Firefox => {
+            headers.push(("Accept-Language".to_string(), "en-US,en;q=0.5".to_string()));
+            for (name, value) in navigation_metadata() {
+                headers.push((name.to_string(), value.to_string()));
+            }
+        }
+        UaFamily::WebKit => {
+            headers.push(("Accept-Language".to_string(), "en-US,en;q=0.9".to_string()));
+            headers.push(("Upgrade-Insecure-Requests".to_string(), "1".to_string()));
+        }
+        UaFamily::Other => {}
+    }
+    headers
 }
 
 fn lantern_declared_ua() -> String {
@@ -173,6 +397,50 @@ fn evasion_from_json(raw: Option<&str>, default_ua: &str) -> EvasionProfile {
     }
     if let Some(b) = value.get("rotate_ua").and_then(|v| v.as_bool()) {
         profile.rotate_ua = b;
+    }
+    match value.get("pacing").and_then(|v| v.as_str()) {
+        Some("human") => profile.pacing.mode = PacingMode::HumanBursts,
+        Some("fixed") => {}
+        Some(other) => {
+            tracing::warn!("unknown LANTERN_EVASION pacing {other}; using fixed pacing")
+        }
+        None => {}
+    }
+    match value.get("tls").and_then(|v| v.as_str()) {
+        Some("rustls") => profile.tls_stack = TlsStack::Rustls,
+        Some("native") => {}
+        Some(other) => {
+            tracing::warn!("unknown LANTERN_EVASION tls {other}; using the native tls stack")
+        }
+        None => {}
+    }
+    if let Some(b) = value.get("http2").and_then(|v| v.as_bool()) {
+        profile.http2 = b;
+    }
+    match value.get("headers") {
+        Some(serde_json::Value::Bool(true)) => profile.auto_headers = true,
+        Some(serde_json::Value::String(mode)) if mode == "auto" => profile.auto_headers = true,
+        Some(serde_json::Value::Object(map)) => {
+            if map
+                .get("auto")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+            {
+                profile.auto_headers = true;
+            }
+            for (name, val) in map {
+                if name == "auto" {
+                    continue;
+                }
+                if let Some(v) = val.as_str() {
+                    profile.headers.push((name.clone(), v.to_string()));
+                }
+            }
+        }
+        Some(other) => {
+            tracing::warn!("ignoring unsupported LANTERN_EVASION headers value {other}")
+        }
+        None => {}
     }
     profile
 }
@@ -294,6 +562,9 @@ impl ToolCtx {
             evasion,
             ua_cursor: std::sync::atomic::AtomicUsize::new(0),
             per_host_last_request: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            alt_clients: Mutex::new(std::collections::HashMap::new()),
+            bursts: Mutex::new(std::collections::HashMap::new()),
+            header_cursor: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
@@ -466,13 +737,50 @@ impl ToolCtx {
             .unwrap_or(lantern_core::canary::CanaryVerdict::NotConfigured)
     }
 
+    pub fn next_interval(&self, host: &str) -> std::time::Duration {
+        match self.evasion.pacing.mode {
+            PacingMode::Fixed => self.evasion.pacing_interval(),
+            PacingMode::HumanBursts => {
+                let entropy = clock_entropy(self.evasion.now);
+                let rate_floor = if self.evasion.rate_per_host_per_sec > 0 {
+                    std::time::Duration::from_millis(
+                        1000 / u64::from(self.evasion.rate_per_host_per_sec),
+                    )
+                } else {
+                    std::time::Duration::ZERO
+                };
+                let mut bursts = self.bursts.lock().unwrap_or_else(|e| e.into_inner());
+                let state = bursts.entry(host.to_string()).or_insert(None);
+                let interval = match state {
+                    None => {
+                        let size = 2 + ((entropy >> 32) % 4) as u32;
+                        *state = Some(BurstState { left: size - 1 });
+                        std::time::Duration::ZERO
+                    }
+                    Some(burst) => {
+                        if burst.left == 0 {
+                            let size = 2 + ((entropy >> 32) % 4) as u32;
+                            burst.left = size - 1;
+                            std::time::Duration::from_millis(1200 + entropy % 2301)
+                        } else {
+                            burst.left -= 1;
+                            std::time::Duration::from_millis(150 + (entropy >> 8) % 251)
+                        }
+                    }
+                };
+                interval.max(rate_floor)
+            }
+        }
+    }
+
     async fn pace_host(&self, host: &str) {
-        let interval = self.evasion.pacing_interval();
+        let interval = self.next_interval(host);
+        let now = (self.evasion.now)();
         if interval.is_zero() {
             self.per_host_last_request
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .insert(host.to_string(), std::time::Instant::now());
+                .insert(host.to_string(), now);
             return;
         }
         let wait = {
@@ -481,7 +789,8 @@ impl ToolCtx {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             last.get(host)
-                .and_then(|t| interval.checked_sub(t.elapsed()))
+                .and_then(|t| now.checked_duration_since(*t))
+                .and_then(|gap| interval.checked_sub(gap))
         };
         if let Some(wait) = wait {
             tokio::time::sleep(wait).await;
@@ -489,7 +798,58 @@ impl ToolCtx {
         self.per_host_last_request
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(host.to_string(), std::time::Instant::now());
+            .insert(host.to_string(), (self.evasion.now)());
+    }
+
+    fn http_pair(&self, follow: bool) -> (reqwest::Client, reqwest::Client) {
+        let key = (self.evasion.tls_stack, self.evasion.http2);
+        if key == (TlsStack::Native, false) {
+            return self.default_http_pair(follow);
+        }
+        let mut cache = self.alt_clients.lock().unwrap_or_else(|e| e.into_inner());
+        let set = match cache.get(&key) {
+            Some(set) => set.clone(),
+            None => match HttpClientSet::build(&self.config.user_agent, key.0, key.1) {
+                Ok(set) => {
+                    let set = Arc::new(set);
+                    cache.insert(key, set.clone());
+                    set
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        error = %err,
+                        "evasion http client build failed; using the default client pair"
+                    );
+                    drop(cache);
+                    return self.default_http_pair(follow);
+                }
+            },
+        };
+        let strict = if follow {
+            &set.follow
+        } else {
+            &set.no_redirect
+        };
+        let insecure = if follow {
+            &set.insecure_follow
+        } else {
+            &set.insecure_no_redirect
+        };
+        (strict.clone(), insecure.clone())
+    }
+
+    fn default_http_pair(&self, follow: bool) -> (reqwest::Client, reqwest::Client) {
+        let strict = if follow {
+            &self.http
+        } else {
+            &self.http_no_redirect
+        };
+        let insecure = if follow {
+            &self.http_insecure
+        } else {
+            &self.http_insecure_no_redirect
+        };
+        (strict.clone(), insecure.clone())
     }
 
     pub async fn send_http(
@@ -501,6 +861,7 @@ impl ToolCtx {
             self.note_host_request(host)?;
             self.pace_host(host).await;
         }
+        let mut active_ua = self.evasion.user_agents.first().cloned();
         if self.evasion.rotate_ua && !self.evasion.user_agents.is_empty() {
             let idx = self
                 .ua_cursor
@@ -512,14 +873,12 @@ impl ToolCtx {
                         .headers_mut()
                         .insert(reqwest::header::USER_AGENT, value);
                 }
+                active_ua = Some(ua.clone());
             }
         }
+        self.apply_header_profile(&mut request, active_ua.as_deref().unwrap_or(""));
         let clone = request.try_clone();
-        let strict_client = if follow {
-            &self.http
-        } else {
-            &self.http_no_redirect
-        };
+        let (strict_client, insecure_client) = self.http_pair(follow);
         match strict_client.execute(request).await {
             Ok(response) => Ok(HttpSend {
                 response,
@@ -534,11 +893,6 @@ impl ToolCtx {
                 let Some(retry) = clone else {
                     return Err(anyhow::anyhow!("{err}"));
                 };
-                let insecure_client = if follow {
-                    &self.http_insecure
-                } else {
-                    &self.http_insecure_no_redirect
-                };
                 let response = insecure_client.execute(retry).await.map_err(|e| {
                     anyhow::anyhow!("strict TLS failed ({err}); retry also failed: {e}")
                 })?;
@@ -547,6 +901,29 @@ impl ToolCtx {
                     tls_verified: false,
                     tls_error: Some(format!("{err:?}")),
                 })
+            }
+        }
+    }
+
+    fn apply_header_profile(&self, request: &mut reqwest::Request, user_agent: &str) {
+        let extras = self.evasion.extra_headers(user_agent);
+        if extras.is_empty() {
+            return;
+        }
+        let cursor = self
+            .header_cursor
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let offset = cursor % extras.len();
+        for step in 0..extras.len() {
+            let (name, value) = &extras[(offset + step) % extras.len()];
+            let (Ok(parsed_name), Ok(parsed_value)) = (
+                reqwest::header::HeaderName::from_bytes(name.as_bytes()),
+                reqwest::header::HeaderValue::from_str(value),
+            ) else {
+                continue;
+            };
+            if !request.headers().contains_key(&parsed_name) {
+                request.headers_mut().insert(parsed_name, parsed_value);
             }
         }
     }
@@ -928,7 +1305,14 @@ mod tests {
         assert!(!c.evasion.rotate_ua);
         assert_eq!(c.evasion.delay_ms, (0, 0));
         assert_eq!(c.evasion.rate_per_host_per_sec, 0);
+        assert_eq!(c.evasion.pacing.mode, PacingMode::Fixed);
+        assert_eq!(c.evasion.tls_stack, TlsStack::Native);
+        assert!(!c.evasion.http2);
+        assert!(c.evasion.headers.is_empty());
+        assert!(!c.evasion.auto_headers);
+        assert!(c.evasion.extra_headers(&c.config.user_agent).is_empty());
         assert_eq!(c.evasion.pacing_interval(), std::time::Duration::ZERO);
+        assert_eq!(c.next_interval("example.com"), std::time::Duration::ZERO);
     }
 
     #[tokio::test]
@@ -962,11 +1346,9 @@ mod tests {
     #[tokio::test]
     async fn rate_shaping_spaces_rapid_requests_to_the_same_host() {
         let c = ctx().with_evasion(EvasionProfile {
-            user_agents: vec!["lantern/test".into()],
-            rotate_ua: false,
-            delay_ms: (200, 0),
-            rate_per_host_per_sec: 0,
-        });
+        delay_ms: (200, 0),
+        ..EvasionProfile::lantern_default("lantern/test")
+    });
         let (port, rx) = spawn_ua_collector(2);
         get(&c, port).await;
         let started = std::time::Instant::now();
@@ -992,6 +1374,9 @@ mod tests {
             EvasionProfile::lantern_default("lantern/x")
         );
         assert_eq!(d.user_agents, vec!["lantern/x".to_string()]);
+        assert_eq!(d.pacing.mode, PacingMode::Fixed);
+        assert_eq!(d.tls_stack, TlsStack::Native);
+        assert!(!d.http2);
         let p = evasion_from_json(
             Some(r#"{"ua_pool":"browser","delay_ms":120,"jitter_ms":80}"#),
             "lantern/x",
@@ -1007,5 +1392,262 @@ mod tests {
         );
         assert!(p.rotate_ua);
         assert_eq!(p.user_agents, vec!["a".to_string(), "b".to_string()]);
+        let p = evasion_from_json(
+            Some(
+                r#"{"pacing":"human","tls":"rustls","http2":true,"headers":{"auto":true,"Accept-Language":"en-GB","Referer":"https://example.com/"}}"#,
+            ),
+            "lantern/x",
+        );
+        assert_eq!(p.pacing.mode, PacingMode::HumanBursts);
+        assert_eq!(p.tls_stack, TlsStack::Rustls);
+        assert!(p.http2);
+        assert!(p.auto_headers);
+        assert!(p
+            .headers
+            .contains(&("Accept-Language".to_string(), "en-GB".to_string())));
+        assert!(p
+            .headers
+            .contains(&("Referer".to_string(), "https://example.com/".to_string())));
+        let p = evasion_from_json(
+            Some(r#"{"pacing":"weird","tls":"weird","headers":"bogus"}"#),
+            "lantern/x",
+        );
+        assert_eq!(p.pacing.mode, PacingMode::Fixed);
+        assert_eq!(p.tls_stack, TlsStack::Native);
+        assert!(p.headers.is_empty());
+        assert!(!p.auto_headers);
+    }
+
+    static FAKE_CLOCK_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    fn fake_now() -> std::time::Instant {
+        let anchor = *CLOCK_ANCHOR.get_or_init(std::time::Instant::now);
+        anchor
+            + std::time::Duration::from_millis(
+                FAKE_CLOCK_MS.load(std::sync::atomic::Ordering::Relaxed),
+            )
+    }
+
+    #[test]
+    fn human_bursts_pacing_shapes_bursts_and_pauses() {
+        FAKE_CLOCK_MS.store(0, std::sync::atomic::Ordering::Relaxed);
+        let mut profile = EvasionProfile::browser_like();
+        profile.pacing.mode = PacingMode::HumanBursts;
+        profile.now = fake_now;
+        let c = ctx().with_evasion(profile);
+        let mut intervals = Vec::new();
+        for _ in 0..13 {
+            FAKE_CLOCK_MS.fetch_add(60_000, std::sync::atomic::Ordering::Relaxed);
+            intervals.push(c.next_interval("target.example"));
+        }
+        assert_eq!(intervals[0], std::time::Duration::ZERO);
+        let is_short = |d: &std::time::Duration| (150..=400).contains(&(d.as_millis() as u64));
+        let is_pause = |d: &std::time::Duration| (1200..=3500).contains(&(d.as_millis() as u64));
+        let rest = &intervals[1..];
+        assert!(
+            rest.iter().all(|d| is_short(d) || is_pause(d)),
+            "every interval after the first must be a burst step or a pause: {rest:?}"
+        );
+        let pauses = rest.iter().filter(|d| is_pause(d)).count();
+        assert!(pauses >= 2, "expected repeated pauses across 12 requests: {rest:?}");
+        let mut run = 0usize;
+        for d in rest {
+            if is_short(d) {
+                run += 1;
+                assert!(
+                    run <= 4,
+                    "burst of {run} short steps exceeds the 2-5 request group: {rest:?}"
+                );
+            } else {
+                run = 0;
+            }
+        }
+    }
+
+    #[test]
+    fn header_sets_differ_by_ua_family() {
+        let chrome = family_headers(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        );
+        assert!(chrome.iter().any(|(n, v)| n == "Sec-CH-UA" && v.contains("131")));
+        assert!(chrome
+            .iter()
+            .any(|(n, v)| n == "Sec-CH-UA-Platform" && v == "Windows"));
+        assert!(chrome
+            .iter()
+            .any(|(n, v)| n == "Accept-Language" && v == "en-US,en;q=0.9"));
+        assert!(chrome.iter().any(|(n, _)| n == "Sec-Fetch-Site"));
+        let firefox = family_headers(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0",
+        );
+        assert!(firefox.iter().all(|(n, _)| !n.starts_with("Sec-CH")));
+        assert!(firefox
+            .iter()
+            .any(|(n, v)| n == "Accept-Language" && v == "en-US,en;q=0.5"));
+        assert!(firefox.iter().any(|(n, _)| n == "Sec-Fetch-Mode"));
+        let safari = family_headers(
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15",
+        );
+        assert!(safari.iter().all(|(n, _)| !n.starts_with("Sec-Fetch")));
+        let lantern = family_headers("lantern/0.8.2");
+        assert!(lantern.is_empty());
+        assert_eq!(
+            ua_platform(
+                "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+            ),
+            "iOS"
+        );
+        let mut profile = EvasionProfile::lantern_default("lantern/x");
+        profile.auto_headers = true;
+        profile.headers = vec![("Accept-Language".to_string(), "en-GB".to_string())];
+        let extras = profile.extra_headers(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        );
+        assert_eq!(
+            extras.iter().find(|(n, _)| n == "Accept-Language").unwrap().1,
+            "en-GB"
+        );
+        assert_eq!(
+            EvasionProfile::lantern_default("lantern/x").extra_headers("lantern/x"),
+            Vec::new()
+        );
+    }
+
+    fn spawn_header_collector(count: usize) -> (u16, std::sync::mpsc::Receiver<String>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for _ in 0..count {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 2048];
+                loop {
+                    match std::io::Read::read(&mut stream, &mut chunk) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            buf.extend_from_slice(&chunk[..n]);
+                            if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                                break;
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+                tx.send(String::from_utf8_lossy(&buf).to_string()).unwrap();
+                let _ = std::io::Write::write_all(
+                    &mut stream,
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                );
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+            }
+        });
+        (port, rx)
+    }
+
+    #[tokio::test]
+    async fn header_profile_follows_the_active_ua_family() {
+        let c = ctx().with_evasion(EvasionProfile::browser_like());
+        let (port, rx) = spawn_header_collector(3);
+        get(&c, port).await;
+        get(&c, port).await;
+        get(&c, port).await;
+        let blocks: Vec<String> = (0..3)
+            .map(|_| {
+                rx.recv_timeout(std::time::Duration::from_secs(5))
+                    .expect("captured request block")
+            })
+            .collect();
+        for block in &blocks {
+            let lower = block.to_ascii_lowercase();
+            if block.contains("Firefox/") {
+                assert!(lower.contains("accept-language: en-us,en;q=0.5"), "{block}");
+                assert!(!lower.contains("sec-ch-ua"), "{block}");
+                assert!(lower.contains("sec-fetch-mode: navigate"), "{block}");
+            } else if block.contains("Chrome/") {
+                assert!(lower.contains("accept-language: en-us,en;q=0.9"), "{block}");
+                assert!(lower.contains("sec-ch-ua:"), "{block}");
+                assert!(lower.contains("sec-fetch-site: none"), "{block}");
+            } else if block.contains("Safari/") {
+                assert!(lower.contains("accept-language: en-us,en;q=0.9"), "{block}");
+                assert!(!lower.contains("sec-fetch"), "{block}");
+            }
+        }
+        assert!(blocks[0].contains("Chrome/131"), "{}", blocks[0]);
+        assert!(blocks[0]
+            .to_ascii_lowercase()
+            .contains("sec-ch-ua-platform: windows"));
+        assert!(blocks[1].contains("Chrome/132"), "{}", blocks[1]);
+        assert!(blocks[1]
+            .to_ascii_lowercase()
+            .contains("sec-ch-ua-platform: macos"));
+        let one_before_three = |block: &String| {
+            let lower = block.to_ascii_lowercase();
+            lower.find("sec-ch-ua:").unwrap() < lower.find("upgrade-insecure-requests:").unwrap()
+        };
+        assert!(one_before_three(&blocks[0]), "{}", blocks[0]);
+        assert!(!one_before_three(&blocks[1]), "{}", blocks[1]);
+    }
+
+    #[tokio::test]
+    async fn explicit_headers_are_added_in_rotating_order() {
+        let mut profile = EvasionProfile::lantern_default("lantern/test");
+        profile.headers = vec![
+            ("X-Lantern-One".to_string(), "1".to_string()),
+            ("X-Lantern-Two".to_string(), "2".to_string()),
+            ("X-Lantern-Three".to_string(), "3".to_string()),
+        ];
+        let c = ctx().with_evasion(profile);
+        let (port, rx) = spawn_header_collector(3);
+        get(&c, port).await;
+        get(&c, port).await;
+        get(&c, port).await;
+        let blocks: Vec<String> = (0..3)
+            .map(|_| {
+                rx.recv_timeout(std::time::Duration::from_secs(5))
+                    .expect("captured request block")
+            })
+            .collect();
+        for block in &blocks {
+            let lower = block.to_ascii_lowercase();
+            assert!(lower.contains("x-lantern-one: 1"), "{block}");
+            assert!(lower.contains("x-lantern-two: 2"), "{block}");
+            assert!(lower.contains("x-lantern-three: 3"), "{block}");
+        }
+        let one_before_three = |block: &String| {
+            let lower = block.to_ascii_lowercase();
+            lower.find("x-lantern-one:").unwrap() < lower.find("x-lantern-three:").unwrap()
+        };
+        assert!(one_before_three(&blocks[0]), "{}", blocks[0]);
+        assert!(!one_before_three(&blocks[1]), "{}", blocks[1]);
+    }
+
+    #[tokio::test]
+    async fn tls_and_http2_toggles_build_and_use_their_own_client_pairs() {
+        for stack in [TlsStack::Native, TlsStack::Rustls] {
+            for http2 in [false, true] {
+                HttpClientSet::build("lantern/toggles", stack, http2).unwrap();
+            }
+        }
+        let mut profile = EvasionProfile::browser_like();
+        profile.tls_stack = TlsStack::Rustls;
+        profile.http2 = true;
+        let c = ctx().with_evasion(profile);
+        assert!(c
+            .alt_clients
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty());
+        let (port, rx) = spawn_ua_collector(1);
+        get(&c, port).await;
+        rx.recv_timeout(std::time::Duration::from_secs(5))
+            .expect("response through the alternate client pair");
+        assert!(c
+            .alt_clients
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&(TlsStack::Rustls, true)));
     }
 }
