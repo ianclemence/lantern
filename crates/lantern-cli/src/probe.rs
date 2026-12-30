@@ -343,6 +343,7 @@ mod tests {
             database: None,
             relay: false,
             implicit_tls: false,
+            banner: None,
             mail_from: None,
             rcpt_to: None,
             canary: None,

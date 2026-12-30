@@ -268,9 +268,72 @@ async fn beacon_collector(config: &Config) -> Option<(String, u16)> {
                         dir.join(format!("{host_id}_{stamp}.txt")),
                         format!("auth={auth}\nhost={host_id}\n\n{body}"),
                     );
-                    let _ = sock
-                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
-                        .await;
+                    for line in body.lines() {
+                        let line = line.trim();
+                        let Some(rest) = line.strip_prefix("result:") else {
+                            continue;
+                        };
+                        let Some((result_id, output)) = rest.split_once(':') else {
+                            continue;
+                        };
+                        if !valid_job_id(result_id) {
+                            continue;
+                        }
+                        let results_dir = root
+                            .join("beacon_jobs")
+                            .join(&host_id)
+                            .join("results");
+                        let _ = std::fs::create_dir_all(&results_dir);
+                        let _ = std::fs::write(
+                            results_dir.join(format!("{result_id}.txt")),
+                            output,
+                        );
+                    }
+                    let jobs_root = root.join("beacon_jobs").join(&host_id);
+                    let pending_dir = jobs_root.join("pending");
+                    let sent_dir = jobs_root.join("sent");
+                    let _ = std::fs::create_dir_all(&pending_dir);
+                    let _ = std::fs::create_dir_all(&sent_dir);
+                    let mut entries: Vec<std::fs::DirEntry> = std::fs::read_dir(&pending_dir)
+                        .map(|rd| rd.filter_map(|e| e.ok()).collect())
+                        .unwrap_or_default();
+                    entries.sort_by_key(|e| e.file_name());
+                    let mut job_lines = Vec::new();
+                    let mut served = Vec::new();
+                    for entry in entries.into_iter().take(MAX_JOBS_PER_POLL) {
+                        let path = entry.path();
+                        let stem = path.file_stem().and_then(|s| s.to_str());
+                        let Some(stem) = stem else {
+                            continue;
+                        };
+                        let Some((job_id, _)) = stem.split_once('_') else {
+                            continue;
+                        };
+                        let Ok(command) = std::fs::read_to_string(&path) else {
+                            continue;
+                        };
+                        let command = command.trim();
+                        if command.is_empty() || !valid_job_id(job_id) {
+                            continue;
+                        }
+                        job_lines.push(format!("job:{job_id}:{command}"));
+                        served.push(entry.path());
+                    }
+                    for path in served {
+                        if let Some(name) = path.file_name() {
+                            let _ = std::fs::rename(&path, sent_dir.join(name));
+                        }
+                    }
+                    let mut resp_body = String::from("ok");
+                    for line in job_lines {
+                        resp_body.push('\n');
+                        resp_body.push_str(&line);
+                    }
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                        resp_body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
                 } else {
                     let status = if valid_host_id(&host_id) && !auth.is_empty() {
                         "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -294,6 +357,16 @@ fn valid_host_id(host_id: &str) -> bool {
         && host_id
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+const MAX_JOBS_PER_POLL: usize = 10;
+
+fn valid_job_id(job_id: &str) -> bool {
+    !job_id.is_empty()
+        && job_id.len() <= 64
+        && job_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
 }
 
 fn valid_auth(auth: &str, expected: Option<&str>) -> bool {
@@ -376,6 +449,9 @@ fn clip(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    static C2_TOKEN_ENV: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     async fn post(port: u16, auth: &str, host: &str, body: &str) -> (u16, String) {
         let req = format!(
@@ -414,6 +490,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_collector_validates_host_and_auth_at_the_boundary() {
+        let _env = C2_TOKEN_ENV.lock().await;
         std::env::remove_var("LANTERN_C2_TOKEN");
         let (config, root) = collector_config("boundary");
         let (host, port) = beacon_collector(&config).await.unwrap();
@@ -713,5 +790,108 @@ mod tests {
         assert_eq!(jobs[0].id, job.id);
         assert!(jobs[0].options.is_none(), "the legacy row keeps null options");
         assert_eq!(jobs[0].status, QueueStatus::Done, "{:?}", jobs[0].error);
+    }
+
+    #[tokio::test]
+    async fn the_collector_serves_queued_jobs_and_files_their_results() {
+        let _env = C2_TOKEN_ENV.lock().await;
+        std::env::remove_var("LANTERN_C2_TOKEN");
+        let (config, root) = collector_config("jobs");
+        let (_, port) = beacon_collector(&config).await.unwrap();
+
+        let db = std::sync::Arc::new(Db::open(&config.paths.db()).unwrap());
+        let budget = std::sync::Arc::new(lantern_core::budget::Budget::new(
+            config.data_cap_bytes,
+            0,
+        ));
+        let scope = std::sync::Arc::new(
+            lantern_core::scope::Scope::parse("127.0.0.1, localhost").unwrap(),
+        );
+        let ctx = lantern_tools::ctx::ToolCtx::new(
+            std::sync::Arc::new(config.clone()),
+            db,
+            budget,
+            scope,
+            Some("beacon-jobs".into()),
+            false,
+        )
+        .unwrap();
+        let jobs = lantern_tools::tools::beacon::BeaconJobs;
+        use lantern_tools::Tool;
+        let out = jobs
+            .execute(
+                json!({
+                    "action": "queue",
+                    "host": "prod-web-01",
+                    "command": "whoami",
+                    "authorization": "ERO-2026-114"
+                }),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        let job_id = out
+            .data
+            .get("job_id")
+            .and_then(|v| v.as_str())
+            .unwrap()
+            .to_string();
+
+        let (status, resp) = post(
+            port,
+            "lntn-abcdef1234567890",
+            "prod-web-01",
+            "v hostname=prod-web-01",
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert!(
+            resp.contains(&format!("job:{job_id}:whoami")),
+            "the check-in response carries the queued job: {resp}"
+        );
+        let jobs_root = root.join("beacon_jobs").join("prod-web-01");
+        assert_eq!(
+            std::fs::read_dir(jobs_root.join("pending")).unwrap().count(),
+            0,
+            "served jobs leave the pending dir"
+        );
+        assert_eq!(std::fs::read_dir(jobs_root.join("sent")).unwrap().count(), 1);
+
+        let (status, _) = post(
+            port,
+            "lntn-abcdef1234567890",
+            "prod-web-01",
+            &format!("v hostname=prod-web-01\nresult:{job_id}:root"),
+        )
+        .await;
+        assert_eq!(status, 200);
+        let result_path = jobs_root.join("results").join(format!("{job_id}.txt"));
+        assert_eq!(
+            std::fs::read_to_string(&result_path).unwrap(),
+            "root",
+            "the reported result is filed under the job id"
+        );
+
+        let out = jobs
+            .execute(json!({"action": "list", "host": "prod-web-01"}), &ctx)
+            .await
+            .unwrap();
+        let results = out
+            .data
+            .get("results")
+            .and_then(|v| v.as_array())
+            .unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(
+            results[0].get("job_id").and_then(|v| v.as_str()),
+            Some(job_id.as_str())
+        );
+        assert_eq!(results[0].get("output").and_then(|v| v.as_str()), Some("root"));
+        let sent = out.data.get("sent").and_then(|v| v.as_array()).unwrap();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(
+            sent[0].get("job_id").and_then(|v| v.as_str()),
+            Some(job_id.as_str())
+        );
     }
 }

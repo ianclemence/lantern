@@ -122,6 +122,7 @@ impl Registry {
             Arc::new(crate::tools::beacon::BeaconDeploy),
             Arc::new(crate::tools::beacon::BeaconIngest),
             Arc::new(crate::tools::beacon::BeaconStatus),
+            Arc::new(crate::tools::beacon::BeaconJobs),
             Arc::new(crate::tools::phish::PhishCampaign),
             Arc::new(crate::tools::phish::PhishResults),
             Arc::new(crate::tools::llm_probe::LlmProbe),
@@ -158,6 +159,8 @@ impl Registry {
             Arc::new(crate::tools::web_probe::XxeProbe),
             Arc::new(crate::tools::catalogue_run::CatalogueRun),
             Arc::new(crate::tools::umber_finch::UmberFinch),
+            Arc::new(crate::tools::rea_tools::ReaAnalyze),
+            Arc::new(crate::tools::form_brute::FormBrute),
         ];
         tools.sort_by_key(|t| t.name());
 
