@@ -240,16 +240,11 @@ directly from SQLite without a model call, and `--dry-run` runs the full
 pipeline against a scripted provider, which makes the loop testable without
 incurring API costs.
 
-Measured hot paths and their before/after numbers are in
-[`docs/PERFORMANCE.md`](docs/PERFORMANCE.md); the invariants behind historical
-fixes and their property tests are in
-[`docs/INVARIANTS.md`](docs/INVARIANTS.md); the capability-to-tool mapping is
-in [`docs/CAPABILITY_MATRIX.md`](docs/CAPABILITY_MATRIX.md). Ready-to-use
-engagement prompts are in
-[`docs/PROMPT_LIBRARY.md`](docs/PROMPT_LIBRARY.md), and the chat command and
-key-routing map is in
-[`docs/CHAT_COMMANDS.md`](docs/CHAT_COMMANDS.md). `scripts/bench.sh` reproduces
-the measurements.
+The full manual — getting started, core concepts, every kill-chain stage, the
+TUI, fleet operations, and the architecture — lives in
+[`docs/README.md`](docs/README.md). Ready-to-use engagement prompts are in
+[`docs/COOKBOOK.md`](docs/COOKBOOK.md). `scripts/bench.sh` reproduces the
+measurements.
 
 ## Autonomous assessment
 
