@@ -163,6 +163,10 @@ impl Registry {
             Arc::new(crate::tools::form_brute::FormBrute),
             Arc::new(crate::tools::ntlm_spray::NtlmSpray),
             Arc::new(crate::tools::kerberos_enum::KerberosEnum),
+            Arc::new(crate::tools::ad_graph::AdGraph),
+            Arc::new(crate::tools::win_beacon::WinBeaconDeploy),
+            Arc::new(crate::tools::win_beacon::WinBeaconCredSurface),
+            Arc::new(crate::tools::phish_proxy::PhishProxy),
         ];
         tools.sort_by_key(|t| t.name());
 

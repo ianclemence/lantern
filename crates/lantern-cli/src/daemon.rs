@@ -894,4 +894,129 @@ mod tests {
             Some(job_id.as_str())
         );
     }
+
+    #[tokio::test]
+    async fn the_collector_serves_pivot_jobs_and_files_their_results() {
+        let _env = C2_TOKEN_ENV.lock().await;
+        std::env::remove_var("LANTERN_C2_TOKEN");
+        let (config, root) = collector_config("pivot");
+        let (_, port) = beacon_collector(&config).await.unwrap();
+
+        let db = std::sync::Arc::new(Db::open(&config.paths.db()).unwrap());
+        let budget = std::sync::Arc::new(lantern_core::budget::Budget::new(
+            config.data_cap_bytes,
+            0,
+        ));
+        let scope = std::sync::Arc::new(
+            lantern_core::scope::Scope::parse("127.0.0.1, localhost").unwrap(),
+        );
+        let ctx = lantern_tools::ctx::ToolCtx::new(
+            std::sync::Arc::new(config.clone()),
+            db,
+            budget,
+            scope,
+            Some("beacon-pivot".into()),
+            false,
+        )
+        .unwrap();
+        let pivot = lantern_tools::tools::beacon::BeaconPivot;
+        use lantern_tools::Tool;
+
+        let scan = pivot
+            .execute(
+                json!({
+                    "action": "internal-scan",
+                    "host": "prod-web-01",
+                    "authorization": "ERO-2026-114"
+                }),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        let scan_id = scan
+            .data
+            .get("job_id")
+            .and_then(|v| v.as_str())
+            .unwrap()
+            .to_string();
+        let relay = pivot
+            .execute(
+                json!({
+                    "action": "relay",
+                    "host": "prod-web-01",
+                    "listen_port": 8443,
+                    "target_host": "10.0.0.5",
+                    "target_port": 445,
+                    "authorization": "ERO-2026-114"
+                }),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        let relay_id = relay
+            .data
+            .get("job_id")
+            .and_then(|v| v.as_str())
+            .unwrap()
+            .to_string();
+
+        let (status, resp) = post(
+            port,
+            "lntn-abcdef1234567890",
+            "prod-web-01",
+            "v hostname=prod-web-01",
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert!(
+            resp.contains(&format!("job:{scan_id}:lantern-internal-scan")),
+            "the check-in response serves the named internal-scan job: {resp}"
+        );
+        assert!(
+            resp.contains(&format!("job:{relay_id}:relay 8443 10.0.0.5:445")),
+            "the check-in response serves the relay job: {resp}"
+        );
+
+        let (status, _) = post(
+            port,
+            "lntn-abcdef1234567890",
+            "prod-web-01",
+            &format!(
+                "v hostname=prod-web-01\nresult:{scan_id}:interface=10.0.0.100 open 10.0.0.5:445\nresult:{relay_id}:relay 127.0.0.1:8443 -> 10.0.0.5:445 started"
+            ),
+        )
+        .await;
+        assert_eq!(status, 200);
+
+        let jobs_root = root.join("beacon_jobs").join("prod-web-01");
+        assert_eq!(
+            std::fs::read_to_string(jobs_root.join("results").join(format!("{scan_id}.txt")))
+                .unwrap(),
+            "interface=10.0.0.100 open 10.0.0.5:445",
+            "the internal-scan result is filed under the job id"
+        );
+        assert_eq!(
+            std::fs::read_to_string(jobs_root.join("results").join(format!("{relay_id}.txt")))
+                .unwrap(),
+            "relay 127.0.0.1:8443 -> 10.0.0.5:445 started",
+            "the relay confirmation is filed under the job id"
+        );
+
+        let out = pivot
+            .execute(json!({"action": "list", "host": "prod-web-01"}), &ctx)
+            .await
+            .unwrap();
+        let results = out
+            .data
+            .get("results")
+            .and_then(|v| v.as_array())
+            .unwrap();
+        assert_eq!(results.len(), 2);
+        let ids: Vec<&str> = results
+            .iter()
+            .filter_map(|r| r.get("job_id").and_then(|v| v.as_str()))
+            .collect();
+        assert!(ids.contains(&scan_id.as_str()));
+        assert!(ids.contains(&relay_id.as_str()));
+    }
 }

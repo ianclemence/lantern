@@ -1,5 +1,6 @@
 
 
+pub mod ad_graph;
 pub mod api_schema;
 pub mod beacon;
 pub mod browser;
@@ -31,6 +32,7 @@ pub mod llm_probe;
 pub mod mcp_scan;
 pub mod plan;
 pub mod phish;
+pub mod phish_proxy;
 pub mod port_scan;
 pub mod protocol_probe;
 pub mod rea_tools;
@@ -138,3 +140,4 @@ pub(crate) fn test_ctx_scoped(scope: &str) -> ToolCtx {
     )
     .expect("ctx")
 }
+pub mod win_beacon;

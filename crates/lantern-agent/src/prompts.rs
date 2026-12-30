@@ -292,7 +292,7 @@ fn tools_catalog() -> &'static str {
      ssh_probe, smtp_probe, ldap_probe, rdp_probe, docker_probe, kubelet_probe. \
      Active validators (grant): sqli_probe, xss_probe, ssti_probe, idor_probe, \
      auth_compare, brute_force, llm_probe, cve_match, spoof_audit, phish_campaign, \
-     beacon_deploy, beacon_status, beacon_jobs, exploit_run, \n     form_brute, ntlm_spray, kerberos_enum. Browser: browser_open drives pages \
+     beacon_deploy, beacon_status, beacon_jobs, exploit_run, \n     form_brute, ntlm_spray, kerberos_enum, ad_graph, win_beacon_deploy, \n     win_beacon_cred_surface, phish_proxy. Browser: browser_open drives pages \
      by accessibility refs. Cloud/container: cloud_bucket_check, \
      container_expose_check. Host binaries (operator allowlist): nmap, nuclei, \
      nikto, sqlmap, hydra, msfconsole, john, gobuster, amass, testssl, \
