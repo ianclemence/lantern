@@ -14,6 +14,7 @@ pub mod container_expose;
 pub mod cve_match;
 pub mod delegate;
 pub mod dirb;
+pub mod exploit;
 pub mod dns;
 pub mod graphql_introspect;
 pub mod host;

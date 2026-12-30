@@ -34,6 +34,7 @@ pub struct Args {
     pub severity: Option<String>,
     pub impact: Option<String>,
     pub remediation: Option<String>,
+    pub banner: Option<Vec<String>>,
     pub max_requests: u32,
 }
 
@@ -168,6 +169,10 @@ fn tool_and_input(args: &Args) -> anyhow::Result<(&'static str, Value)> {
         "spoof" | "email-identity" | "dmarc" => (
             "spoof_audit",
             json!({"domain": host}),
+        ),
+        "cve" | "cves" => (
+            "cve_match",
+            json!({"text": args.banner.clone().unwrap_or_default()}),
         ),
         other => anyhow::bail!(
             "unknown probe kind `{other}` (http, http-request, tls, tls-versions, tcp, ports, subdomains, sqli, idor, postgres, mysql, redis, ssh, docker, kubelet, ldap, rdp, smtp, spoof)"

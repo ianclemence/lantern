@@ -259,6 +259,7 @@ enum Cmd {
         
         #[arg(long)]
         finding_title: Option<String>,
+        
         #[arg(long)]
         severity: Option<String>,
         #[arg(long)]
@@ -327,6 +328,9 @@ enum Cmd {
         
         #[arg(long)]
         remediation: Option<String>,
+        
+        #[arg(long, value_delimiter = ',')]
+        banner: Option<Vec<String>>,
         
         #[arg(long, default_value_t = 0)]
         max_requests: u32,
@@ -1029,6 +1033,7 @@ async fn real_main() -> anyhow::Result<()> {
             severity,
             impact,
             remediation,
+            banner,
             max_requests,
         } => {
             probe::run(
@@ -1055,6 +1060,8 @@ async fn real_main() -> anyhow::Result<()> {
                     severity,
                     impact,
                     remediation,
+                    banner,
+                    
                     max_requests,
                 },
             )
