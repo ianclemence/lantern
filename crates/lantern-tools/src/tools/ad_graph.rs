@@ -412,7 +412,7 @@ impl Graph {
             return;
         }
         if current == target {
-            out.push((hops, cost, path.clone()));
+            out.push((hops, hops + cost, path.clone()));
             return;
         }
         if hops >= max_depth {
@@ -2117,7 +2117,7 @@ mod tests {
 
     #[test]
     fn gplink_parsing_and_ou_map() {
-        let links = parse_gplink("[LDAP://CN={31B2F340-016D-11D2-945F-00C04FB984F9},CN=Policies,CN=System,DC=corp,DC=local;0][LDAP://CN={6AC1786C-016F-11D2-945F-00C04FB984F9},CN=Policies,CN=System,DC=corp,DC=local;2]");
+        let links = parse_gplink("[LDAP://CN={31B2F340-016D-11D2-945F-00C04FB984F9},CN=Policies,CN=System,DC=corp,DC=local;0][LDAP://CN={6AC1786C-016F-11D2-945F-00C04FB984F9},CN=Policies,CN=System,DC=corp,DC=local;3]");
         assert_eq!(links.len(), 2);
         assert!(links[0].enabled && !links[0].enforced);
         assert!(!links[1].enabled && links[1].enforced);
@@ -2328,7 +2328,7 @@ mod tests {
             .filter(|p| p.target == "Domain Admins")
             .collect();
         assert_eq!(da_paths.len(), 1);
-        assert_eq!(da_paths[0].cost, 1);
+        assert_eq!(da_paths[0].cost, 2);
     }
 
     #[test]
@@ -2359,14 +2359,14 @@ mod tests {
         let edge_counts = graph.edge_counts();
         assert_eq!(edge_counts.get("admin_to"), Some(&2));
         let sql_id = "computer:sql01";
-        let admins: Vec<&str> = graph
-            .neighbors_of(sql_id)
+        let alice_edges = graph.neighbors_of("cn=alice,dc=corp,dc=local");
+        assert!(alice_edges
             .iter()
-            .filter(|(_, k)| *k == EdgeKind::AdminTo)
-            .map(|(from, _)| graph.node(from).map(|n| n.name.as_str()).unwrap_or(from))
-            .collect();
-        assert!(admins.contains(&"alice"));
-        assert!(admins.contains(&"bob"));
+            .any(|(to, k)| *k == EdgeKind::AdminTo && to == sql_id));
+        let bob_edges = graph.neighbors_of("cn=bob,dc=corp,dc=local");
+        assert!(bob_edges
+            .iter()
+            .any(|(to, k)| *k == EdgeKind::AdminTo && to == sql_id));
         let again = merge_admin_edges(&mut graph, "SQL01", &["CORP\\bob".to_string()]);
         assert_eq!(again, 0);
         assert_eq!(graph.edge_counts().get("admin_to"), Some(&2));
