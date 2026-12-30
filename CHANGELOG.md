@@ -4,6 +4,59 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.8.1] - 2026-12-30
+
+### The live-fire release
+
+### Added
+
+- **logic_probe** (`logic_probe.rs`): the business-logic abuse probe — the
+  "ledger says 1 but the transfer was 52M" detector. Baseline transaction, then
+  the tamper matrix (numeric ±1/×10/0/negative, id swaps, enum substitution,
+  exact-replay double-spend), each followed by a display-path fetch comparing
+  what the server EXECUTED vs what the UI SHOWS. TRUST-BOUNDARY CONFIRMED
+  verdicts are evidence-bound; mutations gated behind confirm_action.
+- **Session replay on the exploit engine** (`exploit.rs`): import_cookies
+  feeds captured/authorized session cookies straight into probe runs — no
+  login, no MFA step; the generic-session-transact template drives
+  authenticated action POSTs under the same mutation gate.
+- **ad_graph** (`ad_graph.rs`): BloodHound-class Active Directory analysis in
+  pure Rust (ldap3) — users/groups/computers/trusts, kerberoastable +
+  AS-REP-roastable + unconstrained-delegation flags, BFS shortest paths to
+  Domain Admins, stub nodes so nesting survives caps.
+- **phish_proxy** (`phish_proxy.rs`): the MFA-riding reverse proxy — victim
+  completes the real login (MFA included) through the proxied page; the proxy
+  captures the session cookies that follow (values hashed by default, names +
+  expiry kept; raw tokens only behind store_tokens). Body URL rewriting, CSP/
+  XFO stripping, redirect relative-ization; every exchange evidence-captured.
+- **BeaconPivot** (`beacon.rs`): the inside view — named internal-recon jobs
+  (interfaces, routes, ARP, /24 ping sweep with TCP checks) and full-duplex
+  TCP relays that bring an internal service to the beacon host's loopback;
+  idempotent via pid files; live-verified byte-level.
+- **win_beacon** (`win_beacon.rs`): the Windows beacon — PowerShell check-in
+  on the same wire protocol, domain-role/AV/logon/listening-port inventory,
+  cmdkey/DPAPI/browser-store PRESENCE (never values), template-injection-safe
+  collector/token validation, scheduled-task persistence with uninstall.
+- **lantern-beacon** (new crate): the compiled std-only beacon binary — same
+  wire protocol as the shell beacons, job execution, file-spooled results,
+  systemd-user persistence, 463KB stripped release build.
+- **Lantern documentation** (`docs/`): the full manual in the Laravel voice —
+  getting started, core concepts, every kill-chain stage, the TUI, fleet,
+  architecture, tutorials — plus **docs/COOKBOOK.md**: 90+ prompts across 15
+  sections, one-liners to full engagements, every router behavior proven
+  against the live binary (possessive domains, bare words, questions).
+- **The prompt router**: possessive domains parse ("acme.co.tz's attack
+  surface"), and fleet/beacon/cookie prompts route.
+
+### Live-fire results (2026-12-30)
+
+Four third-world government systems, swept passively then campaigned:
+Ethiopia PMO (internal-IP redirect leak, spoofable identity), Malawi MoF
+(Drupal install.php exposed on production), Zimbabwe Treasury (self-signed
+localhost cert on 443), Bank of Botswana (hardened — honest negative). Every
+finding carries captured traffic; Zimbabwe's flow produced the first live
+executive HTML report.
+
 ## [0.8.0] - 2026-12-30
 
 ### The exploitation release
