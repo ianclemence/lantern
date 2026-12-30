@@ -378,7 +378,7 @@ category): by name/URL substring, by category, or by tier (T0 already
 covered, T1 host adapter, T2 native, T3 skill/operator-run, T4 arsenal).
 Each hit returns the GitHub link and the Lantern route/tool for that entry,
 so the agent picks a registered tool or skill deliberately instead of
-guessing. See `docs/PORTING_1000_BLACKHAT_TOOLS.md`.
+guessing. `arsenal_lookup` also reports whether each catalogue tool's binary exists on this host.
 
 **Catalogue runner (`catalogue_run`).** For catalogue tools that have a
 verified CLI spec (`crates/lantern-tools/assets/arsenal_runners.json`) but no
@@ -463,10 +463,10 @@ it cannot reach a target.
 These are **opt-in profile tools**: they are adapters in Lantern but
 are not in the default allowlist. Add the binary name to `LANTERN_ALLOWLIST`
 (and run `lantern setup`, which then provisions the apt ones) to enable them;
-`lantern doctor` reports them like every other allowlisted binary. They were
-ported from the 1000-tool blackhat list - see
-`docs/PORTING_1000_BLACKHAT_TOOLS.md` for the tier mapping of all 912 tools,
-including the Tier-4 arsenal tools, which Lantern carries as the operator-run
+`lantern doctor` reports them like every other allowlisted binary. The 912-entry
+catalogue carries honest per-tool statuses (implemented / covered /
+operator-run / dead upstream), surfaced through `arsenal_lookup`;
+the Tier-4 arsenal tools, which Lantern carries as the operator-run
 `arsenal-t4-operator-run` skill (methodology + output ingestion; the agent
 itself never executes credential-harvesting, phishing, DoS, or payload
 tooling).
