@@ -52,6 +52,133 @@ pub struct ToolCtx {
     pub installed_tools: Arc<Mutex<Vec<String>>>,
 
     pub provisioning: Arc<std::sync::atomic::AtomicBool>,
+
+    pub evasion: EvasionProfile,
+    pub ua_cursor: std::sync::atomic::AtomicUsize,
+    pub per_host_last_request:
+        Arc<Mutex<std::collections::HashMap<String, std::time::Instant>>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct EvasionProfile {
+    pub user_agents: Vec<String>,
+    pub rotate_ua: bool,
+    pub delay_ms: (u64, u64),
+    pub rate_per_host_per_sec: u32,
+}
+
+impl EvasionProfile {
+    pub fn lantern_default(user_agent: &str) -> Self {
+        Self {
+            user_agents: vec![user_agent.to_string()],
+            rotate_ua: false,
+            delay_ms: (0, 0),
+            rate_per_host_per_sec: 0,
+        }
+    }
+
+    pub fn browser_like() -> Self {
+        let mut user_agents = browser_user_agents();
+        user_agents.push(lantern_declared_ua());
+        Self {
+            user_agents,
+            rotate_ua: true,
+            delay_ms: (250, 500),
+            rate_per_host_per_sec: 0,
+        }
+    }
+
+    fn pacing_interval(&self) -> std::time::Duration {
+        let (base, jitter) = self.delay_ms;
+        let picked = if jitter > 0 {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.subsec_nanos() as u64)
+                .unwrap_or(0);
+            nanos % (jitter + 1)
+        } else {
+            0
+        };
+        let delay = base.saturating_add(picked);
+        let rate_floor = if self.rate_per_host_per_sec > 0 {
+            1000 / u64::from(self.rate_per_host_per_sec)
+        } else {
+            0
+        };
+        std::time::Duration::from_millis(delay.max(rate_floor))
+    }
+}
+
+fn lantern_declared_ua() -> String {
+    format!("lantern/{}", env!("CARGO_PKG_VERSION"))
+}
+
+fn browser_user_agents() -> Vec<String> {
+    vec![
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36".to_string(),
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36".to_string(),
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36".to_string(),
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0".to_string(),
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:134.0) Gecko/20100101 Firefox/134.0".to_string(),
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15".to_string(),
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0".to_string(),
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1".to_string(),
+    ]
+}
+
+fn evasion_from_json(raw: Option<&str>, default_ua: &str) -> EvasionProfile {
+    let Some(raw) = raw else {
+        return EvasionProfile::lantern_default(default_ua);
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
+        tracing::warn!("LANTERN_EVASION is not valid json; using the default evasion profile");
+        return EvasionProfile::lantern_default(default_ua);
+    };
+    let mut profile = EvasionProfile::lantern_default(default_ua);
+    match value.get("ua_pool").and_then(|v| v.as_str()) {
+        Some("browser") => {
+            profile.user_agents = browser_user_agents();
+            profile.rotate_ua = true;
+        }
+        Some("custom") => {
+            let pool: Vec<String> = value
+                .get("user_agents")
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|u| u.as_str().map(|s| s.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if pool.is_empty() {
+                tracing::warn!("LANTERN_EVASION ua_pool=custom without user_agents; keeping the lantern pool");
+            } else {
+                profile.user_agents = pool;
+                profile.rotate_ua = true;
+            }
+        }
+        Some(other) => {
+            tracing::warn!("unknown LANTERN_EVASION ua_pool {other}; keeping the lantern pool")
+        }
+        None => {}
+    }
+    if let Some(n) = value.get("delay_ms").and_then(|v| v.as_u64()) {
+        profile.delay_ms.0 = n;
+    }
+    if let Some(n) = value.get("jitter_ms").and_then(|v| v.as_u64()) {
+        profile.delay_ms.1 = n;
+    }
+    if let Some(n) = value.get("rate_per_host_per_sec").and_then(|v| v.as_u64()) {
+        profile.rate_per_host_per_sec = u32::try_from(n).unwrap_or(u32::MAX);
+    }
+    if let Some(b) = value.get("rotate_ua").and_then(|v| v.as_bool()) {
+        profile.rotate_ua = b;
+    }
+    profile
+}
+
+fn evasion_from_env(default_ua: &str) -> EvasionProfile {
+    evasion_from_json(std::env::var("LANTERN_EVASION").ok().as_deref(), default_ua)
 }
 
 fn target_ip(target: &str) -> Option<IpAddr> {
@@ -136,6 +263,7 @@ impl ToolCtx {
             .context("building diagnostic non-following http client")?;
 
         let embedder = embedder_from(&config.embed);
+        let evasion = evasion_from_env(&config.user_agent);
 
         Ok(Self {
             config,
@@ -163,7 +291,15 @@ impl ToolCtx {
             max_total_requests: std::sync::atomic::AtomicU32::new(0),
             installed_tools: Arc::new(Mutex::new(Vec::new())),
             provisioning: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            evasion,
+            ua_cursor: std::sync::atomic::AtomicUsize::new(0),
+            per_host_last_request: Arc::new(Mutex::new(std::collections::HashMap::new())),
         })
+    }
+
+    pub fn with_evasion(mut self, evasion: EvasionProfile) -> Self {
+        self.evasion = evasion;
+        self
     }
 
     pub fn installed_tools(&self) -> Vec<String> {
@@ -308,7 +444,7 @@ impl ToolCtx {
         Ok((host, resolved))
     }
 
-    fn note_host_request(&self, host: &str) -> anyhow::Result<()> {
+    pub fn note_host_request(&self, host: &str) -> anyhow::Result<()> {
         self.note_network_op()?;
         let max = self
             .max_requests_per_host
@@ -330,13 +466,53 @@ impl ToolCtx {
             .unwrap_or(lantern_core::canary::CanaryVerdict::NotConfigured)
     }
 
+    async fn pace_host(&self, host: &str) {
+        let interval = self.evasion.pacing_interval();
+        if interval.is_zero() {
+            self.per_host_last_request
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(host.to_string(), std::time::Instant::now());
+            return;
+        }
+        let wait = {
+            let last = self
+                .per_host_last_request
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            last.get(host)
+                .and_then(|t| interval.checked_sub(t.elapsed()))
+        };
+        if let Some(wait) = wait {
+            tokio::time::sleep(wait).await;
+        }
+        self.per_host_last_request
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(host.to_string(), std::time::Instant::now());
+    }
+
     pub async fn send_http(
         &self,
-        request: reqwest::Request,
+        mut request: reqwest::Request,
         follow: bool,
     ) -> anyhow::Result<HttpSend> {
         if let Some(host) = request.url().host_str() {
             self.note_host_request(host)?;
+            self.pace_host(host).await;
+        }
+        if self.evasion.rotate_ua && !self.evasion.user_agents.is_empty() {
+            let idx = self
+                .ua_cursor
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                % self.evasion.user_agents.len();
+            if let Some(ua) = self.evasion.user_agents.get(idx) {
+                if let Ok(value) = reqwest::header::HeaderValue::from_str(ua) {
+                    request
+                        .headers_mut()
+                        .insert(reqwest::header::USER_AGENT, value);
+                }
+            }
         }
         let clone = request.try_clone();
         let strict_client = if follow {
@@ -696,5 +872,140 @@ mod tests {
     fn input_file_guard() {
         assert!(require_input_file(Path::new("/nonexistent-xyz")).is_err());
         assert!(require_input_file(Path::new("/tmp")).is_err()); 
+    }
+
+    fn spawn_ua_collector(count: usize) -> (u16, std::sync::mpsc::Receiver<String>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for _ in 0..count {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 1024];
+                loop {
+                    match std::io::Read::read(&mut stream, &mut chunk) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            buf.extend_from_slice(&chunk[..n]);
+                            if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                                break;
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+                let text = String::from_utf8_lossy(&buf).to_string();
+                let ua = text
+                    .lines()
+                    .find(|l| l.to_ascii_lowercase().starts_with("user-agent: "))
+                    .and_then(|l| l.get(12..))
+                    .map(|v| v.trim().to_string())
+                    .unwrap_or_default();
+                tx.send(ua).unwrap();
+                let _ = std::io::Write::write_all(
+                    &mut stream,
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                );
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+            }
+        });
+        (port, rx)
+    }
+
+    async fn get(ctx: &ToolCtx, port: u16) {
+        let url = format!("http://127.0.0.1:{port}/");
+        let request = reqwest::Request::new(reqwest::Method::GET, url.parse().unwrap());
+        ctx.send_http(request, false).await.unwrap();
+    }
+
+    #[test]
+    fn default_evasion_profile_preserves_todays_behavior() {
+        let c = ctx();
+        assert_eq!(c.evasion.user_agents, vec![c.config.user_agent.clone()]);
+        assert!(!c.evasion.rotate_ua);
+        assert_eq!(c.evasion.delay_ms, (0, 0));
+        assert_eq!(c.evasion.rate_per_host_per_sec, 0);
+        assert_eq!(c.evasion.pacing_interval(), std::time::Duration::ZERO);
+    }
+
+    #[tokio::test]
+    async fn default_profile_sends_the_unchanged_lantern_user_agent() {
+        let c = ctx();
+        let (port, rx) = spawn_ua_collector(1);
+        get(&c, port).await;
+        let ua = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("captured user agent");
+        assert_eq!(ua, c.config.user_agent);
+    }
+
+    #[tokio::test]
+    async fn rotate_ua_varies_the_fingerprint_per_request() {
+        let c = ctx().with_evasion(EvasionProfile::browser_like());
+        let (port, rx) = spawn_ua_collector(2);
+        get(&c, port).await;
+        get(&c, port).await;
+        let first = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("first user agent");
+        let second = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("second user agent");
+        assert!(c.evasion.user_agents.contains(&first), "{first}");
+        assert!(c.evasion.user_agents.contains(&second), "{second}");
+        assert_ne!(first, second);
+    }
+
+    #[tokio::test]
+    async fn rate_shaping_spaces_rapid_requests_to_the_same_host() {
+        let c = ctx().with_evasion(EvasionProfile {
+            user_agents: vec!["lantern/test".into()],
+            rotate_ua: false,
+            delay_ms: (200, 0),
+            rate_per_host_per_sec: 0,
+        });
+        let (port, rx) = spawn_ua_collector(2);
+        get(&c, port).await;
+        let started = std::time::Instant::now();
+        get(&c, port).await;
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= std::time::Duration::from_millis(150),
+            "second request waited only {elapsed:?}"
+        );
+        let _ = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        let _ = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    }
+
+    #[test]
+    fn evasion_env_json_maps_to_a_profile() {
+        let d = EvasionProfile::lantern_default("lantern/x");
+        assert_eq!(
+            evasion_from_json(None, "lantern/x"),
+            EvasionProfile::lantern_default("lantern/x")
+        );
+        assert_eq!(
+            evasion_from_json(Some("not json"), "lantern/x"),
+            EvasionProfile::lantern_default("lantern/x")
+        );
+        assert_eq!(d.user_agents, vec!["lantern/x".to_string()]);
+        let p = evasion_from_json(
+            Some(r#"{"ua_pool":"browser","delay_ms":120,"jitter_ms":80}"#),
+            "lantern/x",
+        );
+        assert!(p.rotate_ua);
+        assert!(p.user_agents.len() > 1);
+        assert_eq!(p.delay_ms, (120, 80));
+        let p = evasion_from_json(Some(r#"{"ua_pool":"lantern"}"#), "lantern/x");
+        assert_eq!(p.user_agents, vec!["lantern/x".to_string()]);
+        let p = evasion_from_json(
+            Some(r#"{"ua_pool":"custom","user_agents":["a","b"]}"#),
+            "lantern/x",
+        );
+        assert!(p.rotate_ua);
+        assert_eq!(p.user_agents, vec!["a".to_string(), "b".to_string()]);
     }
 }

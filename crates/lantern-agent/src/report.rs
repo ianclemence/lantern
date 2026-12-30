@@ -51,7 +51,7 @@ fn is_app_layer_exchange(t: &TrafficEvidence) -> bool {
     true
 }
 
-fn attack_kind(title: &str, description: &str) -> &'static str {
+pub(crate) fn attack_kind(title: &str, description: &str) -> &'static str {
     let t = format!("{title} {description}").to_ascii_lowercase();
     if t.contains("debug")
         || t.contains("stack trace")
@@ -108,7 +108,7 @@ fn attack_impact_kind(kind: &str) -> &'static str {
 }
 
 
-fn causal_edge_kind(ak: &str, bk: &str) -> Option<&'static str> {
+pub(crate) fn causal_edge_kind(ak: &str, bk: &str) -> Option<&'static str> {
     match (ak, bk) {
         ("disclosure", "database") => {
             Some("the disclosure names a database/configuration surface that is separately exposed")
@@ -126,7 +126,7 @@ fn causal_edge_kind(ak: &str, bk: &str) -> Option<&'static str> {
     }
 }
 
-fn asset_host(asset: &str) -> String {
+pub(crate) fn asset_host(asset: &str) -> String {
     let after = asset.split("://").nth(1).unwrap_or(asset);
     let authority = after.split('/').next().unwrap_or(after);
     let authority = authority.rsplit('@').next().unwrap_or(authority);
@@ -737,6 +737,10 @@ pub fn write(config: &Config, db: &Db, flow_id: &str) -> anyhow::Result<PathBuf>
         std::fs::create_dir_all(parent)?;
     }
     std::fs::write(&path, text)?;
+    let html_path = path.with_extension("html");
+    if let Err(e) = crate::report_html::write_html(db, flow_id, &html_path) {
+        tracing::warn!(error = %e, "html executive report not written; markdown report is unaffected");
+    }
     Ok(path)
 }
 

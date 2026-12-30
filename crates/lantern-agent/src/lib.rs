@@ -11,6 +11,7 @@ pub mod memory_extract;
 pub mod prompts;
 pub mod provider;
 pub mod report;
+pub mod report_html;
 pub mod roles;
 pub mod router;
 pub mod runtime;

@@ -29,7 +29,7 @@ const MSV_AV_NB_DOMAIN_NAME: u16 = 2;
 const MSV_AV_TIMESTAMP: u16 = 7;
 const MSV_AV_EOL: u16 = 0;
 
-fn utf16le(s: &str) -> Vec<u8> {
+pub(crate) fn utf16le(s: &str) -> Vec<u8> {
     s.encode_utf16().flat_map(u16::to_le_bytes).collect()
 }
 
@@ -41,7 +41,7 @@ fn utf16le_to_string(bytes: &[u8]) -> String {
     String::from_utf16_lossy(&units)
 }
 
-fn base64_decode(s: &str) -> anyhow::Result<Vec<u8>> {
+pub(crate) fn base64_decode(s: &str) -> anyhow::Result<Vec<u8>> {
     fn val(c: u8) -> Option<u8> {
         match c {
             b'A'..=b'Z' => Some(c - b'A'),
@@ -217,10 +217,21 @@ fn nt_hash(password: &str) -> [u8; 16] {
     md4(&utf16le(password))
 }
 
-fn ntlmv2_hash(user: &str, domain: &str, password: &str) -> [u8; 16] {
-    let key = nt_hash(password);
+pub(crate) fn build_type1() -> Vec<u8> {
+    let mut msg = Vec::with_capacity(32);
+    msg.extend_from_slice(b"NTLMSSP\0");
+    msg.extend_from_slice(&1u32.to_le_bytes());
+    msg.extend_from_slice(&NEGOTIATE_FLAGS.to_le_bytes());
+    msg
+}
+
+pub(crate) fn ntlmv2_hash_with_key(user: &str, domain: &str, key: &[u8; 16]) -> [u8; 16] {
     let identity = utf16le(&format!("{}{}", user.to_uppercase(), domain));
-    hmac_md5(&key, &identity)
+    hmac_md5(key, &identity)
+}
+
+pub(crate) fn ntlmv2_hash(user: &str, domain: &str, password: &str) -> [u8; 16] {
+    ntlmv2_hash_with_key(user, domain, &nt_hash(password))
 }
 
 fn filetime_now() -> [u8; 8] {
@@ -263,14 +274,14 @@ fn av_pair_value<'a>(info: &'a [u8], id: u16) -> Option<&'a [u8]> {
     None
 }
 
-struct Type2Challenge {
-    challenge: [u8; 8],
-    target_name: Vec<u8>,
-    target_info: Vec<u8>,
-    timestamp: Option<[u8; 8]>,
+pub(crate) struct Type2Challenge {
+    pub(crate) challenge: [u8; 8],
+    pub(crate) target_name: Vec<u8>,
+    pub(crate) target_info: Vec<u8>,
+    pub(crate) timestamp: Option<[u8; 8]>,
 }
 
-fn parse_type2(raw: &[u8]) -> anyhow::Result<Type2Challenge> {
+pub(crate) fn parse_type2(raw: &[u8]) -> anyhow::Result<Type2Challenge> {
     if raw.len() < 32 || raw[..8] != *b"NTLMSSP\0" {
         anyhow::bail!("not an NTLM type-2 message ({} bytes)", raw.len());
     }
@@ -302,7 +313,7 @@ fn parse_type2(raw: &[u8]) -> anyhow::Result<Type2Challenge> {
     })
 }
 
-fn target_domain(t2: &Type2Challenge) -> Option<String> {
+pub(crate) fn target_domain(t2: &Type2Challenge) -> Option<String> {
     let raw = av_pair_value(&t2.target_info, MSV_AV_NB_DOMAIN_NAME)
         .map(|v| v.to_vec())
         .or_else(|| {
@@ -315,7 +326,7 @@ fn target_domain(t2: &Type2Challenge) -> Option<String> {
     raw.filter(|r| !r.is_empty()).map(|r| utf16le_to_string(&r))
 }
 
-fn build_client_blob(timestamp: Option<[u8; 8]>, target_info: &[u8], attempt: usize) -> Vec<u8> {
+pub(crate) fn build_client_blob(timestamp: Option<[u8; 8]>, target_info: &[u8], attempt: usize) -> Vec<u8> {
     let mut blob = Vec::with_capacity(48);
     blob.extend_from_slice(&[0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
     blob.extend_from_slice(&timestamp.unwrap_or_else(filetime_now));
@@ -334,15 +345,30 @@ fn build_client_blob(timestamp: Option<[u8; 8]>, target_info: &[u8], attempt: us
     blob
 }
 
-fn build_type3(
+pub(crate) fn build_type3(
     user: &str,
     domain: &str,
     password: &str,
     challenge: &[u8; 8],
     blob: &[u8],
 ) -> Vec<u8> {
-    let v2hash = ntlmv2_hash(user, domain, password);
-    let proof = hmac_md5(&v2hash, &[challenge.as_slice(), blob].concat());
+    build_type3_v2(
+        user,
+        domain,
+        &ntlmv2_hash(user, domain, password),
+        challenge,
+        blob,
+    )
+}
+
+pub(crate) fn build_type3_v2(
+    user: &str,
+    domain: &str,
+    v2hash: &[u8; 16],
+    challenge: &[u8; 8],
+    blob: &[u8],
+) -> Vec<u8> {
+    let proof = hmac_md5(v2hash, &[challenge.as_slice(), blob].concat());
     let nt_response = [proof.as_slice(), blob].concat();
     let lm_response = vec![0u8; 24];
     let domain_b = utf16le(domain);
@@ -378,7 +404,7 @@ fn build_type3(
     msg
 }
 
-fn extract_ntlm_challenge(headers: &reqwest::header::HeaderMap) -> Option<String> {
+pub(crate) fn extract_ntlm_challenge(headers: &reqwest::header::HeaderMap) -> Option<String> {
     for value in headers.get_all(reqwest::header::WWW_AUTHENTICATE) {
         let Ok(v) = value.to_str() else { continue };
         for part in v.split(',') {

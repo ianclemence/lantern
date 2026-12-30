@@ -1300,6 +1300,27 @@ impl Db {
         })
     }
 
+    pub fn memory_l0_for_flow(&self, flow_id: &str) -> Result<Vec<L0Row>> {
+        self.with(|c| {
+            let mut st = c.prepare(
+                "SELECT id, scope, flow_id, role, text, created_at
+                 FROM memory_l0 WHERE flow_id = ?1
+                 ORDER BY id ASC",
+            )?;
+            let rows = st.query_map(params![flow_id], |r| {
+                Ok(L0Row {
+                    id: r.get(0)?,
+                    scope: r.get(1)?,
+                    flow_id: r.get(2)?,
+                    role: r.get(3)?,
+                    text: r.get(4)?,
+                    created_at: r.get(5)?,
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
     pub fn memory_l0_count(&self, scope: &str) -> Result<i64> {
         self.with(|c| {
             Ok(c.query_row(

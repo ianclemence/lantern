@@ -8,6 +8,7 @@ mod doctor;
 mod engagement;
 mod eval;
 mod extras;
+mod fleet;
 mod hunt;
 mod markdown;
 mod misc;
@@ -462,6 +463,55 @@ enum Cmd {
         #[command(subcommand)]
         action: SessionCmd,
     },
+
+    Fleet {
+        #[command(subcommand)]
+        action: FleetCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum FleetCmd {
+    New {
+        name: String,
+
+        #[arg(long = "targets")]
+        targets: String,
+
+        #[arg(long)]
+        scope: String,
+
+        #[arg(long)]
+        offensive: bool,
+
+        #[arg(long)]
+        dry_run: bool,
+
+        #[arg(long, default_value_t = 2)]
+        workers: usize,
+
+        #[arg(long, default_value_t = 1)]
+        rounds: usize,
+
+        #[arg(long, default_value_t = 8)]
+        intent_turns: usize,
+
+        #[arg(long, default_value_t = 100)]
+        max_total_requests: u32,
+    },
+
+    Run {
+        name: String,
+
+        #[arg(long, default_value_t = 2)]
+        parallel: usize,
+    },
+
+    Status { name: String },
+
+    List,
+
+    Report { name: String },
 }
 
 #[derive(Subcommand)]
@@ -1216,6 +1266,38 @@ async fn real_main() -> anyhow::Result<()> {
             SessionCmd::Delete { id, yes } => extras::session_delete(&config, &id, yes)?,
             SessionCmd::Export { id, out } => extras::session_export(&config, &id, out)?,
         },
+        Cmd::Fleet { action } => match action {
+            FleetCmd::New {
+                name,
+                targets,
+                scope,
+                offensive,
+                dry_run,
+                workers,
+                rounds,
+                intent_turns,
+                max_total_requests,
+            } => {
+                fleet::new(
+                    &config,
+                    &name,
+                    &targets,
+                    &scope,
+                    fleet::NewOpts {
+                        offensive,
+                        dry_run,
+                        workers,
+                        rounds,
+                        intent_turns,
+                        max_total_requests,
+                    },
+                )?
+            }
+            FleetCmd::Run { name, parallel } => fleet::run(&config, &name, parallel).await?,
+            FleetCmd::Status { name } => fleet::status(&config, &name)?,
+            FleetCmd::List => fleet::list(&config)?,
+            FleetCmd::Report { name } => fleet::report(&config, &name)?,
+        },
         cmd => {
             match cmd {
                 Cmd::Probe { .. } => {
@@ -1428,7 +1510,8 @@ async fn real_main() -> anyhow::Result<()> {
                 | Cmd::Skills { .. }
                 | Cmd::Audit { .. }
                 | Cmd::State { .. }
-                | Cmd::Session { .. } => unreachable!("handled above"),
+                | Cmd::Session { .. }
+                | Cmd::Fleet { .. } => unreachable!("handled above"),
             }
         }
     }

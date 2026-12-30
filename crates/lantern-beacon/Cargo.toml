@@ -1,0 +1,15 @@
+[package]
+name = "lantern-beacon"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "lantern-beacon"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = "z"
+lto = true
+strip = true
+panic = "abort"
+codegen-units = 1
