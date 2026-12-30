@@ -269,6 +269,23 @@ fn save_spool(state_dir: &str, items: &[String]) {
     let _ = std::fs::write(spool_path(state_dir), items.join("\n"));
 }
 
+fn spool_after_checkin(
+    spooled: &[String],
+    executed: &[(String, String)],
+    acked: bool,
+) -> Vec<String> {
+    let mut out: Vec<String> = if acked {
+        Vec::new()
+    } else {
+        spooled.to_vec()
+    };
+    for (id, r) in executed {
+        out.retain(|x| !x.starts_with(&format!("result:{id}:")));
+        out.push(r.clone());
+    }
+    out
+}
+
 fn install_persistence(exe_path: &str) -> String {
     let unit_dir = format!("{}/.config/systemd/user", std::env::var("HOME").unwrap_or_else(|_| "/root".into()));
     let _ = std::fs::create_dir_all(&unit_dir);
@@ -949,24 +966,21 @@ fn loop_once_or_loop(keep_looping: bool) {
     let _ = apply_pending_update(&exe_path());
     let host_id = machine_id();
     loop {
+        let spooled: Vec<String> = load_spool(&state_dir).into();
         let mut body = inventory_lines(&token, &host_id).join("\n");
-        let spooled = load_spool(&state_dir);
         if !spooled.is_empty() {
             body.push('\n');
-            body.push_str(&spooled.iter().cloned().collect::<Vec<_>>().join("\n"));
+            body.push_str(&spooled.join("\n"));
         }
         if let Some(response) = http_post(&collector, "/ingest", &token, &host_id, &body) {
             let jobs = parse_jobs(&response);
-            let mut new_results: Vec<String> = spooled.iter().cloned().collect();
+            let mut executed: Vec<(String, String)> = Vec::new();
             for job in jobs.iter().take(10) {
                 let r = dispatch_job(job, &state_dir);
-                new_results.retain(|x| !x.starts_with(&format!("result:{}:", job.id)));
-                new_results.push(r);
+                executed.push((job.id.clone(), r));
             }
-            if response.contains("ok") {
-                new_results.clear();
-            }
-            let flat: Vec<String> = new_results.iter().cloned().collect();
+            let acked = response.contains("ok");
+            let flat = spool_after_checkin(&spooled, &executed, acked);
             save_spool(&state_dir, &flat);
             if RESTART.load(Ordering::Relaxed) {
                 std::process::exit(0);
@@ -1029,6 +1043,20 @@ mod tests {
         save_spool(&dir, &["result:a:x".into()]);
         assert_eq!(load_spool(&dir), vec!["result:a:x".to_string()]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ack_replaces_delivered_results_and_keeps_fresh_ones() {
+        let delivered = vec!["result:old:ps 1 init S".to_string()];
+        let fresh = vec![("new1".to_string(), "result:new1:pushed /tmp/x 4".to_string())];
+        let out = spool_after_checkin(&delivered, &fresh, true);
+        assert_eq!(out, vec!["result:new1:pushed /tmp/x 4"]);
+        let retry = spool_after_checkin(&delivered, &fresh, false);
+        assert_eq!(retry.len(), 2);
+        assert_eq!(retry[0], "result:old:ps 1 init S");
+        let dup = vec![("old".to_string(), "result:old:ps 2 kthreadd S".to_string())];
+        let replaced = spool_after_checkin(&delivered, &dup, false);
+        assert_eq!(replaced, vec!["result:old:ps 2 kthreadd S".to_string()]);
     }
 
     #[test]

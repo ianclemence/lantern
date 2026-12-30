@@ -86,6 +86,30 @@ keep a multi-worker run readable:
 - Scrolling up never yanks you back to the tail; follow re-engages only on
   your own actions (End, submitting a line, session switch).
 
+## The worker view
+
+A busy run streams several workers at once into one transcript. When you
+need to read a single worker's story, click its row in the **TEAM**
+sidebar — the transcript narrows to that worker's stream, marked with a
+`▸` on the sidebar row and a `▸ worker-owa-spray — esc=main` badge in the
+header. The stream renders exactly like the main transcript: same
+markdown, same tool rows with timing, same collapsing — only the filter
+differs.
+
+| Action | Result |
+|---|---|
+| click a TEAM row | enter that worker's stream |
+| click the same row again | return to the main transcript |
+| `Tab` | cycle to the next worker (or enter the first from the main view) |
+| `Esc` | return to the main transcript |
+
+Entering and leaving announces itself in the transcript as a system line
+(`viewing worker-owa-spray — Esc or click again returns to the main
+session`), so a recording of the session shows when you were reading a
+worker and when you were reading the room. The view is transient — it is
+a lens on the live transcript, not a separate session, and nothing you
+see there is filtered out of the flow record.
+
 ## Tool grouping and expansion
 
 `ctrl+o` expands grouped tool output — the accumulated results of collapsed
