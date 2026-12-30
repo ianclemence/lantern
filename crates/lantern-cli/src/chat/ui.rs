@@ -54,6 +54,8 @@ pub(crate) struct Ui {
 
     pub(crate) visible_rows: Vec<Vec<(u16, String)>>,
     pub(crate) last_transcript: Rect,
+    pub(crate) worker_view: Option<String>,
+    pub(crate) last_sidebar_rows: Vec<(Rect, String)>,
     pub(crate) dragging: bool,
     pub(crate) canary: Option<String>,
     pub(crate) test_accounts: Vec<String>,
@@ -163,6 +165,8 @@ impl Ui {
             last_click: None,
             visible_rows: Vec::new(),
             last_transcript: Rect::default(),
+            worker_view: None,
+            last_sidebar_rows: Vec::new(),
             dragging: false,
             canary: None,
             test_accounts: Vec::new(),

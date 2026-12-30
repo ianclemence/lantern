@@ -2387,3 +2387,87 @@ fn tool_call_delta_applies_fragment_once_and_tail_clips() {
         tools[0].text
     );
 }
+
+#[test]
+fn worker_view_filters_the_transcript_and_esc_returns() {
+    let mut ui = test_ui();
+    let mut a = Entry::new(Kind::Worker, "worker-a says: probing the mail plane");
+    a.meta.worker = Some("worker-a".into());
+    let mut b = Entry::new(Kind::Worker, "worker-b says: spraying the login form");
+    b.meta.worker = Some("worker-b".into());
+    ui.entries.push(a);
+    ui.entries.push(b);
+
+    ui.worker_view = Some("worker-b".into());
+    assert!(super::render::entry_in_view(&ui, &ui.entries[1]));
+    assert!(!super::render::entry_in_view(&ui, &ui.entries[0]));
+
+    ui.worker_view = None;
+    assert!(super::render::entry_in_view(&ui, &ui.entries[0]));
+    assert!(super::render::entry_in_view(&ui, &ui.entries[1]));
+}
+
+#[test]
+fn sidebar_click_switches_workers_and_second_click_returns() {
+    let mut ui = test_ui();
+    let mut a = Entry::new(Kind::Worker, "worker-alpha: scanning");
+    a.meta.worker = Some("worker-alpha".into());
+    let mut s = Entry::new(Kind::Assistant, "orchestrator here");
+    s.tag = Some("worker-alpha".into());
+    ui.entries.push(a);
+    ui.entries.push(s);
+    let row = Rect::new(100, 5, 18, 1);
+    ui.last_sidebar_rows = vec![(row, "worker-alpha".into())];
+
+    handle_click_mod(&mut ui, row.x, row.y, false);
+    assert_eq!(ui.worker_view.as_deref(), Some("worker-alpha"));
+    assert!(
+        ui.entries.iter().any(|e| e.text.contains("viewing worker-alpha")),
+        "{:?}",
+        ui.entries.iter().last().map(|e| &e.text)
+    );
+
+    handle_click_mod(&mut ui, row.x, row.y, false);
+    assert_eq!(ui.worker_view, None);
+}
+
+#[test]
+fn worker_view_render_only_shows_that_workers_entries() {
+    let mut ui = test_ui();
+    ui.entries.clear();
+    let mut a = Entry::new(Kind::Worker, "ALPHA-VIEW-MARKER");
+    a.meta.worker = Some("worker-alpha".into());
+    let mut b = Entry::new(Kind::Worker, "BETA-VIEW-MARKER");
+    b.meta.worker = Some("worker-beta".into());
+    ui.entries.push(a);
+    ui.entries.push(b);
+
+    ui.worker_view = Some("worker-alpha".into());
+    eprintln!("DBG worker_view={:?} entries={}", ui.worker_view, ui.entries.len());
+    let backend = TestBackend::new(120, 30);
+    let mut terminal = ratatui::Terminal::new(backend).unwrap();
+    terminal.draw(|f| super::render::draw(&mut ui, f)).unwrap();
+    let buf = terminal.backend().buffer();
+    let mut transcript_text = String::new();
+    for y in ui.last_transcript.y..ui.last_transcript.y + ui.last_transcript.height {
+        for x in ui.last_transcript.x..ui.last_transcript.x + ui.last_transcript.width {
+            let i = (y as usize) * (buf.area.width as usize) + (x as usize);
+            transcript_text.push_str(buf.content[i].symbol());
+        }
+    }
+    let mut header_text = String::new();
+    for header_row in 0..2usize {
+        for x in 0..buf.area.width as usize {
+            header_text.push_str(buf.content[header_row * (buf.area.width as usize) + x].symbol());
+        }
+    }
+    assert!(
+        transcript_text.contains("ALPHA-VIEW-MARKER"),
+        "transcript: {transcript_text}"
+    );
+    assert!(
+        !transcript_text.contains("BETA-VIEW-MARKER"),
+        "transcript: {transcript_text}"
+    );
+    assert!(header_text.contains("esc=main"), "header: {header_text}");
+}

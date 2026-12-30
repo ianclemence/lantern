@@ -1115,6 +1115,14 @@ pub(crate) fn handle_key(
         return Ok(false);
     }
 
+    if ui.worker_view.is_some() && key.code == KeyCode::Esc && !ui.palette_open() && ui.approval.is_none() {
+        ui.worker_view = None;
+        ui.scroll = 0;
+        ui.follow = true;
+        ui.push(Kind::System, "returned to the main session view");
+        return Ok(false);
+    }
+
     if let Some((sel, pending)) = ui.approval.take() {
         let mut sel = sel;
         match approval_key(&key.code, &mut sel) {
@@ -1520,12 +1528,29 @@ pub(crate) fn handle_key(
             }
             submit_instruction(ui, config, line, handle.clone());
         }
+        (KeyCode::Tab, true) if !ui.palette_open() && !ui.file_suggestion_open() => {
+            let team = super::render::team_rows(ui);
+            let names: Vec<String> = team.iter().map(|(_, _, _, r)| r.clone()).collect();
+            if names.is_empty() {
+                return Ok(false);
+            }
+            let next = match &ui.worker_view {
+                None => names[0].clone(),
+                Some(current) => {
+                    let idx = names.iter().position(|n| n == current).map(|i| (i + 1) % names.len()).unwrap_or(0);
+                    names[idx].clone()
+                }
+            };
+            ui.worker_view = Some(next.clone());
+            ui.scroll = 0;
+            ui.follow = true;
+            ui.push(Kind::System, format!("viewing {next} — Esc returns to the main session"));
+        }
         (KeyCode::Tab, _) => {
             if ui.file_suggestion_open() && ui.apply_file_suggestion() {
                 return Ok(false);
             }
-            if ui.palette_open() {
-                let query = ui.composer.text.clone();
+            if ui.palette_open() {                let query = ui.composer.text.clone();
                 let q = first_word(query.trim_start_matches('/'));
                 let items = palette_matches(q);
                 if !items.is_empty() {
@@ -2144,6 +2169,27 @@ fn open_url(url: &str) {
 pub(crate) fn handle_click_mod(ui: &mut Ui, column: u16, row: u16, shift: bool) {
     if ui.palette_open() {
         handle_palette_click(ui, column, row);
+        return;
+    }
+
+    let sidebar_hit = ui
+        .last_sidebar_rows
+        .iter()
+        .find(|(rect, _)| row >= rect.y && row < rect.y + rect.height)
+        .map(|(_, name)| name.clone());
+    if let Some(name) = sidebar_hit {
+        if ui.worker_view.as_deref() == Some(name.as_str()) {
+            ui.worker_view = None;
+            ui.push(Kind::System, "returned to the main session view");
+        } else {
+            ui.worker_view = Some(name.clone());
+            ui.scroll = 0;
+            ui.follow = true;
+            ui.push(
+                Kind::System,
+                format!("viewing {name} — Esc or click again returns to the main session"),
+            );
+        }
         return;
     }
 

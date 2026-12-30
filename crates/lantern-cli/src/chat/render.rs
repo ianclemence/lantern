@@ -235,6 +235,16 @@ fn draw_header(ui: &Ui, frame: &mut Frame, area: Rect, compact: bool) {
                     .add_modifier(Modifier::BOLD),
             ));
         }
+        if let Some(view) = &ui.worker_view {
+            spans.push(Span::styled(
+                format!(" ▸ {} ", clip(view, 22)),
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(AMBER)
+                    .add_modifier(Modifier::BOLD),
+            ));
+            spans.push(Span::styled(" esc=main ", Style::default().fg(MUTED)));
+        }
         if area.width < 54 {
             if let Some(target) = &ui.session.target {
                 spans.push(Span::styled(
@@ -258,6 +268,12 @@ fn draw_header(ui: &Ui, frame: &mut Frame, area: Rect, compact: bool) {
                     Style::default().fg(ACCENT),
                 ));
             }
+        }
+        if let Some(view) = &ui.worker_view {
+                spans.push(Span::styled(
+                format!("  ▸ {} — esc=main", clip(view, 24)),
+                Style::default().fg(AMBER).add_modifier(Modifier::BOLD),
+            ));
         }
         if let Some((secs, role, _)) = &running {
             spans.push(Span::styled(
@@ -316,6 +332,12 @@ fn draw_header(ui: &Ui, frame: &mut Frame, area: Rect, compact: bool) {
             Style::default().fg(AMBER),
         ),
     ];
+    if let Some(view) = &ui.worker_view {
+        left.push(Span::styled(
+            format!("  ▸ {} — esc=main", clip(view, 24)),
+            Style::default().fg(AMBER).add_modifier(Modifier::BOLD),
+        ));
+    }
     if ui.session_row.title != "Untitled" && area.width >= 150 {
         left.push(Span::styled("   ", Style::default()));
         left.push(Span::styled(
@@ -553,6 +575,17 @@ fn cache_total(cache: &WrapCache) -> usize {
         .sum()
 }
 
+pub(crate) fn entry_in_view(ui: &Ui, entry: &Entry) -> bool {
+    match &ui.worker_view {
+        None => true,
+        Some(w) => match (entry.kind, entry.tag.as_deref(), entry.meta.worker.as_deref()) {
+            (Kind::Assistant | Kind::Thinking, Some(tag), _) => tag == w,
+            (Kind::Worker | Kind::Tool, _, Some(mw)) => mw == w,
+            _ => false,
+        },
+    }
+}
+
 fn wrap_entries(ui: &Ui, width: usize, compact: bool, hashes: Vec<u64>) -> WrapCache {
     let width = width.max(12);
 
@@ -561,6 +594,11 @@ fn wrap_entries(ui: &Ui, width: usize, compact: bool, hashes: Vec<u64>) -> WrapC
     let mut pieces = Vec::with_capacity(ui.entries.len());
     let mut blank_after = Vec::with_capacity(ui.entries.len());
     for entry in &ui.entries {
+        if !entry_in_view(ui, entry) {
+            pieces.push(Vec::new());
+            blank_after.push(false);
+            continue;
+        }
         let entry_pieces = wrap_shown_entry(
             entry,
             ui.tools_expanded,
@@ -1203,19 +1241,24 @@ pub(crate) fn actor_label(tag: &str) -> String {
     .to_uppercase()
 }
 
-fn team_rows(ui: &Ui) -> Vec<(String, String, ratatui::style::Color)> {
-    let mut seen: Vec<(String, String, ratatui::style::Color)> = Vec::new();
+pub(crate) fn team_rows(ui: &Ui) -> Vec<(String, String, ratatui::style::Color, String)> {
+    let mut seen: Vec<(String, String, ratatui::style::Color, String)> = Vec::new();
     for e in ui.entries.iter().rev() {
-        let actor = match (e.kind, e.tag.as_deref(), e.meta.worker.as_deref()) {
-            (Kind::Assistant | Kind::Thinking, Some(tag), _) => actor_label(tag),
-            (Kind::Worker | Kind::Tool, _, Some(_w)) => e
-                .meta
-                .worker_label
-                .clone()
-                .unwrap_or_else(|| "worker".to_string()),
+        let (actor, raw) = match (e.kind, e.tag.as_deref(), e.meta.worker.as_deref()) {
+            (Kind::Assistant | Kind::Thinking, Some(tag), _) => {
+                (actor_label(tag), tag.to_string())
+            }
+            (Kind::Worker | Kind::Tool, _, Some(w)) => {
+                let label = e
+                    .meta
+                    .worker_label
+                    .clone()
+                    .unwrap_or_else(|| "worker".to_string());
+                (label, w.to_string())
+            }
             _ => continue,
         };
-        if seen.iter().any(|(a, _, _)| *a == actor) {
+        if seen.iter().any(|(a, _, _, _)| *a == actor) {
             continue;
         }
         let (state, color) = match e.status {
@@ -1224,7 +1267,7 @@ fn team_rows(ui: &Ui) -> Vec<(String, String, ratatui::style::Color)> {
             Status::Done => ("✓ done".to_string(), GREEN),
             Status::Idle => ("· idle".to_string(), MUTED),
         };
-        seen.push((actor, state, color));
+        seen.push((actor, state, color, raw));
         if seen.len() == 6 {
             break;
         }
@@ -1232,7 +1275,7 @@ fn team_rows(ui: &Ui) -> Vec<(String, String, ratatui::style::Color)> {
     seen
 }
 
-fn draw_sidebar(ui: &Ui, frame: &mut Frame, area: Rect) {
+fn draw_sidebar(ui: &mut Ui, frame: &mut Frame, area: Rect) {
     let block = panel("operation");
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -1328,11 +1371,22 @@ fn draw_sidebar(ui: &Ui, frame: &mut Frame, area: Rect) {
             Style::default().fg(MUTED),
         )));
     }
-    for (actor, state, color) in team {
+    let sidebar_top = inner.y + lines.len() as u16 + 1;
+    ui.last_sidebar_rows.clear();
+    for (actor, state, color, raw) in team {
+        let row_y = sidebar_top + ui.last_sidebar_rows.len() as u16;
+        let active = ui.worker_view.as_deref() == Some(raw.as_str());
+        let (marker, name_style) = if active {
+            ("▸", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))
+        } else {
+            (" ", Style::default().fg(TEXT))
+        };
         lines.push(Line::from(vec![
-            Span::styled(format!(" {actor:<10}"), Style::default().fg(TEXT)),
+            Span::styled(format!("{marker}{actor:<10}"), name_style),
             Span::styled(format!(" {state}"), Style::default().fg(color)),
         ]));
+        ui.last_sidebar_rows
+            .push((Rect::new(inner.x, row_y, inner.width, 1), raw));
     }
 
     section(&mut lines, "ACTIVITY");
