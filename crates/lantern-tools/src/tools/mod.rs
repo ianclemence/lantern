@@ -29,6 +29,7 @@ pub mod jwt;
 pub mod ntlm_spray;
 pub mod knowledge;
 pub mod llm_probe;
+pub mod logic_probe;
 pub mod lateral;
 pub mod mcp_scan;
 pub mod plan;

@@ -113,8 +113,9 @@ fn trim_token(raw: &str) -> &str {
 }
 
 fn strip_port(host: &str) -> &str {
+    let host = host.trim_end_matches("'s");
     if host.starts_with('[') {
-        
+
         return host
             .split(']')
             .next()

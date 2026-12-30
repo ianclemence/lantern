@@ -162,6 +162,7 @@ static ROLES: [Role; 6] = [
             "phish_proxy",
             "beacon_pivot",
             "lateral_exec",
+            "logic_probe",
             "cve_match",
             "mcp_scan",
             "dir_bruteforce",

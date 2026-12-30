@@ -125,6 +125,7 @@ impl Registry {
             Arc::new(crate::tools::beacon::BeaconJobs),
             Arc::new(crate::tools::beacon::BeaconPivot),
             Arc::new(crate::tools::lateral::LateralExec),
+            Arc::new(crate::tools::logic_probe::LogicProbe),
             Arc::new(crate::tools::phish::PhishCampaign),
             Arc::new(crate::tools::phish::PhishResults),
             Arc::new(crate::tools::llm_probe::LlmProbe),
