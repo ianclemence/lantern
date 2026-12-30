@@ -161,6 +161,8 @@ impl Registry {
             Arc::new(crate::tools::umber_finch::UmberFinch),
             Arc::new(crate::tools::rea_tools::ReaAnalyze),
             Arc::new(crate::tools::form_brute::FormBrute),
+            Arc::new(crate::tools::ntlm_spray::NtlmSpray),
+            Arc::new(crate::tools::kerberos_enum::KerberosEnum),
         ];
         tools.sort_by_key(|t| t.name());
 

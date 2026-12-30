@@ -322,11 +322,13 @@ fn build_client_blob(timestamp: Option<[u8; 8]>, target_info: &[u8], attempt: us
     blob.extend_from_slice(&client_nonce(attempt));
     blob.extend_from_slice(&[0x00, 0x00, 0x00, 0x00]);
     if target_info.is_empty() {
-        blob.extend_from_slice(&[0x00, 0x00, 0x00, 0x00]);
+        blob.extend_from_slice(&MSV_AV_EOL.to_le_bytes());
+        blob.extend_from_slice(&0u16.to_le_bytes());
     } else {
         blob.extend_from_slice(target_info);
         if target_info.len() < 4 || target_info[target_info.len() - 4..] != [0, 0, 0, 0] {
-            blob.extend_from_slice(&[0x00, 0x00, 0x00, 0x00]);
+            blob.extend_from_slice(&MSV_AV_EOL.to_le_bytes());
+            blob.extend_from_slice(&0u16.to_le_bytes());
         }
     }
     blob
@@ -645,6 +647,14 @@ mod tests {
     }
 
     #[test]
+    fn ntlmv2_hash_matches_independently_computed_vector() {
+        assert_eq!(
+            hex_short(&ntlmv2_hash("User", "Domain", "Password")),
+            "0c868a403bfd7a93a3001ef22ef02e3f"
+        );
+    }
+
+    #[test]
     fn hmac_md5_rfc2202_vector() {
         let d = hmac_md5(&[0x0bu8; 16], b"Hi There");
         assert_eq!(hex_short(&d), "9294727a3638bb1c13f48ef8158bfc9d");
@@ -933,8 +943,11 @@ mod tests {
         assert_eq!(&blob[8..16], &SERVER_TIMESTAMP);
         assert_eq!(blob[24..28], [0, 0, 0, 0]);
         assert_eq!(&blob[28..32], &[0, 0, 0, 0]);
+        let before = u64::from_le_bytes(filetime_now());
         let with_info = build_client_blob(None, &[1, 2, 3, 4, 5, 6], 1);
-        assert_eq!(&with_info[8..16], &filetime_now());
+        let after = u64::from_le_bytes(filetime_now());
+        let embedded = u64::from_le_bytes(with_info[8..16].try_into().unwrap());
+        assert!(embedded >= before && embedded <= after);
         assert_eq!(with_info[with_info.len() - 4..], [0, 0, 0, 0]);
     }
 }

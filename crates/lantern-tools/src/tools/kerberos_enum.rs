@@ -228,12 +228,15 @@ pub struct KerberosResult {
 
 pub fn classify_reply(reply: &[u8], user: &str, realm: &str) -> Option<KerberosResult> {
     let (outer, _) = der_read(reply)?;
-    let fields = der_children(outer.value);
+    let fields = match der_children(outer.value).into_iter().next() {
+        Some(inner) if inner.tag == 0x30 => der_children(inner.value),
+        _ => der_children(outer.value),
+    };
     match outer.tag {
         0x7E => {
             let code = fields
                 .iter()
-                .find(|f| f.tag == 0x86)
+                .find(|f| f.tag == 0xA6)
                 .and_then(|f| explicit_inner_int(f.value))
                 .unwrap_or(-1);
             Some(KerberosResult {
@@ -246,10 +249,13 @@ pub fn classify_reply(reply: &[u8], user: &str, realm: &str) -> Option<KerberosR
         }
         0x6B => {
             let enc_part = fields.iter().find(|f| f.tag == 0xA6)?.value;
-            let enc_fields = der_children(enc_part);
+            let enc_fields = match der_children(enc_part).into_iter().next() {
+                Some(inner) if inner.tag == 0x30 => der_children(inner.value),
+                _ => der_children(enc_part),
+            };
             let etype = enc_fields
                 .iter()
-                .find(|f| f.tag == 0x80)
+                .find(|f| f.tag == 0xA0)
                 .and_then(|f| explicit_inner_int(f.value))?;
             let cipher = enc_fields
                 .iter()
@@ -479,11 +485,10 @@ mod tests {
         let long = der_octet_string(&long_content);
         assert_eq!(&long[..4], &[0x04, 0x82, 0x01, 0x2C]);
         let as_req = build_as_req("alice", "EXAMPLE.COM", 7, "20270101000000Z", "20270101000000Z");
-        let expected: Vec<u8> = "6a81ad3081aaa003020105a10302010aa21830163014a103020102a20d040b3009a003020117a2020400a48183308180a00703050040000000a1123010a003020101a10930071b05616c696365a20d1b0b4558414d504c452e434f4da320301ea003020102a11730151b066b72627467741b0b4558414d504c452e434f4da511180f32303237303130313030303030305aa611180f32303237303130313030303030305aa703020107a8053003020117"
-            .to_string();
+        let expected = "6a81ad3081aaa003020105a10302010aa21830163014a103020102a20d040b3009a003020117a2020400a48183308180a00703050040000000a1123010a003020101a10930071b05616c696365a20d1b0b4558414d504c452e434f4da320301ea003020102a11730151b066b72627467741b0b4558414d504c452e434f4da511180f32303237303130313030303030305aa611180f32303237303130313030303030305aa703020107a8053003020117";
         assert_eq!(hex::encode(&as_req), expected);
         assert_eq!(generalized_time_from_unix(0), "19700101000000Z");
-        assert_eq!(generalized_time_from_unix(1_800_000_000), "20270115020000Z");
+        assert_eq!(generalized_time_from_unix(1_800_000_000), "20270115080000Z");
     }
 
     fn raw_err(code: u8) -> Vec<u8> {
@@ -546,9 +551,11 @@ mod tests {
 
     fn asreq_cname(request: &[u8]) -> Option<String> {
         let (outer, _) = der_read(request)?;
-        let fields = der_children(outer.value);
+        let inner = der_children(outer.value).into_iter().next()?;
+        let fields = der_children(inner.value);
         let req_body = fields.iter().find(|f| f.tag == 0xA4)?.value;
-        let body_fields = der_children(req_body);
+        let body_seq = der_children(req_body).into_iter().next()?;
+        let body_fields = der_children(body_seq.value);
         let cname = body_fields.iter().find(|f| f.tag == 0xA1)?.value;
         let principal = der_children(cname).first()?.value;
         let name_string = der_children(principal)
@@ -583,10 +590,10 @@ mod tests {
         addr
     }
 
-    async fn tool_ctx() -> ToolCtx {
+    async fn tool_ctx(label: &str) -> ToolCtx {
         let mut config = lantern_core::config::Config::load().unwrap();
         config.paths = lantern_core::config::Paths::new(
-            std::env::temp_dir().join(format!("lantern-kerberos-{}", std::process::id())),
+            std::env::temp_dir().join(format!("lantern-kerberos-{label}-{}", std::process::id())),
         );
         config.paths.ensure().unwrap();
         let config = std::sync::Arc::new(config);
@@ -601,7 +608,7 @@ mod tests {
 
     #[tokio::test]
     async fn enumerates_against_mock_kdc_over_udp() {
-        let ctx = tool_ctx().await;
+        let ctx = tool_ctx("mock").await;
         let kdc = spawn_mock_kdc().await;
         let tool = KerberosEnum;
         let out = tool
@@ -653,7 +660,7 @@ mod tests {
 
     #[tokio::test]
     async fn hard_caps_user_list_at_100() {
-        let ctx = tool_ctx().await;
+        let ctx = tool_ctx("caps").await;
         let kdc = spawn_mock_kdc().await;
         let users: Vec<String> = (0..150).map(|i| format!("user{i}")).collect();
         let tool = KerberosEnum;
