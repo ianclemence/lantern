@@ -1000,6 +1000,38 @@ pub(crate) fn worker_rules() -> String {
     .to_string()
 }
 
+fn domain_slug(title: &str) -> String {
+    let words: Vec<String> = title
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c
+            } else {
+                ' '
+            }
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .map(|w| w.to_string())
+        .collect();
+    let stop = ["the", "a", "an", "of", "and", "on", "for", "to", "with", "from", "which", "what", "are", "is", "any", "each", "in"];
+    let mut slug = String::new();
+    for w in &words {
+        if stop.contains(&w.as_str()) {
+            continue;
+        }
+        if !slug.is_empty() {
+            slug.push('-');
+        }
+        slug.push_str(w);
+        if slug.len() >= 24 {
+            break;
+        }
+    }
+    slug.chars().take(32).collect()
+}
+
 async fn run_worker(
     shared: &Shared<'_>,
     node: ExplorationNode,
@@ -1051,6 +1083,25 @@ async fn run_worker(
         .map(|(k, t)| format!("{k}: {t}"))
         .collect::<Vec<_>>()
         .join("\n");
+    let owned_domain = domain_slug(&node.title);
+    let sibling_domains: Vec<String> = shared
+        .agent
+        .db
+        .nodes_for_flow(shared.flow_id, Some("intent"), Some(NodeState::Open), 50)
+        .unwrap_or_default()
+        .iter()
+        .filter(|n| n.id != node.id)
+        .map(|n| domain_slug(&n.title))
+        .filter(|s| !s.is_empty())
+        .take(6)
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let sibling_domains = if sibling_domains.is_empty() {
+        "none right now".to_string()
+    } else {
+        sibling_domains.join(", ")
+    };
     let system = format!(
         "You execute exactly one intent in a scoped security assessment.\n\
          You report to the orchestrator through the shared graph: record_fact, \n\
@@ -1059,11 +1110,16 @@ async fn run_worker(
          Target: {target}\nScope: {scope}\nGoal: {goal}\nIntent: {intent}\n\
          Constraints:\n{constraints}\n\n\
          Rules:\n{rules}\
-         - Work only on this intent. The planner decides the next direction.{contract}",
+         - Work only on this intent. The planner decides the next direction.
+         - You OWN: {owned}
+         - Do NOT re-probe what siblings own: {siblings}. If your intent needs
+           their ground, read it from the graph instead of touching it.{contract}",
         target = shared.target,
         scope = shared.scope,
         goal = lantern_core::text_clip(&goal, 200),
         intent = node.title,
+        owned = owned_domain,
+        siblings = sibling_domains,
         constraints = if constraints.is_empty() {
             "none".to_string()
         } else {
@@ -2417,7 +2473,12 @@ pub async fn run(
             .into_iter()
             .enumerate()
             .map(|(i, node)| {
-                let worker = format!("worker-{}", i + 1);
+                let domain = domain_slug(&node.title);
+                let worker = if domain.is_empty() {
+                    format!("worker-{}", i + 1)
+                } else {
+                    format!("worker-{}", domain)
+                };
                 run_worker(&shared, node, worker)
             })
             .collect::<Vec<_>>();
