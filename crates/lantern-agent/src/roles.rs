@@ -160,6 +160,8 @@ static ROLES: [Role; 6] = [
             "win_beacon_deploy",
             "win_beacon_cred_surface",
             "phish_proxy",
+            "beacon_pivot",
+            "lateral_exec",
             "cve_match",
             "mcp_scan",
             "dir_bruteforce",

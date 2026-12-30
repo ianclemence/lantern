@@ -557,15 +557,13 @@ pub fn report(config: &Config, name: &str) -> Result<()> {
     let db = Db::open(&config.paths.db())?;
     let mut per_target: Vec<(String, Vec<Finding>)> = Vec::new();
     let mut identity: Vec<(String, String)> = Vec::new();
-    for t in &fleet.targets {
-        if let Some(flow) = &t.flow_id {
-            let findings = db.findings_for_flow(flow)?;
-            if !findings.is_empty() {
-                per_target.push((t.target.clone(), findings));
-            }
-            let rows = db.memory_l0_for_flow(flow)?;
-            identity.extend(spoof_verdicts(&rows));
-        }
+    for t in fleet.targets.iter().filter(|t| t.status == TargetStatus::Done) {
+        let Some(flow) = &t.flow_id else {
+            continue;
+        };
+        let findings = db.findings_for_flow(flow)?;
+        identity.extend(spoof_verdicts(&db.memory_l0_for_flow(flow)?));
+        per_target.push((t.target.clone(), findings));
     }
 
     let mut md = format!("# Fleet report: {}\n\n", fleet.name);
@@ -593,10 +591,14 @@ pub fn report(config: &Config, name: &str) -> Result<()> {
 
     md.push_str("## Findings by target\n\n");
     if per_target.is_empty() {
-        md.push_str("No findings recorded yet.\n\n");
+        md.push_str("No completed target has a flow yet.\n\n");
     }
     for (target, findings) in &per_target {
         md.push_str(&format!("### {target}\n\n"));
+        if findings.is_empty() {
+            md.push_str("No findings recorded yet.\n\n");
+            continue;
+        }
         for f in findings {
             md.push_str(&format!(
                 "- **[{}] {}** — asset `{}`\n",
@@ -639,7 +641,7 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&root);
         let mut c = Config::load().expect("config loads");
-        c.paths = lantern_core::config::Paths::new(root);
+        c.paths = lantern_core::config::Paths::new(root.clone());
         c.paths
             .set_published_reports(root.join("published-reports"));
         c
@@ -659,7 +661,7 @@ mod tests {
     #[test]
     fn fleet_json_round_trips() {
         let config = test_config("roundtrip");
-        fleet::new(
+        new(
             &config,
             "roundtrip",
             "a.com, b.com",
@@ -671,7 +673,8 @@ mod tests {
         assert_eq!(loaded.name, "roundtrip");
         assert_eq!(loaded.targets.len(), 2);
         assert_eq!(loaded.targets[0].target, "a.com");
-        assert_eq!(loaded.targets[0].scope, "*.a.com, a.com");
+        assert_eq!(loaded.targets[0].scope, "*.a.com");
+        assert_eq!(loaded.targets[1].scope, "a.com");
         assert_eq!(loaded.targets[0].status, TargetStatus::Queued);
         assert!(loaded.wave_opts.offensive);
         assert_eq!(loaded.wave_opts.max_total_requests, 100);
@@ -688,8 +691,8 @@ mod tests {
         assert!(safe_name("ok-name_1").is_ok());
         assert!(safe_name("../evil").is_err());
         assert!(safe_name("").is_err());
-        fleet::new(&config, "dup", "a.com", "a.com", opts()).unwrap();
-        assert!(fleet::new(&config, "dup", "b.com", "b.com", opts()).is_err());
+        new(&config, "dup", "a.com", "a.com", opts()).unwrap();
+        assert!(new(&config, "dup", "b.com", "b.com", opts()).is_err());
     }
 
     #[test]
@@ -859,14 +862,15 @@ mod tests {
         assert!(s.contains("One click from breach: a.com"), "{s}");
         assert!(s.contains("1 of 1 audited domain(s)"), "{s}");
 
-        let cold = executive_summary(&fleet, &per_target, &[]);
+        let mild = vec![("c.com".into(), vec![finding(3, Severity::Info, "Banner")])];
+        let cold = executive_summary(&fleet, &mild, &[]);
         assert!(cold.contains("No target is one click from breach"), "{cold}");
     }
 
     #[tokio::test]
     async fn dry_run_fleet_runs_end_to_end_and_reports() {
         let config = test_config("e2e");
-        fleet::new(
+        new(
             &config,
             "e2e",
             "127.0.0.1, 127.0.0.2, 127.0.0.3",
