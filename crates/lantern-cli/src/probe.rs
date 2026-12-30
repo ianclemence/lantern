@@ -174,6 +174,14 @@ fn tool_and_input(args: &Args) -> anyhow::Result<(&'static str, Value)> {
             "cve_match",
             json!({"text": args.banner.clone().unwrap_or_default()}),
         ),
+        "exploit" | "exploits" | "exploit-run" => (
+            "exploit_run",
+            json!({
+                "url": args.target,
+                "host": host,
+                "observations": args.banner.clone().unwrap_or_default(),
+            }),
+        ),
         other => anyhow::bail!(
             "unknown probe kind `{other}` (http, http-request, tls, tls-versions, tcp, ports, subdomains, sqli, idor, postgres, mysql, redis, ssh, docker, kubelet, ldap, rdp, smtp, spoof)"
         ),
