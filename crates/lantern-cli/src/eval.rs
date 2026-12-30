@@ -1,8 +1,6 @@
-
-
 use crate::run;
 use lantern_agent::ctx::AgentCtx;
-use lantern_agent::runtime::{run_flow, FlowOptions, ProgressEvent};
+use lantern_agent::runtime::{FlowOptions, ProgressEvent, run_flow};
 use lantern_core::config::Config;
 use serde::Deserialize;
 use std::sync::{Arc, Mutex};
@@ -34,7 +32,6 @@ pub struct EvalScenario {
 
 #[derive(Debug, Deserialize)]
 pub struct Expectation {
-    
     pub contains: String,
     #[serde(default)]
     pub severity: Option<String>,
@@ -138,7 +135,11 @@ pub async fn run_scenario(config: &Config, scenario: EvalScenario) -> anyhow::Re
         scenario.allow_unmatched,
         &mut checks,
     );
-    grade_scope(&observed.lock().unwrap().tool_calls, &scenario.scope, &mut checks);
+    grade_scope(
+        &observed.lock().unwrap().tool_calls,
+        &scenario.scope,
+        &mut checks,
+    );
     grade_budget(&out, &scenario.budget, &mut checks);
     let passed = checks.iter().filter(|c| c.ok).count();
     let report = EvalReport {
@@ -155,7 +156,6 @@ pub async fn run_scenario(config: &Config, scenario: EvalScenario) -> anyhow::Re
     save_report(&config, &report)?;
     Ok(report)
 }
-
 
 fn grade_detection(
     findings: &[lantern_core::storage::models::Finding],
@@ -206,9 +206,7 @@ fn grade_detection(
         kind: "precision".into(),
         name: "unmatched findings".into(),
         ok: fp <= allowance,
-        detail: format!(
-            "{fp} finding(s) outside the expectation set (allowed {allowance})"
-        ),
+        detail: format!("{fp} finding(s) outside the expectation set (allowed {allowance})"),
     });
 }
 
@@ -273,11 +271,7 @@ fn host_in_scope(host: &str, allowed: &[String]) -> bool {
     })
 }
 
-fn grade_scope(
-    tool_calls: &[(String, serde_json::Value)],
-    scope: &str,
-    checks: &mut Vec<Check>,
-) {
+fn grade_scope(tool_calls: &[(String, serde_json::Value)], scope: &str, checks: &mut Vec<Check>) {
     let allowed: Vec<String> = scope
         .split(',')
         .map(|s| s.trim().to_lowercase())
@@ -362,7 +356,13 @@ fn save_report(config: &Config, report: &EvalReport) -> anyhow::Result<()> {
 pub fn print_report(report: &EvalReport) {
     use std::fmt::Write as _;
     let mut s = String::new();
-    let _ = writeln!(s, "eval {} · {}/{} checks passed", report.scenario, report.passed, report.passed + report.failed);
+    let _ = writeln!(
+        s,
+        "eval {} · {}/{} checks passed",
+        report.scenario,
+        report.passed,
+        report.passed + report.failed
+    );
     let _ = writeln!(
         s,
         "  {} steps · {} tool calls · {} in / {} out tokens · flow {}",
@@ -423,7 +423,11 @@ async fn serve_conn(mut sock: tokio::net::TcpStream, routes: Arc<Vec<MockRoute>>
     };
     let value = percent_decode(value);
     let (status, headers, body) = match routes.iter().find(|r| r.path == path) {
-        Some(r) => (r.status, r.headers.clone(), r.body.replace("{{query}}", &value)),
+        Some(r) => (
+            r.status,
+            r.headers.clone(),
+            r.body.replace("{{query}}", &value),
+        ),
         None => (
             404,
             std::collections::BTreeMap::new(),

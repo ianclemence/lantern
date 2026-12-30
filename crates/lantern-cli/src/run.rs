@@ -1,14 +1,12 @@
-
-
-use lantern_agent::{run_flow, AgentCtx, FlowOptions, FlowOutcome, Footprint, RoleId};
-use lantern_core::budget::{dir_size, Budget};
+use lantern_agent::{AgentCtx, FlowOptions, FlowOutcome, Footprint, RoleId, run_flow};
+use lantern_core::budget::{Budget, dir_size};
 use lantern_core::config::Config;
 use lantern_core::retention;
 
 pub struct Args {
     pub target: String,
     pub scope: String,
-    
+
     pub resume_of: Option<String>,
     pub roles: Option<String>,
     pub offensive: bool,
@@ -27,13 +25,13 @@ pub struct Args {
     pub max_total_requests: u32,
     pub strict_evidence: bool,
     pub verify_findings: bool,
-    
+
     pub events: bool,
 }
 
 pub(crate) fn parse_roles(spec: Option<&str>) -> anyhow::Result<Vec<RoleId>> {
     let Some(spec) = spec else {
-        return Ok(Vec::new()); 
+        return Ok(Vec::new());
     };
     let mut out = Vec::new();
     for raw in spec.split(',') {
@@ -244,7 +242,7 @@ pub(crate) fn print_outcome(agent: &AgentCtx, out: &FlowOutcome) -> anyhow::Resu
 pub(crate) fn format_outcome(agent: &AgentCtx, out: &FlowOutcome) -> anyhow::Result<String> {
     let mut s = String::new();
     use std::fmt::Write as _;
-    
+
     let status = agent
         .db
         .get_flow(&out.flow_id)?
@@ -475,7 +473,7 @@ mod tests {
         assert!(!plain.contains('$'), "no price without a rate: {plain}");
 
         let priced = model_line(false, footprint(), Some((0.27, 1.10)));
-        
+
         assert!(priced.contains("$0.0220"), "{priced}");
     }
 

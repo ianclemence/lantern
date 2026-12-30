@@ -1,5 +1,3 @@
-
-
 mod ask;
 mod chat;
 mod daemon;
@@ -43,7 +41,6 @@ refused. Active testing (sqlmap, hydra, nuclei, msfconsole, and john) also requi
 --offensive, and every invocation is recorded in SQLite and in a trace file."
 )]
 struct Cli {
-    
     #[arg(short, long, action = clap::ArgAction::Count, global = true)]
     verbose: u8,
 
@@ -53,61 +50,59 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    
     Doctor,
-    
+
     Setup,
-    
+
     Run {
-        
         #[arg(long)]
         target: String,
-        
+
         #[arg(long)]
         scope: String,
-        
+
         #[arg(long)]
         roles: Option<String>,
 
         #[arg(long)]
         offensive: bool,
-        
+
         #[arg(long)]
         dry_run: bool,
-        
+
         #[arg(long)]
         steps: Option<usize>,
 
         #[arg(long)]
         interactive: bool,
-        
+
         #[arg(long)]
         autonomous: bool,
-        
+
         #[arg(long, default_value_t = 2)]
         workers: usize,
-        
+
         #[arg(long, default_value_t = 6)]
         rounds: usize,
-        
+
         #[arg(long, default_value_t = 8)]
         intent_turns: usize,
-        
+
         #[arg(long, default_value_t = 200)]
         noise_ms: u64,
-        
+
         #[arg(long)]
         canary: Option<String>,
-        
+
         #[arg(long = "test-account")]
         test_accounts: Vec<String>,
-        
+
         #[arg(long)]
         tenants: Vec<String>,
-        
+
         #[arg(long, default_value_t = 0)]
         max_requests_per_host: u32,
-        
+
         #[arg(long, default_value_t = 0)]
         max_total_requests: u32,
 
@@ -116,128 +111,123 @@ enum Cmd {
 
         #[arg(long)]
         verify_findings: bool,
-        
+
         #[arg(long)]
         events: bool,
     },
-    
+
     Resume {
-        
         flow: String,
     },
-    
+
     Chat {
-        
         #[arg(long)]
         session: Option<String>,
-        
+
         #[arg(long = "continue", short = 'c')]
         continue_session: bool,
-        
+
         #[arg(long)]
         target: Option<String>,
-        
+
         #[arg(long)]
         scope: Option<String>,
-        
+
         #[arg(long)]
         roles: Option<String>,
 
         #[arg(long)]
         offensive: bool,
-        
+
         #[arg(long)]
         dry_run: bool,
-        
+
         #[arg(long)]
         steps: Option<usize>,
-        
+
         #[arg(long)]
         canary: Option<String>,
-        
+
         #[arg(long = "test-account")]
         test_accounts: Vec<String>,
-        
+
         #[arg(long)]
         tenants: Vec<String>,
     },
-    
-    Graph { flow_id: String },
-    
+
+    Graph {
+        flow_id: String,
+    },
+
     Evidence {
         flow_id: String,
-        
+
         #[arg(long)]
         id: Option<i64>,
     },
-    
+
     Flows {
-        
         #[arg(long, default_value_t = 20)]
         limit: i64,
     },
-    
+
     Reports {
-        
         #[arg(long)]
         open: bool,
     },
-    
+
     Report {
         flow_id: String,
-        
+
         #[arg(long)]
         out: Option<PathBuf>,
     },
-    
+
     Delete {
         flow_id: String,
-        
+
         #[arg(long)]
         yes: bool,
     },
-    
+
     Tools,
-    
+
     Gc,
-    
+
     Queue {
         #[command(subcommand)]
         action: QueueCmd,
     },
 
     Daemon {
-        
         #[arg(long, default_value_t = 30)]
         interval: u64,
     },
 
     Update {
-        
         #[arg(long)]
         check: bool,
-        
+
         #[arg(long)]
         notes: bool,
-        
+
         #[arg(long)]
         dry_run: bool,
-        
+
         #[arg(long)]
         force: bool,
-        
+
         #[arg(long)]
         version: Option<String>,
     },
-    
+
     Version,
-    
+
     Status,
-    
+
     Verify,
-    
+
     Hunt {
-        
         class: String,
         #[arg(long)]
         target: String,
@@ -250,17 +240,16 @@ enum Cmd {
         #[arg(long)]
         steps: Option<usize>,
     },
-    
+
     Diagnose {
-        
         target: String,
-        
+
         #[arg(long)]
         scope: Option<String>,
-        
+
         #[arg(long)]
         finding_title: Option<String>,
-        
+
         #[arg(long)]
         severity: Option<String>,
         #[arg(long)]
@@ -268,132 +257,135 @@ enum Cmd {
         #[arg(long)]
         remediation: Option<String>,
     },
-    
+
     Probe {
-        
         kind: String,
-        
+
         target: String,
-        
+
         #[arg(long)]
         port: Option<u16>,
-        
+
         #[arg(long)]
         ports: Option<String>,
-        
+
         #[arg(long)]
         scope: Option<String>,
-        
+
         #[arg(long)]
         offensive: bool,
-        
+
         #[arg(long)]
         send: Option<String>,
-        
+
         #[arg(long)]
         path: Option<String>,
-        
+
         #[arg(long)]
         user: Option<String>,
-        
+
         #[arg(long)]
         database: Option<String>,
-        
+
         #[arg(long)]
         relay: bool,
-        
+
         #[arg(long)]
         implicit_tls: bool,
         #[arg(long)]
         mail_from: Option<String>,
         #[arg(long)]
         rcpt_to: Option<String>,
-        
+
         #[arg(long)]
         canary: Option<String>,
-        
+
         #[arg(long)]
         victim_cookie: Option<String>,
-        
+
         #[arg(long)]
         attacker_cookie: Option<String>,
-        
+
         #[arg(long)]
         finding_title: Option<String>,
-        
+
         #[arg(long)]
         severity: Option<String>,
-        
+
         #[arg(long)]
         impact: Option<String>,
-        
+
         #[arg(long)]
         remediation: Option<String>,
-        
+
         #[arg(long, value_delimiter = ',')]
         banner: Option<Vec<String>>,
-        
+
         #[arg(long, default_value_t = 0)]
         max_requests: u32,
     },
-    
+
     Triage {
         #[arg(long)]
         file: Option<PathBuf>,
     },
-    
+
     Surface {
         #[arg(long)]
         file: PathBuf,
     },
-    
+
     Diff {
         #[arg(long)]
         old: PathBuf,
         #[arg(long)]
         new: PathBuf,
     },
-    
-    Classify { asset: String },
-    
+
+    Classify {
+        asset: String,
+    },
+
     Engagement {
         #[command(subcommand)]
         action: EngagementCmd,
     },
-    
+
     Scope {
         #[command(subcommand)]
         action: ScopeCmd,
     },
-    
+
     Recon {
-        
         name: String,
-        
+
         #[arg(long)]
         manifest: PathBuf,
-        
+
         #[arg(long)]
         live: bool,
     },
-    
-    Draft { name: String },
-    
+
+    Draft {
+        name: String,
+    },
+
     VerifyFindings {
         #[arg(long)]
         file: PathBuf,
-        
+
         #[arg(long)]
         scope: Option<String>,
-        
+
         #[arg(long)]
         engagement: Option<String>,
     },
-    
-    Metrics { name: String },
-    
-    Eval {
 
+    Metrics {
+        name: String,
+    },
+
+    Eval {
         #[arg(long)]
         json: bool,
 
@@ -406,21 +398,25 @@ enum Cmd {
         #[arg(long)]
         dir: Option<String>,
     },
-    
+
     Trace {
         #[command(subcommand)]
         action: TraceCmd,
     },
-    
-    TokenScan { file: PathBuf },
-    
-    Chain { file: PathBuf },
-    
+
+    TokenScan {
+        file: PathBuf,
+    },
+
+    Chain {
+        file: PathBuf,
+    },
+
     Intel {
         #[command(subcommand)]
         action: IntelCmd,
     },
-    
+
     Autopilot {
         #[arg(long)]
         target: String,
@@ -433,32 +429,32 @@ enum Cmd {
         #[arg(long)]
         steps: Option<usize>,
     },
-    
+
     Model {
         #[command(subcommand)]
         action: Option<ModelCmd>,
     },
-    
+
     Memory {
         #[command(subcommand)]
         action: MemoryCmd,
     },
-    
+
     Skills {
         #[command(subcommand)]
         action: SkillsCmd,
     },
-    
+
     Audit {
         #[command(subcommand)]
         action: AuditCmd,
     },
-    
+
     State {
         #[command(subcommand)]
         action: StateCmd,
     },
-    
+
     Session {
         #[command(subcommand)]
         action: SessionCmd,
@@ -507,56 +503,57 @@ enum FleetCmd {
         parallel: usize,
     },
 
-    Status { name: String },
+    Status {
+        name: String,
+    },
 
     List,
 
-    Report { name: String },
+    Report {
+        name: String,
+    },
 }
 
 #[derive(Subcommand)]
 enum ModelCmd {
-    
     List {
-        
         provider: Option<String>,
-        
+
         #[arg(long)]
         refresh: bool,
     },
-    
-    Use { target: String },
-    
+
+    Use {
+        target: String,
+    },
+
     Effort {
-        
         level: Option<String>,
     },
 }
 
 #[derive(Subcommand)]
 enum MemoryCmd {
-    
     List {
         #[arg(long, default_value_t = 20)]
         limit: i64,
     },
-    
+
     Search {
         query: String,
-        
+
         #[arg(long, default_value = "global")]
         scope: String,
         #[arg(long, default_value_t = 10)]
         limit: i64,
     },
-    
+
     Stats,
-    
+
     Consolidate {
-        
         scope: String,
     },
-    
+
     Forget {
         scope: String,
         #[arg(long)]
@@ -566,13 +563,11 @@ enum MemoryCmd {
 
 #[derive(Subcommand)]
 enum SkillsCmd {
-    
     List {
-        
         #[arg(long)]
         files: bool,
     },
-    
+
     Show {
         name: String,
         #[arg(long)]
@@ -582,34 +577,33 @@ enum SkillsCmd {
 
 #[derive(Subcommand)]
 enum AuditCmd {
-    
     ValidateFindings { file: PathBuf },
-    
+
     ValidateLedger { file: PathBuf },
 }
 
 #[derive(Subcommand)]
 enum EngagementCmd {
-    
     Init {
         name: String,
-        
+
         #[arg(long)]
         scope: String,
     },
-    
+
     List,
-    
-    Show { name: String },
+
+    Show {
+        name: String,
+    },
 }
 
 #[derive(Subcommand)]
 enum ScopeCmd {
-    
     Import {
         #[arg(long)]
         file: PathBuf,
-        
+
         #[arg(long)]
         name: Option<String>,
     },
@@ -617,48 +611,52 @@ enum ScopeCmd {
 
 #[derive(Subcommand)]
 enum IntelCmd {
-    
     Program { program: String },
-    
+
     Duplicates { query: String },
 }
 
 #[derive(Subcommand)]
 enum TraceCmd {
-    
     Export {
         flow: String,
-        
+
         #[arg(long)]
         out: Option<PathBuf>,
     },
-    
-    Replay { flow: String },
+
+    Replay {
+        flow: String,
+    },
 }
 
 #[derive(Subcommand)]
 enum SessionCmd {
-    
     List {
         #[arg(long, default_value_t = 20)]
         limit: i64,
     },
-    
+
     New {
         #[arg(long)]
         title: Option<String>,
     },
-    
-    Show { id: String },
-    
-    Rename { id: String, title: String },
-    
+
+    Show {
+        id: String,
+    },
+
+    Rename {
+        id: String,
+        title: String,
+    },
+
     Delete {
         id: String,
         #[arg(long)]
         yes: bool,
     },
-    
+
     Export {
         id: String,
         #[arg(long)]
@@ -668,12 +666,11 @@ enum SessionCmd {
 
 #[derive(Subcommand)]
 enum StateCmd {
-    
     Export {
         #[arg(long)]
         out: Option<PathBuf>,
     },
-    
+
     Import {
         file: PathBuf,
         #[arg(long)]
@@ -683,7 +680,6 @@ enum StateCmd {
 
 #[derive(Subcommand)]
 enum QueueCmd {
-    
     Add {
         #[arg(long)]
         target: String,
@@ -710,19 +706,19 @@ enum QueueCmd {
         #[arg(long, default_value_t = 0)]
         max_total_requests: u32,
     },
-    
+
     List {
-        
         #[arg(long)]
         status: Option<String>,
     },
-    
-    Remove { id: i64 },
+
+    Remove {
+        id: i64,
+    },
 }
 
 #[tokio::main]
 async fn main() {
-
     #[cfg(unix)]
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
@@ -938,7 +934,7 @@ async fn real_main() -> anyhow::Result<()> {
     }
 
     let mut config = Config::load().context("loading configuration")?;
-    
+
     prefs::apply(&mut config);
     config.init_dirs().context("creating the data root")?;
 
@@ -947,7 +943,7 @@ async fn real_main() -> anyhow::Result<()> {
         (None, Some(c)) => !matches!(c.cmd, None | Some(Cmd::Chat { .. })),
         (None, None) => true,
     };
-    
+
     let _log =
         lantern_core::logging::init_with(&config, console_logs).context("initialising logging")?;
 
@@ -979,7 +975,6 @@ async fn real_main() -> anyhow::Result<()> {
     let cli = cli.expect("not prompt-first, so clap ran");
 
     let Some(command) = cli.cmd else {
-        
         return chat::run(
             config,
             chat::Args {
@@ -1111,7 +1106,7 @@ async fn real_main() -> anyhow::Result<()> {
                     impact,
                     remediation,
                     banner,
-                    
+
                     max_requests,
                 },
             )
@@ -1277,243 +1272,237 @@ async fn real_main() -> anyhow::Result<()> {
                 rounds,
                 intent_turns,
                 max_total_requests,
-            } => {
-                fleet::new(
-                    &config,
-                    &name,
-                    &targets,
-                    &scope,
-                    fleet::NewOpts {
-                        offensive,
-                        dry_run,
-                        workers,
-                        rounds,
-                        intent_turns,
-                        max_total_requests,
-                    },
-                )?
-            }
+            } => fleet::new(
+                &config,
+                &name,
+                &targets,
+                &scope,
+                fleet::NewOpts {
+                    offensive,
+                    dry_run,
+                    workers,
+                    rounds,
+                    intent_turns,
+                    max_total_requests,
+                },
+            )?,
             FleetCmd::Run { name, parallel } => fleet::run(&config, &name, parallel).await?,
             FleetCmd::Status { name } => fleet::status(&config, &name)?,
             FleetCmd::List => fleet::list(&config)?,
             FleetCmd::Report { name } => fleet::report(&config, &name)?,
         },
-        cmd => {
-            match cmd {
-                Cmd::Probe { .. } => {
-                    unreachable!("probe is dispatched before the fallback match")
-                }
-                Cmd::Diagnose { .. } => {
-                    unreachable!("diagnose is dispatched before the fallback match")
-                }
-                Cmd::Resume { flow } => {
-                    let db = lantern_core::storage::Db::open(&config.paths.db())?;
-                    let stored = db
-                        .get_flow(&flow)?
-                        .ok_or_else(|| anyhow::anyhow!("no such flow `{flow}`"))?;
-                    let opt = &stored.options;
-                    let flag = |key: &str| opt.get(key).and_then(|v| v.as_bool()).unwrap_or(false);
-                    let num = |key: &str, default: u64| {
-                        opt.get(key).and_then(|v| v.as_u64()).unwrap_or(default)
-                    };
-                    let offensive = flag("offensive");
-                    let dry_run = flag("dry_run");
-                    config.offensive = config.offensive || offensive;
-                    run::run(
-                        config,
-                        run::Args {
-                            target: stored.target.clone(),
-                            scope: stored.scope.clone(),
-                            resume_of: Some(flow.clone()),
-                            roles: None,
-                            offensive,
-                            dry_run,
-                            steps: None,
-                            interactive: false,
-                            autonomous: flag("autonomous"),
-                            workers: num("workers", 2) as usize,
-                            rounds: num("rounds", 6) as usize,
-                            intent_turns: num("intent_turns", 8) as usize,
-                            noise_ms: num("noise_ms", 200),
-                            canary: None,
-                            test_accounts: Vec::new(),
-                            tenants: Vec::new(),
-                            max_requests_per_host: 0,
-                            max_total_requests: 0,
-                            strict_evidence: flag("strict_evidence"),
-                            verify_findings: flag("verify_findings"),
-                            events: false,
-                        },
-                    )
-                    .await?;
-                }
-                Cmd::Run {
-                    target,
-                    scope,
-                    roles,
-                    offensive,
-                    dry_run,
-                    steps,
-                    interactive,
-                    autonomous,
-                    workers,
-                    rounds,
-                    intent_turns,
-                    noise_ms,
-                    canary,
-                    test_accounts,
-                    tenants,
-                    max_requests_per_host,
-                    max_total_requests,
-                    strict_evidence,
-                    verify_findings,
-                    events,
-                } => {
-                    config.offensive = config.offensive || offensive;
-                    run::run(
-                        config,
-                        run::Args {
-                            target,
-                            scope,
-                            resume_of: None,
-                            roles,
-                            offensive,
-                            dry_run,
-                            steps,
-                            interactive,
-                            autonomous,
-                            workers,
-                            rounds,
-                            intent_turns,
-                            noise_ms,
-                            canary,
-                            test_accounts,
-                            tenants,
-                            max_requests_per_host,
-                            max_total_requests,
-                            strict_evidence,
-                            verify_findings,
-                            events,
-                        },
-                    )
-                    .await?;
-                }
+        cmd => match cmd {
+            Cmd::Probe { .. } => {
+                unreachable!("probe is dispatched before the fallback match")
+            }
+            Cmd::Diagnose { .. } => {
+                unreachable!("diagnose is dispatched before the fallback match")
+            }
+            Cmd::Resume { flow } => {
+                let db = lantern_core::storage::Db::open(&config.paths.db())?;
+                let stored = db
+                    .get_flow(&flow)?
+                    .ok_or_else(|| anyhow::anyhow!("no such flow `{flow}`"))?;
+                let opt = &stored.options;
+                let flag = |key: &str| opt.get(key).and_then(|v| v.as_bool()).unwrap_or(false);
+                let num = |key: &str, default: u64| {
+                    opt.get(key).and_then(|v| v.as_u64()).unwrap_or(default)
+                };
+                let offensive = flag("offensive");
+                let dry_run = flag("dry_run");
+                config.offensive = config.offensive || offensive;
+                run::run(
+                    config,
+                    run::Args {
+                        target: stored.target.clone(),
+                        scope: stored.scope.clone(),
+                        resume_of: Some(flow.clone()),
+                        roles: None,
+                        offensive,
+                        dry_run,
+                        steps: None,
+                        interactive: false,
+                        autonomous: flag("autonomous"),
+                        workers: num("workers", 2) as usize,
+                        rounds: num("rounds", 6) as usize,
+                        intent_turns: num("intent_turns", 8) as usize,
+                        noise_ms: num("noise_ms", 200),
+                        canary: None,
+                        test_accounts: Vec::new(),
+                        tenants: Vec::new(),
+                        max_requests_per_host: 0,
+                        max_total_requests: 0,
+                        strict_evidence: flag("strict_evidence"),
+                        verify_findings: flag("verify_findings"),
+                        events: false,
+                    },
+                )
+                .await?;
+            }
+            Cmd::Run {
+                target,
+                scope,
+                roles,
+                offensive,
+                dry_run,
+                steps,
+                interactive,
+                autonomous,
+                workers,
+                rounds,
+                intent_turns,
+                noise_ms,
+                canary,
+                test_accounts,
+                tenants,
+                max_requests_per_host,
+                max_total_requests,
+                strict_evidence,
+                verify_findings,
+                events,
+            } => {
+                config.offensive = config.offensive || offensive;
+                run::run(
+                    config,
+                    run::Args {
+                        target,
+                        scope,
+                        resume_of: None,
+                        roles,
+                        offensive,
+                        dry_run,
+                        steps,
+                        interactive,
+                        autonomous,
+                        workers,
+                        rounds,
+                        intent_turns,
+                        noise_ms,
+                        canary,
+                        test_accounts,
+                        tenants,
+                        max_requests_per_host,
+                        max_total_requests,
+                        strict_evidence,
+                        verify_findings,
+                        events,
+                    },
+                )
+                .await?;
+            }
 
-                Cmd::Setup => {
-                    retention::check_floor(&config)?;
-                    setup::run(config).await?
-                }
-                Cmd::Chat {
-                    session,
-                    continue_session,
-                    target,
-                    scope,
-                    roles,
-                    offensive,
-                    dry_run,
-                    steps,
-                    canary,
-                    test_accounts,
-                    tenants,
-                } => {
-                    config.offensive = config.offensive || offensive;
-                    chat::run(
-                        config,
-                        chat::Args {
-                            session,
-                            continue_session,
-                            target,
-                            scope,
-                            roles,
-                            offensive,
-                            dry_run,
-                            steps,
-                            canary,
-                            test_accounts,
-                            tenants,
-                        },
-                    )
-                    .await?;
-                }
-                Cmd::Graph { flow_id } => misc::graph(&config, &flow_id)?,
-                Cmd::Evidence { flow_id, id } => misc::evidence(&config, &flow_id, id)?,
-                Cmd::Flows { limit } => misc::flows(&config, limit)?,
-                Cmd::Reports { open } => misc::reports(&config, open)?,
-                Cmd::Report { flow_id, out } => misc::report(&config, &flow_id, out)?,
-                Cmd::Delete { flow_id, yes } => {
-                    println!("{}", misc::delete_flow(&config, &flow_id, yes)?)
-                }
-                Cmd::Trace { action } => match action {
-                    TraceCmd::Export { flow, out } => trace::export(&config, &flow, out)?,
-                    TraceCmd::Replay { flow } => trace::replay(&config, &flow)?,
-                },
-                Cmd::Tools => misc::tools(&config)?,
-                Cmd::Queue { action } => match action {
-                    QueueCmd::Add {
+            Cmd::Setup => {
+                retention::check_floor(&config)?;
+                setup::run(config).await?
+            }
+            Cmd::Chat {
+                session,
+                continue_session,
+                target,
+                scope,
+                roles,
+                offensive,
+                dry_run,
+                steps,
+                canary,
+                test_accounts,
+                tenants,
+            } => {
+                config.offensive = config.offensive || offensive;
+                chat::run(
+                    config,
+                    chat::Args {
+                        session,
+                        continue_session,
                         target,
                         scope,
                         roles,
                         offensive,
                         dry_run,
                         steps,
-                        autonomous,
-                        workers,
-                        rounds,
-                        intent_turns,
-                        max_requests_per_host,
-                        max_total_requests,
-                    } => {
-                        daemon::queue_add(
-                            &config,
-                            target,
-                            scope,
-                            roles,
-                            offensive,
-                            dry_run,
-                            steps,
-                            autonomous,
-                            workers,
-                            rounds,
-                            intent_turns,
-                            max_requests_per_host,
-                            max_total_requests,
-                        )?
-                    }
-                    QueueCmd::List { status } => daemon::queue_list(&config, status)?,
-                    QueueCmd::Remove { id } => daemon::queue_remove(&config, id)?,
-                },
-                Cmd::Daemon { interval } => daemon::run_daemon(config, interval).await?,
-                Cmd::Doctor
-                | Cmd::Gc
-                | Cmd::Update { .. }
-                | Cmd::Version
-                | Cmd::Status
-                | Cmd::Verify
-                | Cmd::Hunt { .. }
-                | Cmd::Triage { .. }
-                | Cmd::Surface { .. }
-                | Cmd::Diff { .. }
-                | Cmd::Classify { .. }
-                | Cmd::Engagement { .. }
-                | Cmd::Scope { .. }
-                | Cmd::Recon { .. }
-                | Cmd::Draft { .. }
-                | Cmd::VerifyFindings { .. }
-                | Cmd::Metrics { .. }
-                | Cmd::Eval { .. }
-                | Cmd::TokenScan { .. }
-                | Cmd::Chain { .. }
-                | Cmd::Intel { .. }
-                | Cmd::Autopilot { .. }
-                | Cmd::Model { .. }
-                | Cmd::Memory { .. }
-                | Cmd::Skills { .. }
-                | Cmd::Audit { .. }
-                | Cmd::State { .. }
-                | Cmd::Session { .. }
-                | Cmd::Fleet { .. } => unreachable!("handled above"),
+                        canary,
+                        test_accounts,
+                        tenants,
+                    },
+                )
+                .await?;
             }
-        }
+            Cmd::Graph { flow_id } => misc::graph(&config, &flow_id)?,
+            Cmd::Evidence { flow_id, id } => misc::evidence(&config, &flow_id, id)?,
+            Cmd::Flows { limit } => misc::flows(&config, limit)?,
+            Cmd::Reports { open } => misc::reports(&config, open)?,
+            Cmd::Report { flow_id, out } => misc::report(&config, &flow_id, out)?,
+            Cmd::Delete { flow_id, yes } => {
+                println!("{}", misc::delete_flow(&config, &flow_id, yes)?)
+            }
+            Cmd::Trace { action } => match action {
+                TraceCmd::Export { flow, out } => trace::export(&config, &flow, out)?,
+                TraceCmd::Replay { flow } => trace::replay(&config, &flow)?,
+            },
+            Cmd::Tools => misc::tools(&config)?,
+            Cmd::Queue { action } => match action {
+                QueueCmd::Add {
+                    target,
+                    scope,
+                    roles,
+                    offensive,
+                    dry_run,
+                    steps,
+                    autonomous,
+                    workers,
+                    rounds,
+                    intent_turns,
+                    max_requests_per_host,
+                    max_total_requests,
+                } => daemon::queue_add(
+                    &config,
+                    target,
+                    scope,
+                    roles,
+                    offensive,
+                    dry_run,
+                    steps,
+                    autonomous,
+                    workers,
+                    rounds,
+                    intent_turns,
+                    max_requests_per_host,
+                    max_total_requests,
+                )?,
+                QueueCmd::List { status } => daemon::queue_list(&config, status)?,
+                QueueCmd::Remove { id } => daemon::queue_remove(&config, id)?,
+            },
+            Cmd::Daemon { interval } => daemon::run_daemon(config, interval).await?,
+            Cmd::Doctor
+            | Cmd::Gc
+            | Cmd::Update { .. }
+            | Cmd::Version
+            | Cmd::Status
+            | Cmd::Verify
+            | Cmd::Hunt { .. }
+            | Cmd::Triage { .. }
+            | Cmd::Surface { .. }
+            | Cmd::Diff { .. }
+            | Cmd::Classify { .. }
+            | Cmd::Engagement { .. }
+            | Cmd::Scope { .. }
+            | Cmd::Recon { .. }
+            | Cmd::Draft { .. }
+            | Cmd::VerifyFindings { .. }
+            | Cmd::Metrics { .. }
+            | Cmd::Eval { .. }
+            | Cmd::TokenScan { .. }
+            | Cmd::Chain { .. }
+            | Cmd::Intel { .. }
+            | Cmd::Autopilot { .. }
+            | Cmd::Model { .. }
+            | Cmd::Memory { .. }
+            | Cmd::Skills { .. }
+            | Cmd::Audit { .. }
+            | Cmd::State { .. }
+            | Cmd::Session { .. }
+            | Cmd::Fleet { .. } => unreachable!("handled above"),
+        },
     }
     Ok(())
 }

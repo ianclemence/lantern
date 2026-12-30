@@ -1,7 +1,7 @@
 use super::*;
 
-use lantern_core::storage::models::SessionRow;
 use lantern_core::storage::Db;
+use lantern_core::storage::models::SessionRow;
 
 pub(crate) struct SessionPicker {
     pub(crate) items: Vec<SessionRow>,
@@ -131,16 +131,16 @@ pub(crate) fn session_is_pristine(row: &SessionRow) -> bool {
         return false;
     }
     match serde_json::from_str::<TranscriptFile>(&row.transcript) {
-        Ok(tf) => tf.entries.is_empty()
-            || (tf.entries.len() == 1 && tf.entries[0].kind == Kind::Assistant),
-        Err(_) => {
-            match serde_json::from_str::<Vec<Entry>>(&row.transcript) {
-                Ok(entries) => {
-                    entries.is_empty() || (entries.len() == 1 && entries[0].kind == Kind::Assistant)
-                }
-                Err(_) => false,
-            }
+        Ok(tf) => {
+            tf.entries.is_empty()
+                || (tf.entries.len() == 1 && tf.entries[0].kind == Kind::Assistant)
         }
+        Err(_) => match serde_json::from_str::<Vec<Entry>>(&row.transcript) {
+            Ok(entries) => {
+                entries.is_empty() || (entries.len() == 1 && entries[0].kind == Kind::Assistant)
+            }
+            Err(_) => false,
+        },
     }
 }
 
@@ -252,7 +252,6 @@ pub(crate) fn delete_session(ui: &mut Ui, id: &str) -> anyhow::Result<()> {
         return Ok(());
     }
     if id == ui.session_row.id {
-
         match ui.db.latest_session()? {
             Some(row) => {
                 let title = row.title.clone();

@@ -1,7 +1,5 @@
-
-
-use lantern_agent::{intent, run_flow, AgentCtx, FlowOptions};
-use lantern_core::budget::{dir_size, Budget};
+use lantern_agent::{AgentCtx, FlowOptions, intent, run_flow};
+use lantern_core::budget::{Budget, dir_size};
 use lantern_core::config::Config;
 use lantern_core::retention;
 use std::io::IsTerminal as _;
@@ -246,12 +244,14 @@ mod tests {
             target_warning("x", &[]).is_none(),
             "no contract, no warning"
         );
-        
-        assert!(target_warning(
-            "https://shop.example.com/login",
-            &["shop.example.com".into()]
-        )
-        .is_none());
+
+        assert!(
+            target_warning(
+                "https://shop.example.com/login",
+                &["shop.example.com".into()]
+            )
+            .is_none()
+        );
     }
 
     #[test]

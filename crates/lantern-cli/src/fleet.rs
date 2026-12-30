@@ -1,7 +1,7 @@
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use lantern_core::config::Config;
-use lantern_core::storage::models::{Finding, L0Row, Severity};
 use lantern_core::storage::Db;
+use lantern_core::storage::models::{Finding, L0Row, Severity};
 use lantern_core::timeutil;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -151,8 +151,12 @@ fn save(config: &Config, fleet: &Fleet) -> Result<PathBuf> {
 
 pub fn load(config: &Config, name: &str) -> Result<Fleet> {
     let path = fleet_path(config, name)?;
-    let text = std::fs::read_to_string(&path)
-        .with_context(|| format!("reading {} (run `lantern fleet new {name} ...`)", path.display()))?;
+    let text = std::fs::read_to_string(&path).with_context(|| {
+        format!(
+            "reading {} (run `lantern fleet new {name} ...`)",
+            path.display()
+        )
+    })?;
     serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))
 }
 
@@ -163,7 +167,13 @@ fn split_list(raw: &str) -> Vec<String> {
         .collect()
 }
 
-pub fn new(config: &Config, name: &str, targets_csv: &str, scope_csv: &str, opts: NewOpts) -> Result<()> {
+pub fn new(
+    config: &Config,
+    name: &str,
+    targets_csv: &str,
+    scope_csv: &str,
+    opts: NewOpts,
+) -> Result<()> {
     let name = safe_name(name)?;
     if fleet_path(config, &name).is_ok_and(|p| p.exists()) {
         bail!("fleet `{name}` already exists");
@@ -320,7 +330,11 @@ pub async fn run(config: &Config, name: &str, parallel: usize) -> Result<()> {
 
 pub fn status(config: &Config, name: &str) -> Result<()> {
     let fleet = load(config, name)?;
-    println!("fleet {} (created {})", fleet.name, timeutil::rfc3339(fleet.created));
+    println!(
+        "fleet {} (created {})",
+        fleet.name,
+        timeutil::rfc3339(fleet.created)
+    );
     println!("{}", wave_table(&fleet));
     Ok(())
 }
@@ -340,7 +354,9 @@ pub fn list(config: &Config) -> Result<()> {
     }
     names.sort();
     if names.is_empty() {
-        println!("no fleets (create one with `lantern fleet new <name> --targets ... --scope ...`)");
+        println!(
+            "no fleets (create one with `lantern fleet new <name> --targets ... --scope ...`)"
+        );
         return Ok(());
     }
     for name in names {
@@ -557,7 +573,11 @@ pub fn report(config: &Config, name: &str) -> Result<()> {
     let db = Db::open(&config.paths.db())?;
     let mut per_target: Vec<(String, Vec<Finding>)> = Vec::new();
     let mut identity: Vec<(String, String)> = Vec::new();
-    for t in fleet.targets.iter().filter(|t| t.status == TargetStatus::Done) {
+    for t in fleet
+        .targets
+        .iter()
+        .filter(|t| t.status == TargetStatus::Done)
+    {
         let Some(flow) = &t.flow_id else {
             continue;
         };
@@ -586,7 +606,10 @@ pub fn report(config: &Config, name: &str) -> Result<()> {
             ]
         })
         .collect();
-    md.push_str(&render_table(["target", "status", "findings", "report"], &rows));
+    md.push_str(&render_table(
+        ["target", "status", "findings", "report"],
+        &rows,
+    ));
     md.push('\n');
 
     md.push_str("## Findings by target\n\n");
@@ -635,10 +658,7 @@ mod tests {
     use super::*;
 
     fn test_config(tag: &str) -> Config {
-        let root = std::env::temp_dir().join(format!(
-            "lantern-fleet-{}-{tag}",
-            std::process::id()
-        ));
+        let root = std::env::temp_dir().join(format!("lantern-fleet-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let mut c = Config::load().expect("config loads");
         c.paths = lantern_core::config::Paths::new(root.clone());
@@ -679,8 +699,7 @@ mod tests {
         assert!(loaded.wave_opts.offensive);
         assert_eq!(loaded.wave_opts.max_total_requests, 100);
 
-        let text =
-            std::fs::read_to_string(fleet_path(&config, "roundtrip").unwrap()).unwrap();
+        let text = std::fs::read_to_string(fleet_path(&config, "roundtrip").unwrap()).unwrap();
         let parsed: Fleet = serde_json::from_str(&text).unwrap();
         assert_eq!(parsed.targets[1].target, "b.com");
     }
@@ -864,7 +883,10 @@ mod tests {
 
         let mild = vec![("c.com".into(), vec![finding(3, Severity::Info, "Banner")])];
         let cold = executive_summary(&fleet, &mild, &[]);
-        assert!(cold.contains("No target is one click from breach"), "{cold}");
+        assert!(
+            cold.contains("No target is one click from breach"),
+            "{cold}"
+        );
     }
 
     #[tokio::test]
@@ -887,25 +909,31 @@ mod tests {
         .expect("fleet created");
 
         let fleet = load(&config, "e2e").unwrap();
-        assert!(fleet
-            .targets
-            .iter()
-            .all(|t| t.status == TargetStatus::Queued));
+        assert!(
+            fleet
+                .targets
+                .iter()
+                .all(|t| t.status == TargetStatus::Queued)
+        );
 
         run(&config, "e2e", 2).await.expect("fleet run");
 
         let fleet = load(&config, "e2e").unwrap();
         for t in &fleet.targets {
-            assert_eq!(t.status, TargetStatus::Done, "target {} -> {:?}", t.target, t.error);
+            assert_eq!(
+                t.status,
+                TargetStatus::Done,
+                "target {} -> {:?}",
+                t.target,
+                t.error
+            );
             assert!(t.flow_id.is_some(), "{} has a flow", t.target);
         }
         assert_eq!(fleet.counts().get(&TargetStatus::Done), Some(&3));
 
         report(&config, "e2e").expect("fleet report");
-        let md = std::fs::read_to_string(
-            report_path(&config, "e2e").expect("report path"),
-        )
-        .expect("report file");
+        let md = std::fs::read_to_string(report_path(&config, "e2e").expect("report path"))
+            .expect("report file");
         assert!(md.contains("# Fleet report: e2e"), "{md}");
         assert!(md.contains("## Findings by target"), "{md}");
         assert!(md.contains("### 127.0.0.1"), "{md}");

@@ -1,7 +1,5 @@
-
-
-use anyhow::{bail, Context as _};
-use lantern_core::budget::{dir_size, Budget};
+use anyhow::{Context as _, bail};
+use lantern_core::budget::{Budget, dir_size};
 use lantern_core::config::Config;
 use lantern_core::scope::Scope;
 use lantern_core::storage::Db;
@@ -20,7 +18,6 @@ const PACKAGES: &[(&str, &str)] = &[
     ("tcpdump", "tcpdump"),
     ("bwrap", "bubblewrap"),
     ("gobuster", "gobuster"),
-
     ("amass", "amass"),
 ];
 
@@ -56,7 +53,6 @@ const PROFILE_PACKAGES: &[(&str, &str)] = &[
     ("dirsearch", "dirsearch"),
     ("yara", "yara"),
     ("bulk_extractor", "bulk-extractor"),
-
     ("ssdeep", "ssdeep"),
     ("tcpflow", "tcpflow"),
 ];
@@ -69,7 +65,6 @@ const PROFILE_PIP_PACKAGES: &[(&str, &str)] = &[
     ("ssh-audit", "ssh-audit"),
     ("dnstwist", "dnstwist"),
     ("smbmap", "smbmap"),
-
     ("hashid", "hashid"),
     ("xortool", "xortool"),
 ];
@@ -104,7 +99,6 @@ const PROFILE_MANUAL_HINTS: &[(&str, &str)] = &[
         "GitHack.py",
         "clone https://github.com/lijiejie/GitHack and put GitHack.py on PATH          (it is invoked directly by path/name under the restricted PATH)",
     ),
-    
     (
         "dcode",
         "clone https://github.com/UltimateHackers/Decodify, run `make install`          in it (puts dcode on PATH)",
@@ -310,12 +304,20 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
             if config.offline {
                 skipped(&format!(
                     "profile pip tools: offline mode, not installed ({})",
-                    pip_wanted.iter().map(|(b, _)| *b).collect::<Vec<_>>().join(", ")
+                    pip_wanted
+                        .iter()
+                        .map(|(b, _)| *b)
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 ));
             } else if resolve(&config, "pip3").is_err() {
                 warn(&format!(
                     "profile pip tools: pip3 unavailable - install manually: {}",
-                    pip_wanted.iter().map(|(_, p)| *p).collect::<Vec<_>>().join(" ")
+                    pip_wanted
+                        .iter()
+                        .map(|(_, p)| *p)
+                        .collect::<Vec<_>>()
+                        .join(" ")
                 ));
             } else {
                 let pkgs: Vec<String> = pip_wanted.iter().map(|(_, p)| (*p).to_string()).collect();
@@ -357,7 +359,9 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         }
         for (bin, hint) in PROFILE_MANUAL_HINTS {
             if config.allowlist.iter().any(|a| a == bin) && resolve(&config, bin).is_err() {
-                skipped(&format!("{bin}: opt-in profile tool not installed - {hint}"));
+                skipped(&format!(
+                    "{bin}: opt-in profile tool not installed - {hint}"
+                ));
             }
         }
     }
@@ -612,7 +616,7 @@ fn install_on_path() {
         report(&bin, &link);
         return;
     }
-    
+
     if let Ok(md) = std::fs::symlink_metadata(&link) {
         if !md.file_type().is_symlink() {
             warn(&format!(
@@ -632,7 +636,6 @@ fn install_on_path() {
 }
 
 fn report(bin: &Path, link: &Path) {
-
     if path_searches(std::env::var_os("PATH").as_deref(), bin) {
         ok(&format!("on PATH: {}", link.display()));
     } else {
@@ -750,7 +753,7 @@ async fn apt_install(ctx: &mut ToolCtx, pkgs: &[String]) -> anyhow::Result<()> {
         "Dpkg::Options::=--force-confold".into(),
     ];
     args.extend(pkgs.iter().cloned());
-    
+
     run_cmd(
         ctx,
         "setup",
@@ -840,7 +843,7 @@ async fn build_john(ctx: &mut ToolCtx, config: &Config) -> anyhow::Result<()> {
     }
     std::fs::rename(&run_dir, &target)
         .with_context(|| format!("moving build output to {}", target.display()))?;
-    
+
     std::fs::remove_dir_all(&build).ok();
     Ok(())
 }
@@ -925,7 +928,6 @@ async fn clone_templates(ctx: &mut ToolCtx, templates: &Path) -> anyhow::Result<
             .map(|mut d| d.next().is_some())
             .unwrap_or(true)
     {
-        
         std::fs::remove_dir_all(templates).ok();
     }
     if let Some(parent) = templates.parent() {
@@ -1137,7 +1139,6 @@ mod tests {
 
     #[test]
     fn profile_tables_stay_in_sync_with_tool_install_specs() {
-
         let installable: std::collections::BTreeSet<&str> = lantern_tools::tools::install::specs()
             .iter()
             .map(|s| s.binary)
@@ -1189,7 +1190,6 @@ mod tests {
 
     #[test]
     fn package_map_covers_the_distribution_tools_only() {
-
         for (bin, pkg) in PACKAGES {
             assert!(!bin.is_empty() && !pkg.is_empty());
             assert!(!pkg.contains(' '), "one package per entry: {pkg}");
@@ -1211,7 +1211,6 @@ mod tests {
 
     #[test]
     fn zip_extraction_writes_an_executable() {
-        
         let mut cursor = std::io::Cursor::new(Vec::new());
         {
             let mut w = zip::ZipWriter::new(&mut cursor);
@@ -1252,7 +1251,6 @@ mod tests {
 
     #[test]
     fn provisioning_never_widens_the_agent_allowlist_permanently() {
-
         let mut config = Config::load().unwrap();
         let before = config.allowlist.clone();
         for extra in PROVISION_TOOLS {
@@ -1310,7 +1308,6 @@ mod tests {
 
     #[test]
     fn the_path_check_asks_about_the_link_directory_not_the_build_directory() {
-
         let searched = std::ffi::OsStr::new("/usr/bin:/home/u/.local/bin");
         assert!(path_searches(
             Some(searched),

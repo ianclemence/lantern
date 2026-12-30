@@ -1,5 +1,3 @@
-
-
 use lantern_core::config::Config;
 use lantern_core::retention;
 use lantern_core::storage::Db;

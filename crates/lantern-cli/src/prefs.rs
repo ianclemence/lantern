@@ -1,5 +1,3 @@
-
-
 use anyhow::Context as _;
 use lantern_core::config::Config;
 use lantern_core::providers;

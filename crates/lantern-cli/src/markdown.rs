@@ -1,5 +1,3 @@
-
-
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span;
 use unicode_width::UnicodeWidthChar;
@@ -22,7 +20,6 @@ pub struct StyledLine {
 
 impl StyledLine {
     pub fn width(&self) -> usize {
-
         self.spans
             .iter()
             .map(|span| text_width(span.content.as_ref()))
@@ -64,7 +61,7 @@ pub fn render(source: &str, width: usize, theme: Theme) -> Vec<StyledLine> {
             match fence {
                 None => fence = Some(marker),
                 Some(open) if marker == open => fence = None,
-                
+
                 Some(_) => out.extend(code_lines(line, width, theme)),
             }
             continue;
@@ -190,7 +187,7 @@ fn split_table_row(line: &str) -> Vec<String> {
         .split('|')
         .map(|c| c.trim().replace("\\|", "|"))
         .collect();
-    
+
     let mut cells = cells;
     if cells.first().map(|c| c.is_empty()).unwrap_or(false) {
         cells.remove(0);
@@ -223,7 +220,6 @@ fn render_table_block(block: &[&str], width: usize, theme: Theme) -> Vec<StyledL
         return Vec::new();
     }
     let cols = match header_at {
-
         Some(h) => rows[h].len().max(1),
         None => rows.iter().map(|r| r.len()).max().unwrap_or(0).max(1),
     };
@@ -332,7 +328,6 @@ fn render_table_block(block: &[&str], width: usize, theme: Theme) -> Vec<StyledL
         if is_header && had_separator {
             let mut rule = String::from("├");
             for (c, w) in widths.iter().enumerate() {
-
                 let seg = if c + 1 == cols { w + 1 } else { w + 2 };
                 rule.push_str(&"─".repeat(seg));
                 rule.push(if c + 1 == cols { '┤' } else { '┼' });
@@ -364,7 +359,6 @@ fn heading(trimmed: &str) -> Option<(usize, &str)> {
 }
 
 fn is_rule(trimmed: &str) -> bool {
-
     let mut rule: Option<char> = None;
     let mut count = 0usize;
     for c in trimmed.chars() {
@@ -580,7 +574,7 @@ fn wrap(
             cur.push(Span::raw(" "));
             cur_w += 1;
         }
-        
+
         for span in word.spans {
             for ch in span.content.chars() {
                 let cw = char_width(ch);
@@ -643,7 +637,6 @@ fn inline(text: &str, base: Style, theme: Theme) -> Vec<Span<'static>> {
         if rest.starts_with("**") || rest.starts_with("__") {
             let marker = &rest[..2];
             if let Some(mut end) = rest[2..].find(marker) {
-
                 if marker == "**" && rest[2 + end + 2..].starts_with('*') {
                     end += 1;
                 }
@@ -659,7 +652,6 @@ fn inline(text: &str, base: Style, theme: Theme) -> Vec<Span<'static>> {
                     continue;
                 }
             } else if !rest[2..].is_empty() {
-
                 push_buf(&mut out, &mut buf, base);
                 out.push(Span::styled(
                     rest[2..].to_string(),
@@ -745,7 +737,6 @@ fn inline(text: &str, base: Style, theme: Theme) -> Vec<Span<'static>> {
             } else if let Some(close) = rest.find(']') {
                 let tail = &rest[close + 1..];
                 if let Some(dest) = tail.strip_prefix('(') {
-
                     push_buf(&mut out, &mut buf, base);
                     out.push(Span::styled(
                         rest[1..close].to_string(),
@@ -897,15 +888,21 @@ mod tests {
     fn inline_markup_keeps_its_modifiers() {
         let lines = render("**bold** *italic* `code`", 40, theme());
         let spans: Vec<_> = lines.iter().flat_map(|l| l.spans.iter()).collect();
-        assert!(spans
-            .iter()
-            .any(|s| s.content.contains("bold") && s.style.add_modifier == Modifier::BOLD));
-        assert!(spans
-            .iter()
-            .any(|s| s.content.contains("italic") && s.style.add_modifier == Modifier::ITALIC));
-        assert!(spans
-            .iter()
-            .any(|s| s.content.contains("code") && s.style.bg == Some(Color::Black)));
+        assert!(
+            spans
+                .iter()
+                .any(|s| s.content.contains("bold") && s.style.add_modifier == Modifier::BOLD)
+        );
+        assert!(
+            spans
+                .iter()
+                .any(|s| s.content.contains("italic") && s.style.add_modifier == Modifier::ITALIC)
+        );
+        assert!(
+            spans
+                .iter()
+                .any(|s| s.content.contains("code") && s.style.bg == Some(Color::Black))
+        );
     }
 
     #[test]
@@ -975,7 +972,7 @@ mod tests {
                 plain(std::slice::from_ref(line))
             );
         }
-        
+
         let widths: Vec<usize> = lines
             .iter()
             .filter(|l| plain(std::slice::from_ref(l)).contains('│'))

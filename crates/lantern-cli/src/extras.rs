@@ -1,17 +1,15 @@
-
-
-use anyhow::{bail, Context, Result};
-use lantern_core::budget::{dir_size, Budget};
+use anyhow::{Context, Result, bail};
+use lantern_core::budget::{Budget, dir_size};
 use lantern_core::config::Config;
 use lantern_core::providers;
 use lantern_core::retention;
-use lantern_core::storage::models::{FlowStatus, NewFinding};
 use lantern_core::storage::Db;
+use lantern_core::storage::models::{FlowStatus, NewFinding};
 use lantern_core::timeutil;
 use lantern_llm::models::{self, Endpoint, Kind};
 use lantern_llm::provider::Effort;
 use lantern_tools::registry::Registry;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 pub fn version(config: &Config) -> Result<()> {
@@ -195,7 +193,9 @@ pub fn model_show(config: &Config) -> Result<()> {
             p.id, p.name, p.default_model, key
         );
     }
-    println!("\nswitch with `lantern model use provider:model`; list live models with `lantern model list`.");
+    println!(
+        "\nswitch with `lantern model use provider:model`; list live models with `lantern model list`."
+    );
     Ok(())
 }
 
@@ -327,7 +327,9 @@ pub fn model_use(config: &Config, target: &str) -> Result<()> {
     if std::env::var_os("LANTERN_LLM_PROVIDER").is_some()
         || std::env::var_os("LANTERN_LLM_MODEL").is_some()
     {
-        println!("note: LANTERN_LLM_PROVIDER/LANTERN_LLM_MODEL are set and take precedence in this shell");
+        println!(
+            "note: LANTERN_LLM_PROVIDER/LANTERN_LLM_MODEL are set and take precedence in this shell"
+        );
     }
     Ok(())
 }
@@ -411,7 +413,10 @@ pub fn memory_search(config: &Config, query: &str, scope: &str, limit: i64) -> R
 pub fn memory_stats(config: &Config) -> Result<()> {
     let db = Db::open(&config.paths.db())?;
     let s = db.memory_stats()?;
-    println!("L0 observations {}\nL1 memories    {}\nscenes         {}\npersonas       {}\nembedded       {}", s.l0, s.l1, s.scenes, s.personas, s.embedded);
+    println!(
+        "L0 observations {}\nL1 memories    {}\nscenes         {}\npersonas       {}\nembedded       {}",
+        s.l0, s.l1, s.scenes, s.personas, s.embedded
+    );
     if !s.by_kind.is_empty() {
         println!("\nby kind:");
         for (kind, n) in s.by_kind {

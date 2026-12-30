@@ -1,6 +1,4 @@
-
-
-use lantern_core::budget::{dir_size, Budget};
+use lantern_core::budget::{Budget, dir_size};
 use lantern_core::config::Config;
 use lantern_core::device::DeviceProfile;
 use lantern_core::retention;
@@ -24,7 +22,6 @@ pub async fn run(config: &Config) -> anyhow::Result<()> {
 
     println!("lantern doctor\n");
     if device.cpu_model.is_empty() {
-
         println!("  device    : {} cores, {}", device.cores, device.arch);
     } else {
         println!(

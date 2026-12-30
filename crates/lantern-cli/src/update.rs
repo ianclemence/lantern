@@ -1,9 +1,7 @@
-
-
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use lantern_release::{
-    parse_checksums, parse_trusted_keys, verify_checksum, verify_detached, CHECKSUMS_ASSET,
-    SIGNATURE_ASSET,
+    CHECKSUMS_ASSET, SIGNATURE_ASSET, parse_checksums, parse_trusted_keys, verify_checksum,
+    verify_detached,
 };
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -25,15 +23,14 @@ const MAX_LIST: u64 = 1 << 20;
 
 #[derive(Debug, Default, Clone)]
 pub struct Args {
-    
     pub check: bool,
-    
+
     pub dry_run: bool,
-    
+
     pub force: bool,
-    
+
     pub version: Option<String>,
-    
+
     pub notes: bool,
 }
 
@@ -52,9 +49,8 @@ struct Asset {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Scope {
-    
     User,
-    
+
     System,
 }
 
@@ -475,7 +471,7 @@ async fn deploy(release: Release, layout: &Layout, force: bool) -> Result<()> {
     let staging = std::env::temp_dir().join(format!("lantern-rel-{}", std::process::id()));
     std::fs::create_dir_all(&staging).with_context(|| format!("creating {}", staging.display()))?;
     let result = stage_and_install(&release, layout, force, &staging).await;
-    
+
     let _ = std::fs::remove_dir_all(&staging);
     result.with_context(|| format!("updating to {tag}"))
 }
@@ -505,7 +501,9 @@ async fn stage_and_install(
     };
     if !version_matches_tag(&reported, tag) {
         let _ = std::fs::remove_file(&staged);
-        bail!("the release is tagged {tag} but its binary says it is {reported}; refusing to install it");
+        bail!(
+            "the release is tagged {tag} but its binary says it is {reported}; refusing to install it"
+        );
     }
     println!("  The staged binary reports {reported}.");
     if !force && !is_newer(tag, current) {
@@ -728,7 +726,7 @@ mod tests {
     fn the_running_install_decides_the_scope() {
         let user = Path::new("/home/op/.local/bin");
         let sys = Path::new("/usr/local/bin");
-        
+
         assert_eq!(
             decide_scope(Path::new("/usr/local/bin/lantern"), user, sys),
             Scope::System
@@ -748,7 +746,7 @@ mod tests {
         let sys_bin = dir.join("bin");
         std::fs::create_dir_all(&sys_bin).unwrap();
         std::fs::write(sys_bin.join("lantern"), b"x").unwrap();
-        
+
         assert_eq!(decide_scope(&exe, user, &sys_bin), Scope::System);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -768,7 +766,6 @@ mod tests {
 
     #[test]
     fn only_a_signature_under_a_trusted_key_passes() {
-        
         let err = verify_list(b"deadbeef  lantern\n", "00").unwrap_err();
         assert!(format!("{err:#}").contains("signature"), "{err:#}");
 

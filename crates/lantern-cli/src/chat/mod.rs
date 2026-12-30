@@ -1,12 +1,12 @@
 use lantern_agent::{AgentCtx, ProgressEvent};
-use lantern_core::budget::{dir_size, Budget};
+use lantern_core::budget::{Budget, dir_size};
 use lantern_core::config::Config;
 use lantern_core::retention;
-use std::io::IsTerminal as _;
-use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
-use std::time::Instant;
 use ratatui::style::Color;
+use std::io::IsTerminal as _;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::Instant;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 mod composer;
@@ -14,9 +14,9 @@ mod input;
 mod overlays;
 mod render;
 mod sessions;
-mod ui;
 #[cfg(test)]
 mod tests;
+mod ui;
 
 pub(crate) use composer::*;
 pub(crate) use input::*;
@@ -151,12 +151,12 @@ pub(crate) struct Entry {
 
     #[serde(default)]
     pub(crate) runs: u32,
-    
+
     #[serde(default)]
     pub(crate) tag: Option<String>,
     #[serde(default)]
     pub(crate) meta: EntryMeta,
-    
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) full: Option<String>,
 }
@@ -215,7 +215,7 @@ pub(crate) struct Running {
     pub(crate) steering: Arc<std::sync::Mutex<Vec<String>>>,
     pub(crate) started: Instant,
     pub(crate) role: String,
-    
+
     pub(crate) last_action: String,
     pub(crate) steps: usize,
     pub(crate) tools: usize,

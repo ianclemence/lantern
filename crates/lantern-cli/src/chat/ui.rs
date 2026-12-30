@@ -1,15 +1,15 @@
 use super::*;
 
+use crossterm::execute;
 use lantern_agent::{ProgressEvent, RoleId};
 use lantern_core::config::Config;
-use lantern_core::storage::models::SessionRow;
 use lantern_core::storage::Db;
+use lantern_core::storage::models::SessionRow;
 use lantern_llm::provider::ChatReply;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::time::{Duration, Instant};
-use crossterm::execute;
 use ratatui::layout::Rect;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 pub(crate) struct Ui {
@@ -35,7 +35,7 @@ pub(crate) struct Ui {
     pub(crate) flows: usize,
     pub(crate) usage: Option<UsageSummary>,
     pub(crate) tick: usize,
-    
+
     pub(crate) autonomous: bool,
 
     pub(crate) streaming: bool,
@@ -62,15 +62,15 @@ pub(crate) struct Ui {
     pub(crate) keybindings: Keybindings,
 
     pub(crate) follow_up: Vec<String>,
-    
+
     pub(crate) bash: Option<RunningBash>,
 
     pub(crate) bash_context: Vec<String>,
-    
+
     pub(crate) conv: Option<ConvRun>,
-    
+
     pub(crate) search: Option<SearchState>,
-    
+
     pub(crate) tools_expanded: bool,
     pub(crate) thinking_expanded: bool,
 
@@ -80,13 +80,13 @@ pub(crate) struct Ui {
 
     pub(crate) pending_external: bool,
     pub(crate) pending_suspend: bool,
-    
+
     pub(crate) streaming_thinking: bool,
 
     pub(crate) stream_blocks: std::collections::HashMap<String, usize>,
-    
+
     pub(crate) history_root: std::path::PathBuf,
-    
+
     pub(crate) files: Option<Vec<(String, bool)>>,
 
     pub(crate) file_match_cache: Option<(String, Vec<(String, bool)>)>,
@@ -272,7 +272,7 @@ impl Ui {
         if let Some(entry) = self.entries.last_mut() {
             entry.tag = Some(role.to_string());
         }
-        
+
         self.stream_blocks
             .insert(format!("{role}|0"), self.entries.len() - 1);
         self.streaming = true;
@@ -283,12 +283,10 @@ impl Ui {
             return;
         }
         if !self.follow {
-
             let last = self.entries.len().saturating_sub(1);
             self.stream_blocks.retain(|_, &mut idx| idx == last);
         }
         if thinking && !self.thinking_expanded {
-
             let tail_is_same = self
                 .entries
                 .last()
@@ -434,7 +432,6 @@ impl Ui {
         let mut out: Vec<(String, bool)> = files
             .iter()
             .filter(|(path, _)| {
-
                 let lower: std::borrow::Cow<'_, str> =
                     if path.bytes().all(|b| !b.is_ascii_uppercase()) {
                         std::borrow::Cow::Borrowed(path)
@@ -545,7 +542,12 @@ impl Ui {
         self.notice("copied last assistant message");
     }
 
-    pub(crate) fn cycle_model(&mut self, config: &Config, forward: bool, handle: &tokio::runtime::Handle) {
+    pub(crate) fn cycle_model(
+        &mut self,
+        config: &Config,
+        forward: bool,
+        handle: &tokio::runtime::Handle,
+    ) {
         let mut presets: Vec<String> = lantern_core::providers::PROVIDERS
             .iter()
             .filter(|p| !p.base_url.is_empty() && !p.default_model.is_empty())
@@ -652,7 +654,6 @@ impl Ui {
 
     pub(crate) fn auto_event(&mut self, label: &str, text: &str, ok: bool) {
         match label {
-
             "model" => {}
             "finding" => self.auto_finding(text, ok),
             "intent" => self.auto_row(Kind::Intent, text),
@@ -699,7 +700,12 @@ impl Ui {
         self.close_delta_placeholder();
         self.seal_stream();
 
-        let worker_label = self.worker_names.iter().rev().find(|(w, _)| *w == worker).map(|(_, l)| l.clone());
+        let worker_label = self
+            .worker_names
+            .iter()
+            .rev()
+            .find(|(w, _)| *w == worker)
+            .map(|(_, l)| l.clone());
         if let Some(entry) = self.entries.iter_mut().rev().take(8).find(|e| {
             e.kind == Kind::Tool
                 && e.status != Status::Running
@@ -794,7 +800,13 @@ impl Ui {
         self.push_entry(entry);
     }
 
-    pub(crate) fn worker_intent_finished(&mut self, worker: &str, intent_id: i64, detail: &str, ok: bool) {
+    pub(crate) fn worker_intent_finished(
+        &mut self,
+        worker: &str,
+        intent_id: i64,
+        detail: &str,
+        ok: bool,
+    ) {
         let found = self.entries.iter_mut().rev().find(|e| {
             e.kind == Kind::Worker
                 && e.status == Status::Running
@@ -833,7 +845,6 @@ impl Ui {
         entry.status = if ok { Status::Done } else { Status::Failed };
         entry.meta.id = id;
         if body.contains("already recorded") {
-
             let (detail, inline_title) = body
                 .split_once(" · ")
                 .map(|(detail, title)| (detail, title.trim()))
@@ -949,7 +960,10 @@ impl Ui {
                     run.last_action = format!("#{intent_id} {title}");
                 }
                 ProgressEvent::WorkerIntentFinished {
-                    worker, intent_id, ok, ..
+                    worker,
+                    intent_id,
+                    ok,
+                    ..
                 } => {
                     run.role = worker.clone();
                     run.last_action =
@@ -976,24 +990,21 @@ impl Ui {
                         format!("{tool} failed")
                     };
                 }
-                ProgressEvent::Auto { label, text, .. } => {
-
-                    match label.as_str() {
-                        "plan" => {
-                            run.role = "planner".into();
-                            run.last_action = text.clone();
-                        }
-                        "finding" | "fact" | "intent" | "goal" | "proof" | "retest" => {
-                            run.role = label.clone();
-                            run.last_action = text.clone();
-                        }
-                        "steer" => {
-                            run.role = "operator".into();
-                            run.last_action = text.clone();
-                        }
-                        _ => run.last_action = format!("{label}: {text}"),
+                ProgressEvent::Auto { label, text, .. } => match label.as_str() {
+                    "plan" => {
+                        run.role = "planner".into();
+                        run.last_action = text.clone();
                     }
-                }
+                    "finding" | "fact" | "intent" | "goal" | "proof" | "retest" => {
+                        run.role = label.clone();
+                        run.last_action = text.clone();
+                    }
+                    "steer" => {
+                        run.role = "operator".into();
+                        run.last_action = text.clone();
+                    }
+                    _ => run.last_action = format!("{label}: {text}"),
+                },
             }
         }
         match ev {
@@ -1096,8 +1107,7 @@ impl Ui {
                     let grouped = last.runs > 1;
                     match (&last.full, grouped) {
                         (Some(prev), true) => {
-                            let merged =
-                                format!("{prev}\n· · ·\n{full_line}");
+                            let merged = format!("{prev}\n· · ·\n{full_line}");
                             last.full = Some(merged);
                         }
                         _ => {
@@ -1431,7 +1441,12 @@ pub(crate) fn poll_bash(ui: &mut Ui) -> bool {
     }
 }
 
-pub(crate) fn start_conv(ui: &mut Ui, config: &Config, instruction: &str, handle: tokio::runtime::Handle) {
+pub(crate) fn start_conv(
+    ui: &mut Ui,
+    config: &Config,
+    instruction: &str,
+    handle: tokio::runtime::Handle,
+) {
     let provider = match lantern_agent::provider_for(config, ui.session.dry_run) {
         Ok(p) => p,
         Err(e) => {
@@ -1558,10 +1573,8 @@ pub(crate) fn poll_conv(ui: &mut Ui) -> bool {
             } => ui.stream_delta(&tag, thinking, &delta),
             ProgressEvent::ModelText { text, .. } => {
                 if ui.streaming {
-                    
                     ui.seal_stream();
                 } else if !text.trim().is_empty() {
-
                     ui.stream_text("lantern", &text);
                     ui.seal_stream();
                 }

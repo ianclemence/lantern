@@ -1,11 +1,14 @@
 use super::*;
 
 use crate::markdown::{self, StyledLine};
+use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState, Wrap};
-use ratatui::Frame;
+use ratatui::widgets::{
+    Block, BorderType, Borders, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState,
+    Wrap,
+};
 use unicode_width::UnicodeWidthStr;
 
 fn markdown_theme() -> markdown::Theme {
@@ -103,7 +106,6 @@ fn mode_badge(ui: &Ui) -> Span<'static> {
 }
 
 pub(crate) fn spinner(tick: usize) -> &'static str {
-
     const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
     FRAMES[tick % FRAMES.len()]
 }
@@ -489,7 +491,7 @@ fn fnv1a(hash: &mut u64, bytes: &[u8]) {
 
 fn hash_str(hash: &mut u64, value: &str) {
     fnv1a(hash, value.as_bytes());
-    
+
     fnv1a(hash, &[0xff]);
 }
 
@@ -511,7 +513,6 @@ pub(crate) fn entry_fingerprint(entry: &Entry) -> u64 {
     fnv1a(&mut h, &(entry.text.len() as u64).to_le_bytes());
     let bytes = entry.text.as_bytes();
     if bytes.len() <= 128 {
-
         fnv1a(&mut h, bytes);
     } else {
         fnv1a(&mut h, &bytes[..64]);
@@ -600,7 +601,7 @@ fn refresh_cache(
         return Some(cache.total);
     }
     let old_len = cache.hashes.len();
-    
+
     if hashes.len() >= old_len && hashes[..old_len] == cache.hashes[..] {
         for entry in entries.iter().skip(old_len) {
             let pieces =
@@ -632,7 +633,7 @@ fn refresh_cache(
         cache.total = cache_total(cache);
         return Some(cache.total);
     }
-    
+
     if old_len == hashes.len() {
         let changed: Vec<usize> = cache
             .hashes
@@ -725,7 +726,6 @@ pub(crate) fn event_spans(entry: &Entry) -> Vec<Span<'static>> {
     let mut out: Vec<Span<'static>> = Vec::new();
     match entry.kind {
         Kind::Tool => {
-
             if let Some(tool) = &entry.meta.tool {
                 out.push(Span::styled(tool.clone(), accent));
                 if entry.runs > 1 {
@@ -878,7 +878,6 @@ pub(crate) fn wrap_entry_text(
     thinking_expanded: bool,
 ) -> Vec<StyledLine> {
     if entry.kind == Kind::Thinking && !thinking_expanded {
-
         return vec![StyledLine {
             spans: vec![Span::styled(
                 format!("thinking · {} chars", entry.text.len()),
@@ -1018,7 +1017,6 @@ fn streaming_chars(ui: &Ui) -> usize {
 }
 
 fn append_caret(line: &mut Line<'static>, body_w: usize, tick: usize) {
-
     if line.width() + 2 > body_w {
         return;
     }
@@ -1380,7 +1378,6 @@ fn draw_sidebar(ui: &Ui, frame: &mut Frame, area: Rect) {
             Style::default().fg(MUTED),
         )));
         if let Some(path) = &u.report {
-
             let name = std::path::Path::new(path)
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
@@ -1607,7 +1604,12 @@ pub(crate) fn composer_height(ui: &Ui, width: u16, avail_h: u16) -> u16 {
     (lines as u16 + 3).min(11)
 }
 
-pub(crate) fn draw_composer(ui: &mut Ui, frame: &mut Frame, area: Rect, compact: bool) -> Option<(u16, u16)> {
+pub(crate) fn draw_composer(
+    ui: &mut Ui,
+    frame: &mut Frame,
+    area: Rect,
+    compact: bool,
+) -> Option<(u16, u16)> {
     let hint_h = u16::from(area.height >= 4);
     let block_h = area.height.saturating_sub(hint_h).max(3);
     let parts = Layout::default()

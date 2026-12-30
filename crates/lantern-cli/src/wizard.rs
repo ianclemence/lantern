@@ -1,5 +1,3 @@
-
-
 use crate::prefs;
 use lantern_core::config::Config;
 use lantern_core::providers::{self, Provider, Wire};
@@ -611,7 +609,6 @@ mod tests {
 
     #[test]
     fn model_menu_defaults_to_the_first_entry() {
-
         let c = model_candidates(providers::by_id("groq").unwrap(), vec![]);
         assert_eq!(c[0], "llama-3.3-70b-versatile");
         assert!(!c.is_empty());
@@ -638,7 +635,6 @@ mod tests {
 
     #[test]
     fn a_default_configuration_alone_is_not_enough_to_store() {
-
         let c = config();
         let err = scripted_gap(
             &c.llm.provider,
@@ -653,14 +649,16 @@ mod tests {
 
     #[test]
     fn a_scripted_setup_stores_what_the_environment_already_says() {
-        assert!(scripted_gap(
-            "deepseek",
-            "deepseek-flash",
-            "https://api.deepseek.com",
-            "sk-x"
-        )
-        .is_ok());
-        
+        assert!(
+            scripted_gap(
+                "deepseek",
+                "deepseek-flash",
+                "https://api.deepseek.com",
+                "sk-x"
+            )
+            .is_ok()
+        );
+
         assert!(scripted_gap("ollama", "llama3.2", "http://127.0.0.1:11434/v1", "").is_ok());
         assert!(scripted_gap("custom", "mymodel", "http://127.0.0.1:8000/v1", "").is_ok());
     }

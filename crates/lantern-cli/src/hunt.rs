@@ -1,6 +1,4 @@
-
-
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -21,7 +19,7 @@ pub fn classify(asset: &str) -> Vec<String> {
             out.insert($c.to_string());
         };
     }
-    
+
     if [
         "redirect",
         "next=",
@@ -566,7 +564,9 @@ mod tests {
 
     #[test]
     fn classification_covers_the_common_surfaces() {
-        assert!(classify("https://x/?redirect=https://evil").contains(&"open-redirect".to_string()));
+        assert!(
+            classify("https://x/?redirect=https://evil").contains(&"open-redirect".to_string())
+        );
         assert!(classify("https://x/upload").contains(&"file-upload".to_string()));
         assert!(classify("https://x/graphql").contains(&"graphql".to_string()));
         assert!(classify("https://x/api/v1/users/42").contains(&"idor".to_string()));

@@ -1,11 +1,11 @@
 use super::*;
 
 use lantern_core::config::Config;
+use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, List, ListItem, ListState, Paragraph, Wrap};
-use ratatui::Frame;
 
 fn centered(area: Rect, width: u16, height: u16) -> Rect {
     let w = width.min(area.width.saturating_sub(4));
@@ -213,11 +213,7 @@ pub(crate) fn draw_session_picker(ui: &Ui, frame: &mut Frame, area: Rect, compos
         .max(4);
     let h = ((n as u16).saturating_add(2)).clamp(4, max_h);
     let sidebar_w = if area.width >= 92 && area.height >= 18 {
-        if area.width >= 128 {
-            38
-        } else {
-            32
-        }
+        if area.width >= 128 { 38 } else { 32 }
     } else {
         0
     };
@@ -404,7 +400,6 @@ pub(crate) fn draw_approval(ui: &Ui, frame: &mut Frame, area: Rect) {
 }
 
 pub(crate) fn draw_help(ui: &Ui, frame: &mut Frame, area: Rect) {
-
     let stage = Rect {
         x: area.x,
         y: area.y + 2,

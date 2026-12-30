@@ -4,42 +4,41 @@ use ratatui::layout::Rect;
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ComposerLayout {
-    
     pub(crate) inner: Rect,
-    
+
     pub(crate) text_w: usize,
-    
+
     pub(crate) ranges: Vec<(usize, usize)>,
-    
+
     pub(crate) start_line: usize,
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct Composer {
     pub(crate) text: String,
-    
+
     pub(crate) cursor: usize,
     pub(crate) history: Vec<String>,
     pub(crate) hist_pos: Option<usize>,
     pub(crate) saved: String,
 
     pub(crate) scroll: usize,
-    
+
     pub(crate) selection_anchor: Option<usize>,
-    
+
     pub(crate) preferred_col: Option<usize>,
 
     pub(crate) undo_stack: Vec<(String, usize)>,
-    
+
     pub(crate) last_insert: bool,
 
     pub(crate) kill_ring: Vec<String>,
-    
+
     pub(crate) last_kill: bool,
-    
+
     pub(crate) yank_span: Option<(usize, usize)>,
     pub(crate) yank_idx: usize,
-    
+
     pub(crate) jump: Option<bool>,
 }
 
@@ -169,7 +168,6 @@ impl Composer {
             || !self.text.is_char_boundary(start)
             || !self.text.is_char_boundary(end)
         {
-
             self.yank_span = None;
             return;
         }

@@ -1,11 +1,9 @@
-
-
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use lantern_core::config::Config;
 use lantern_core::scope::Scope;
 use lantern_core::timeutil;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -100,7 +98,7 @@ pub fn init(config: &Config, name: &str, scope_text: &str) -> Result<()> {
         created: timeutil::now(),
         ..Default::default()
     };
-    
+
     let parsed = Scope::parse(&state.scope)?;
     for asset in &state.assets {
         if !parsed.allows(&asset.url) {

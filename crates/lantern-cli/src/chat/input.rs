@@ -1,14 +1,18 @@
 use super::*;
 
-use lantern_agent::{intent, run_flow, AgentCtx, FlowOptions};
+use crossterm::event::{
+    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyModifiers,
+    KeyboardEnhancementFlags, MouseButton, MouseEventKind, PopKeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags,
+};
+use crossterm::execute;
+use lantern_agent::{AgentCtx, FlowOptions, intent, run_flow};
 use lantern_core::config::Config;
 use lantern_core::storage::Db;
-use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
-use crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyModifiers, KeyboardEnhancementFlags, MouseButton, MouseEventKind, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags};
-use crossterm::execute;
 use ratatui::DefaultTerminal;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
 
 pub(crate) struct PaletteCmd {
     pub(crate) name: &'static str,
@@ -167,7 +171,7 @@ pub(crate) fn palette_matches(query: &str) -> Vec<usize> {
         .filter(|(_, c)| q.is_empty() || fuzzy_match(c.name, &q))
         .map(|(i, _)| i)
         .collect();
-    
+
     out.sort_by_key(|i| !COMMANDS[*i].name.starts_with(&q));
     out
 }
@@ -323,7 +327,6 @@ pub(crate) fn normalize_key(key: crossterm::event::KeyEvent) -> KeyBinding {
     if let KeyCode::Char(c) = code {
         if c.is_ascii_uppercase() {
             code = KeyCode::Char(c.to_ascii_lowercase());
-
         }
     }
     (code, modifiers)
@@ -460,7 +463,7 @@ fn prompt_jump(ui: &mut Ui, previous: bool) {
     if prompts.is_empty() {
         return;
     }
-    
+
     let current = ui.entries.len().saturating_sub(ui.scroll);
     let target = if previous {
         prompts
@@ -640,9 +643,7 @@ fn start_flow(
     handle: tokio::runtime::Handle,
 ) {
     if !infer_route(ui, instruction) {
-
         if looks_like_assessment(instruction) {
-
             if let Some(host) = ui.session.scope.as_deref().and_then(first_scope_host) {
                 if ui.session.target.is_none() {
                     ui.session.target = Some(host);
@@ -656,7 +657,7 @@ fn start_flow(
                 );
                 return;
             }
-            
+
             start_conv(ui, config, instruction, handle);
             return;
         }
@@ -1110,7 +1111,6 @@ pub(crate) fn handle_key(
     config: &Config,
     handle: &tokio::runtime::Handle,
 ) -> anyhow::Result<bool> {
-
     if key.kind == crossterm::event::KeyEventKind::Release {
         return Ok(false);
     }
@@ -1218,7 +1218,7 @@ pub(crate) fn handle_key(
             KeyCode::PageDown => ui.help_scroll = ui.help_scroll.saturating_add(8),
             KeyCode::Home => ui.help_scroll = 0,
             KeyCode::End => ui.help_scroll = usize::MAX / 2,
-            
+
             _ => {
                 ui.show_help = false;
                 ui.help_scroll = 0;
@@ -1293,7 +1293,6 @@ pub(crate) fn handle_key(
                 }
                 return Ok(false);
             }
-            
         }
         if kb.matches("app.tools.expand", key) {
             ui.tools_expanded = !ui.tools_expanded;
@@ -1409,7 +1408,6 @@ pub(crate) fn handle_key(
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     match (&key.code, ctrl) {
         (KeyCode::Char('c'), true) => {
-            
             if ui.run.is_some() || ui.conv.is_some() {
                 ui.abort_with_restore();
             } else {
@@ -1429,7 +1427,6 @@ pub(crate) fn handle_key(
             } else if !ui.composer.text.is_empty() {
                 ui.composer.kill_line();
             } else {
-                
                 let now = Instant::now();
                 if ui
                     .last_escape
@@ -1467,7 +1464,6 @@ pub(crate) fn handle_key(
                 let q = first_word(query.trim_start_matches('/'));
                 let items = palette_matches(q);
                 if items.is_empty() {
-
                 } else {
                     let next = palette_complete(&ui.composer.text, ui.palette_sel);
                     ui.composer.text = next.clone();
@@ -1484,8 +1480,7 @@ pub(crate) fn handle_key(
                     if needs_args && !has_args {
                         return Ok(false);
                     }
-                } 
-                  
+                }
             }
             let Some(line) = ui.composer.submit() else {
                 return Ok(false);
@@ -1796,10 +1791,8 @@ pub(crate) fn ui_loop(
         None => None,
     };
     let row = match selected {
-        
         Some(row) => session_with_overrides(row, &session),
         None => {
-
             let row = match db.latest_session()? {
                 Some(row) if session_is_pristine(&row) => row,
                 _ => db.create_session("Untitled")?,
@@ -1835,7 +1828,7 @@ pub(crate) fn ui_loop(
     let mut need_draw = true;
     while !quit {
         let mut progressed = false;
-        
+
         if ui.run.is_some() {
             let mut events = Vec::new();
             if let Some(running) = &mut ui.run {
@@ -1926,7 +1919,6 @@ pub(crate) fn ui_loop(
             ui.tick = ui.tick.wrapping_add(1);
         }
         if need_draw || progressed || busy {
-
             terminal.draw(|f| draw(&mut ui, f))?;
             need_draw = false;
         }
@@ -2017,7 +2009,6 @@ pub(crate) fn handle_mouse(ui: &mut Ui, kind: MouseEventKind, column: u16, row: 
                     ui.palette_sel = (ui.palette_sel + n - 1) % n;
                 }
             } else if over_composer {
-
                 ui.composer.scroll_up(1);
             } else {
                 ui.follow = false;
@@ -2097,7 +2088,10 @@ pub(crate) fn transcript_link_at(ui: &Ui, column: u16, row: u16) -> Option<Strin
     };
     let mut best: Option<(usize, usize)> = None;
     let mut search = 0usize;
-    while let Some(pos) = flat[search..].find("http://").or_else(|| flat[search..].find("https://")) {
+    while let Some(pos) = flat[search..]
+        .find("http://")
+        .or_else(|| flat[search..].find("https://"))
+    {
         let start = search + pos;
         let mut end = flat[start..]
             .find(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '>' | ',' | ';'))
@@ -2330,11 +2324,7 @@ fn existing_file_token(tok: &str) -> Option<std::path::PathBuf> {
     } else {
         std::path::PathBuf::from(clean)
     };
-    if path.is_file() {
-        Some(path)
-    } else {
-        None
-    }
+    if path.is_file() { Some(path) } else { None }
 }
 
 pub(crate) fn load_scope_file(ui: &mut Ui, path: &std::path::Path) -> usize {

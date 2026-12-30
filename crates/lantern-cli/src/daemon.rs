@@ -1,9 +1,7 @@
-
-
 use crate::run::{self, short_flow_id};
 use lantern_core::config::Config;
-use lantern_core::storage::models::QueueStatus;
 use lantern_core::storage::Db;
+use lantern_core::storage::models::QueueStatus;
 use lantern_core::timeutil;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -72,7 +70,6 @@ pub fn queue_add(
     max_requests_per_host: u32,
     max_total_requests: u32,
 ) -> anyhow::Result<()> {
-
     run::parse_roles(roles.as_deref())?;
     let db = Db::open(&config.paths.db())?;
     let options = QueueOptions {
@@ -250,9 +247,7 @@ async fn beacon_collector(config: &Config) -> Option<(String, u16)> {
                 if ok {
                     let dir = root.join("beacons");
                     let _ = std::fs::create_dir_all(&dir);
-                    let count = std::fs::read_dir(&dir)
-                        .map(|rd| rd.count())
-                        .unwrap_or(0);
+                    let count = std::fs::read_dir(&dir).map(|rd| rd.count()).unwrap_or(0);
                     if count > 20_000 {
                         let _ = sock
                             .write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
@@ -279,15 +274,10 @@ async fn beacon_collector(config: &Config) -> Option<(String, u16)> {
                         if !valid_job_id(result_id) {
                             continue;
                         }
-                        let results_dir = root
-                            .join("beacon_jobs")
-                            .join(&host_id)
-                            .join("results");
+                        let results_dir = root.join("beacon_jobs").join(&host_id).join("results");
                         let _ = std::fs::create_dir_all(&results_dir);
-                        let _ = std::fs::write(
-                            results_dir.join(format!("{result_id}.txt")),
-                            output,
-                        );
+                        let _ =
+                            std::fs::write(results_dir.join(format!("{result_id}.txt")), output);
                     }
                     let jobs_root = root.join("beacon_jobs").join(&host_id);
                     let pending_dir = jobs_root.join("pending");
@@ -479,8 +469,7 @@ mod tests {
     }
 
     fn collector_config(name: &str) -> (Config, std::path::PathBuf) {
-        let root =
-            std::env::temp_dir().join(format!("lantern-c2-{}-{name}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("lantern-c2-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let mut config = Config::load().unwrap();
         config.paths = lantern_core::config::Paths::new(root.clone());
@@ -500,10 +489,16 @@ mod tests {
         assert_eq!(status, 400, "traversal host_id must be rejected");
 
         let (status, _) = post(port, "../evil", "ok-host", "v hostname=x").await;
-        assert_eq!(status, 401, "traversal auth must be rejected as unauthorized");
+        assert_eq!(
+            status, 401,
+            "traversal auth must be rejected as unauthorized"
+        );
 
         let (status, _) = post(port, "not-a-lntn-token", "ok-host", "v hostname=x").await;
-        assert_eq!(status, 401, "auth without the lntn- prefix must be rejected");
+        assert_eq!(
+            status, 401,
+            "auth without the lntn- prefix must be rejected"
+        );
 
         let (status, _) = post(
             port,
@@ -531,9 +526,24 @@ mod tests {
         std::env::set_var("LANTERN_C2_TOKEN", "lntn-shared-secret-01");
         let (config2, root2) = collector_config("strict");
         let (_, port2) = beacon_collector(&config2).await.unwrap();
-        let (status, _) = post(port2, "lntn-abcdef1234567890", "prod-web-01", "v hostname=x").await;
-        assert_eq!(status, 401, "a well-formed but wrong token must be rejected");
-        let (status, _) = post(port2, "lntn-shared-secret-01", "prod-web-01", "v hostname=x").await;
+        let (status, _) = post(
+            port2,
+            "lntn-abcdef1234567890",
+            "prod-web-01",
+            "v hostname=x",
+        )
+        .await;
+        assert_eq!(
+            status, 401,
+            "a well-formed but wrong token must be rejected"
+        );
+        let (status, _) = post(
+            port2,
+            "lntn-shared-secret-01",
+            "prod-web-01",
+            "v hostname=x",
+        )
+        .await;
         assert_eq!(status, 200);
         assert_eq!(
             std::fs::read_dir(root2.join("beacons")).unwrap().count(),
@@ -668,7 +678,7 @@ mod tests {
             "example.com".into(),
             None,
             false,
-            true, 
+            true,
             Some(1),
             false,
             2,
@@ -759,8 +769,7 @@ mod tests {
         let flow_id = jobs[0].flow_id.as_deref().expect("the job ran a flow");
         let flow = db.get_flow(flow_id).unwrap().expect("the flow exists");
         assert_eq!(
-            flow.options["autonomous"],
-            true,
+            flow.options["autonomous"], true,
             "the queued job ran in autonomous mode"
         );
     }
@@ -788,7 +797,10 @@ mod tests {
         let jobs = db.list_queue(None).unwrap();
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].id, job.id);
-        assert!(jobs[0].options.is_none(), "the legacy row keeps null options");
+        assert!(
+            jobs[0].options.is_none(),
+            "the legacy row keeps null options"
+        );
         assert_eq!(jobs[0].status, QueueStatus::Done, "{:?}", jobs[0].error);
     }
 
@@ -800,13 +812,10 @@ mod tests {
         let (_, port) = beacon_collector(&config).await.unwrap();
 
         let db = std::sync::Arc::new(Db::open(&config.paths.db()).unwrap());
-        let budget = std::sync::Arc::new(lantern_core::budget::Budget::new(
-            config.data_cap_bytes,
-            0,
-        ));
-        let scope = std::sync::Arc::new(
-            lantern_core::scope::Scope::parse("127.0.0.1, localhost").unwrap(),
-        );
+        let budget =
+            std::sync::Arc::new(lantern_core::budget::Budget::new(config.data_cap_bytes, 0));
+        let scope =
+            std::sync::Arc::new(lantern_core::scope::Scope::parse("127.0.0.1, localhost").unwrap());
         let ctx = lantern_tools::ctx::ToolCtx::new(
             std::sync::Arc::new(config.clone()),
             db,
@@ -851,11 +860,16 @@ mod tests {
         );
         let jobs_root = root.join("beacon_jobs").join("prod-web-01");
         assert_eq!(
-            std::fs::read_dir(jobs_root.join("pending")).unwrap().count(),
+            std::fs::read_dir(jobs_root.join("pending"))
+                .unwrap()
+                .count(),
             0,
             "served jobs leave the pending dir"
         );
-        assert_eq!(std::fs::read_dir(jobs_root.join("sent")).unwrap().count(), 1);
+        assert_eq!(
+            std::fs::read_dir(jobs_root.join("sent")).unwrap().count(),
+            1
+        );
 
         let (status, _) = post(
             port,
@@ -876,17 +890,16 @@ mod tests {
             .execute(json!({"action": "list", "host": "prod-web-01"}), &ctx)
             .await
             .unwrap();
-        let results = out
-            .data
-            .get("results")
-            .and_then(|v| v.as_array())
-            .unwrap();
+        let results = out.data.get("results").and_then(|v| v.as_array()).unwrap();
         assert_eq!(results.len(), 1);
         assert_eq!(
             results[0].get("job_id").and_then(|v| v.as_str()),
             Some(job_id.as_str())
         );
-        assert_eq!(results[0].get("output").and_then(|v| v.as_str()), Some("root"));
+        assert_eq!(
+            results[0].get("output").and_then(|v| v.as_str()),
+            Some("root")
+        );
         let sent = out.data.get("sent").and_then(|v| v.as_array()).unwrap();
         assert_eq!(sent.len(), 1);
         assert_eq!(
@@ -903,13 +916,10 @@ mod tests {
         let (_, port) = beacon_collector(&config).await.unwrap();
 
         let db = std::sync::Arc::new(Db::open(&config.paths.db()).unwrap());
-        let budget = std::sync::Arc::new(lantern_core::budget::Budget::new(
-            config.data_cap_bytes,
-            0,
-        ));
-        let scope = std::sync::Arc::new(
-            lantern_core::scope::Scope::parse("127.0.0.1, localhost").unwrap(),
-        );
+        let budget =
+            std::sync::Arc::new(lantern_core::budget::Budget::new(config.data_cap_bytes, 0));
+        let scope =
+            std::sync::Arc::new(lantern_core::scope::Scope::parse("127.0.0.1, localhost").unwrap());
         let ctx = lantern_tools::ctx::ToolCtx::new(
             std::sync::Arc::new(config.clone()),
             db,
@@ -1006,11 +1016,7 @@ mod tests {
             .execute(json!({"action": "list", "host": "prod-web-01"}), &ctx)
             .await
             .unwrap();
-        let results = out
-            .data
-            .get("results")
-            .and_then(|v| v.as_array())
-            .unwrap();
+        let results = out.data.get("results").and_then(|v| v.as_array()).unwrap();
         assert_eq!(results.len(), 2);
         let ids: Vec<&str> = results
             .iter()

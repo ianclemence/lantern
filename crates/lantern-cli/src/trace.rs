@@ -1,9 +1,7 @@
-
-
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use lantern_core::config::Config;
 use lantern_core::storage::Db;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::PathBuf;
 
 fn open(config: &Config) -> Result<Db> {

@@ -1,15 +1,13 @@
-
-
 use lantern_core::budget::Budget;
 use lantern_core::canary::Canary;
 use lantern_core::config::Config;
 use lantern_core::ids;
 use lantern_core::scope::Scope;
-use lantern_core::storage::models::FlowStatus;
 use lantern_core::storage::Db;
+use lantern_core::storage::models::FlowStatus;
 use lantern_tools::ctx::ToolCtx;
 use lantern_tools::registry::Registry;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::sync::Arc;
 
 pub struct Args {
@@ -147,10 +145,7 @@ fn tool_and_input(args: &Args) -> anyhow::Result<(&'static str, Value)> {
                 "concurrency": 128,
             }),
         ),
-        "subdomains" | "subdomain" => (
-            "subdomain_enum",
-            json!({"domain": host}),
-        ),
+        "subdomains" | "subdomain" => ("subdomain_enum", json!({"domain": host})),
         "sqli" | "sql-injection" => (
             "sqli_probe",
             json!({
@@ -166,10 +161,7 @@ fn tool_and_input(args: &Args) -> anyhow::Result<(&'static str, Value)> {
                 "attacker_cookie": args.attacker_cookie.clone().unwrap_or_default(),
             }),
         ),
-        "spoof" | "email-identity" | "dmarc" => (
-            "spoof_audit",
-            json!({"domain": host}),
-        ),
+        "spoof" | "email-identity" | "dmarc" => ("spoof_audit", json!({"domain": host})),
         "cve" | "cves" => (
             "cve_match",
             json!({"text": args.banner.clone().unwrap_or_default()}),
@@ -296,11 +288,7 @@ pub async fn run(config: Config, args: Args) -> anyhow::Result<()> {
                     .map(|id| format!("\nfinding_id: {id}"))
                     .unwrap_or_default(),
             );
-            if out.ok {
-                0
-            } else {
-                2
-            }
+            if out.ok { 0 } else { 2 }
         }
         Err(e) => {
             ctx.event("error", "probe", &format!("{tool}: {e}"), None);
