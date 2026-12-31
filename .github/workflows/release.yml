@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   build:
-    name: "cross-compile ${{ matrix.target }}: lantern-beacon everywhere, plus lantern on the host target; sha256sums per target"
+    name: "cross-compile ${{ matrix.target }}: lantern-beacon on every target, lantern additionally on the host target; sha256sums"
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -38,26 +38,19 @@ jobs:
             target
           key: release-${{ matrix.target }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: release-${{ matrix.target }}-
-      - name: aarch64 cross toolchain and arm64 OpenSSL
+      - name: aarch64 cross toolchain
         if: matrix.target == 'aarch64-unknown-linux-gnu'
-        run: |
-          sudo dpkg --add-architecture arm64
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libssl-dev:arm64 pkg-config
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu
       - name: mingw-w64 cross toolchain
         if: matrix.target == 'x86_64-pc-windows-gnu'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mingw-w64
       - name: build lantern and lantern-beacon (host target)
         if: matrix.host
         run: cargo build --release --locked --bin lantern --bin lantern-beacon --target "$TARGET"
-      - name: build lantern-beacon (aarch64, cross-linked against arm64 OpenSSL)
+      - name: build lantern-beacon (aarch64, std-only, no OpenSSL)
         if: matrix.target == 'aarch64-unknown-linux-gnu'
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
-          PKG_CONFIG_ALLOW_CROSS: "1"
-          PKG_CONFIG_LIBDIR: /usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig
-          OPENSSL_INCLUDE_DIR: /usr/include/aarch64-linux-gnu
-          OPENSSL_LIB_DIR: /usr/lib/aarch64-linux-gnu
         run: cargo build --release --locked --bin lantern-beacon --target "$TARGET"
       - name: build lantern-beacon (windows, schannel TLS, no OpenSSL)
         if: matrix.target == 'x86_64-pc-windows-gnu'

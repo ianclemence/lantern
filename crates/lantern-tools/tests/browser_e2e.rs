@@ -41,6 +41,10 @@ async fn spawn_page_server() -> (String, tokio::task::JoinHandle<()>) {
 
 #[tokio::test]
 async fn browser_drives_the_eval_target_end_to_end() {
+    if std::env::var_os("LANTERN_SKIP_BROWSER_E2E").is_some() {
+        eprintln!("browser e2e skipped by LANTERN_SKIP_BROWSER_E2E");
+        return;
+    }
     let mut config = lantern_core::config::Config::load().unwrap();
     config.paths =
         lantern_core::config::Paths::new(std::env::temp_dir().join("lantern-browser-e2e"));
