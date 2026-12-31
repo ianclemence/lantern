@@ -151,7 +151,7 @@ sha256sum lantern-beacon-x86_64-unknown-linux-gnu
 Then queue the update job — URL first, expected SHA-256 second:
 
 ```
-update http://collector.lantern.local:7800/bin/lantern-beacon 0b366c31c5b43ecc0a26595a1aa9f48172e1989cf28324d156252bdbb22facae
+update http://collector.lantern.local:7800/bin/lantern-beacon dc8f56a25cfbc3d0dd2a7c47236dd295b1e423a859bcb634f0697d7f87776582
 ```
 
 The beacon downloads over plain HTTP (10 MiB cap), hashes what it

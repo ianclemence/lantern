@@ -100,7 +100,7 @@ differs.
 |---|---|
 | click a TEAM row | enter that worker's stream |
 | click the same row again | return to the main transcript |
-| `Tab` | cycle to the next worker (or enter the first from the main view) |
+| `ctrl+tab` | cycle to the next worker (or enter the first from the main view) |
 | `Esc` | return to the main transcript |
 
 Entering and leaving announces itself in the transcript as a system line

@@ -32,7 +32,7 @@ export LANTERN_EVASION='{"ua_pool":"browser","delay_ms":250,"jitter_ms":250,"pac
 | `pacing` | `fixed`, `human` | `fixed` | the pacing shape — see below |
 | `rate_per_host_per_sec` | integer | `0` (off) | hard rate floor per host: requests closer than `1000/n` ms are spread |
 | `tls` | `native`, `rustls` | `native` | which TLS stack the clients request |
-| `http2` | boolean | `false` | request HTTP/2 negotiation |
+| `http2` | boolean | `false` | force HTTP/2 prior knowledge on the client pair |
 | `headers` | `true`, `"auto"`, or object | off | header families per user agent, plus your own headers |
 
 Unknown values are warned about and fall back to the default behavior —
@@ -94,24 +94,20 @@ Your headers win: an auto header is skipped when you supply the same name.
 
 ## TLS stack and HTTP/2
 
-`tls: rustls` and `http2: true` ask the client layer to build alternate
-clients — a separate client pair per (TLS stack, HTTP/2) combination,
-cached, so switching profiles mid-run does not rebuild clients per request.
+`tls: rustls` and `http2: true` change how Lantern's clients are built —
+a separate client pair per (TLS stack, HTTP/2) combination, built once and
+cached, so the profile costs nothing after the first request:
 
-One honest note about this build: **both toggles currently compile to the
-native-TLS stack and default version negotiation**. This build's reqwest
-is compiled without the rustls and HTTP/2 features, so requesting them
-warns once in the log and proceeds with native TLS:
+- `tls: rustls` builds the client pair on reqwest's rustls backend
+  (`use_rustls_tls`), distinct from the default native-TLS pair.
+- `http2: true` builds the pair with **HTTP/2 prior knowledge** — the
+  client speaks h2 immediately instead of negotiating over ALPN. Use it
+  against endpoints you know serve HTTP/2; against an HTTP/1.1-only
+  server, prior knowledge fails where negotiation would have fallen back.
 
-```
-tls=rustls requested but reqwest was built without a rustls backend; using the native-tls stack for the rustls client pair
-http2=true requested but reqwest was built without the http2 feature; using default version negotiation
-```
-
-The keys are real, the profile is stored faithfully, and the fallback is
-loud, not silent — when the reqwest features flip, the toggles start
-biting with no configuration change. Until then, treat `tls` and `http2`
-as declared intent.
+The four combinations (native/rustls × http1/http2) each build their own
+client pair, cached separately under the (stack, http2) key — the toggles
+cannot silently collapse into the default client.
 
 ## What the profile does not touch
 
@@ -138,5 +134,5 @@ export LANTERN_EVASION='{"ua_pool":"custom","user_agents":["Mozilla/5.0 (X11; Li
 ```
 
 Set the variable, run the engagement, and `lantern`'s log shows the
-profile decisions — including any fallback warnings — so the traffic
-shape you ran is always reconstructible afterwards.
+profile decisions, so the traffic shape you ran is always
+reconstructible afterwards.

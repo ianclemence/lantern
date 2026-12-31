@@ -4,6 +4,120 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.9.0] - 2026-12-31
+
+### The compiled agent
+
+- **lantern-beacon is a full agent** (crates/lantern-beacon): the std-only
+  binary grew real job verbs — `pull` (absolute path, 64 KiB base64 chunks,
+  2 MiB cap), `push` (creates parents, confirms bytes), `ps` (80 PIDs),
+  `services` (systemd units + wants + init.d), `screenshot` (import/scrot/
+  grim, honest when headless), `tunnel`/`tunnel-stop`/`tunnels` (in-process
+  TCP forwarders, 8 concurrent, persistent registry), `update` (self-update),
+  and the shell fallback for everything else. 22 tests, wire format
+  unchanged: `job:<hexid>:<cmd>` out, `result:<hexid>:<output>` back.
+- **Self-update with sha256 verification**: `update <url> <sha256>` downloads
+  over http (10 MiB cap), verifies the digest before swapping, renames the
+  new binary over the running one and respawns; on Windows it stages
+  `.new` + a `.pending` marker the next start applies (a running exe cannot
+  rename itself there).
+- **The results spool honors the ack**: an `ok` from the collector now clears
+  only the results it received — freshly computed job results stay spooled
+  and reach the collector on the next check-in (previously the ack dropped
+  them; found by running the real binary against a mock collector).
+- **Cross-compile matrix staged and checksummed** in
+  `crates/lantern-beacon/dist/`: x86_64 + aarch64 Linux ELF, x86_64 Windows
+  PE, and `SHA256SUMS` — the same digest list a self-update job quotes.
+
+### Evasion depth
+
+- **EvasionProfile** (`lantern-tools/src/ctx.rs`), set process-wide via
+  `LANTERN_EVASION` json: UA pools (the lantern agent, the eight-agent
+  browser pool, or a custom pool with rotation), per-host `delay_ms`/`
+  jitter_ms`, a `rate_per_host_per_sec` floor, and two pacing shapes —
+  `fixed` and `human` (bursts of 2–5 requests at 150–400 ms, then a
+  1,200–3,500 ms pause, tracked per host).
+- **Header families**: `headers: auto` derives the family headers a user
+  agent implies — Chrome's `Sec-CH-UA` with the major version parsed from
+  the agent string, platform, `Sec-Fetch-*` navigation set; Firefox's
+  language/q=0.5 variant; WebKit's minimal pair. Custom headers merge over
+  the family.
+- **TLS stack and HTTP/2 toggles are real**: `tls: rustls` builds the
+  client pair on reqwest's rustls backend, `http2: true` forces h2 prior
+  knowledge; each (stack, http2) combination is its own cached client pair,
+  and a test pins that all four are distinct. The workspace reqwest features
+  now include rustls-tls and http2.
+- **New docs/evasion.md** documents every key, the burst shape, and the
+  honest boundaries (host binaries pace themselves; budgets are separate).
+
+### BloodHound-class AD graphing
+
+- **ad_graph actions**: `enum`, `paths`, `kerberoastable`, `asrep`,
+  `session`, `local-admins`, `laps`, `gpo`, `export-bloodhound` over LDAP
+  with paged searches (default 5,000 objects, hard cap 20,000).
+- **All-path enumeration ranked by cost**: every simple path from enabled
+  users to privileged groups up to depth 6, cost = hops + privileged jumps,
+  top 10 per target, bounded at 500 starters and 1,000 paths per start.
+- **local-admins** runs `net localgroup Administrators` through the
+  lateral_exec WinRM transport (NTLMv2 in-process, pass-the-hash via
+  `winrm_nthash`), max 20 hosts, 300 ms spacing, and merges `AdminTo` edges
+  into the graph.
+- **laps reports presence first**: LAPS v1/v2 detection and bind
+  readability by default; password values only behind `reveal: true`.
+- **gpo** maps every GPO to its linked OUs and what each OU inherits
+  (gPLink parsing, enabled/enforced flags, ancestor chain).
+- **export-bloodhound** writes the graph as a BloodHound-shaped JSON
+  artifact (`data.users/groups/computers/domains`, `meta.version: 3`),
+  expanding local-admin group memberships into `AdminTo` edges.
+- **session says what LDAP can't**: lastLogonTimestamp recency (14 days)
+  with an explicit note that session edges need RPC/SMB collection.
+
+### The exploitation layer
+
+- **Exploit chains** (`exploit.rs`): multi-step chain templates — each step
+  a request, extractions from earlier responses threaded into later steps
+  as variables, every step traffic-captured, confirmation bound to the
+  final step's evidence.
+- **jwt_analyze offline crack**: `crack: true` tests HS256/HS384/HS512
+  secrets against an embedded top-500 list or a supplied wordlist (path
+  restricted to the tools dir and data root), hard-capped at 2,000
+  candidates with honest truncation reporting; HMACs pinned to RFC vectors.
+- **win_beacon dump-lsass**: the operator-gated LSASS capture flow — a
+  WinRM elevation pre-check (password or NT hash, pass-the-hash supported),
+  then a beacon job running `rundll32 comsvcs.dll MiniDump` against the
+  lsass pid (self-checks elevation and reports honestly when the session
+  is not admin), then a pull job streaming the .dmp back in 64 KiB chunks
+  (32 MiB cap) into the flow artifacts.
+
+### The interface
+
+- **TUI worker view**: click a TEAM sidebar row to enter a worker's stream
+  (`▸` marker + header badge), `ctrl+tab` cycles workers, `Esc` or a second
+  click returns; the stream renders identically to the main transcript.
+- **tool_schema + the index-only registry**: roles carry full JSON schemas
+  for their top-6 focus tools and a 60-char-description index for the rest;
+  an index-only call proceeds with a schema reminder, and `tool_schema`
+  serves any registered tool's exact schema on demand.
+
+### Evaluation, CI, release
+
+- **Persona eval**: `lantern eval` compares persona on/off — seeded memory,
+  paired flows, per-metric deltas and a winner, so the soul block earns its
+  tokens with numbers.
+- **CI**: GitHub Actions runs the workspace tests (no_comments, tool_proof,
+  e2e; browser e2e skipped on runners) with fmt/clippy advisory; CI and
+  release workflows cache the cargo build; `scripts/ci-local.sh` and
+  `scripts/ci-watch.sh` reproduce the same gates on the release machine.
+- **Release workflow**: tagged pushes cross-compile the beacon matrix
+  (x86_64/aarch64 Linux, Windows) with per-target sha256sums, plus the host
+  lantern build.
+- **Capability-drift test repointed** to the living docs (`docs/README.md`)
+  now that the matrix lives with the guide.
+- **docs/**: new Evasion page; Persistence gains the compiled-agent, job
+  verb, self-update, cross-compile, and AD-graph sections; the TUI page
+  documents the worker view; the Cookbook grows tunneling, file pull/push,
+  screenshot, self-update, LSASS, BloodHound, and evasion prompts.
+
 ## [0.8.2] - 2026-12-30
 
 ### Live-fire hardening

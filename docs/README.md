@@ -37,6 +37,8 @@ this page whenever you need to find the right document.
   takeover angles, phishing campaigns, and the MFA ride-through proxy.
 - [Persistence](persistence.md) — beacons, the command channel, internal
   recon, TCP relay, and the compiled `lantern-beacon` binary.
+- [Evasion](evasion.md) — the EvasionProfile: pacing shapes, user-agent
+  pools, per-family headers, TLS stack and HTTP/2 toggles.
 - [Reverse Engineering](reverse-engineering.md) — `rea_analyze` across the
   four surfaces, with the Honeycoin worked example.
 

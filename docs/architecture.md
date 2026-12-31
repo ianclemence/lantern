@@ -19,7 +19,10 @@ lantern-llm     chat clients (OpenAI-compatible, Anthropic), streaming,
                 embeddings, context window
 lantern-core    config, host profiling, graph/evidence storage, budget,
                 scope, retention, canary
-lantern-beacon  the compiled, standalone beacon binary
+lantern-beacon  the compiled, standalone beacon agent: std-only binary,
+                job verbs (pull/push/ps/services/screenshot/tunnels),
+                self-update with sha256 verification, systemd-user
+                persistence, the same wire protocol as the shell beacons
 lantern-skills  the embedded skill library (125 skills)
 lantern-release release tooling, SBOM
 umber-finch-wasm the no_std wasm core of the device-inspection package
@@ -35,6 +38,17 @@ Two load-bearing choices:
   delegated sub-task — passes through `Registry::execute`, which applies the
   scope check and the offensive gate before the tool body runs. There is no
   second path.
+
+### The beacon's cross-compile matrix
+
+`lantern-beacon` is the one artifact built for machines that are not this
+machine, so its release matrix is staged and checksummed in
+`crates/lantern-beacon/dist/`: x86_64 and aarch64 Linux ELF binaries, a
+x86_64 Windows PE executable, and a `SHA256SUMS` list that both the
+release process and the beacon's own self-update verb verify before any
+byte is swapped. The crate is std-only by policy — no TLS, no async
+runtime, no dependencies beyond libc — which is what keeps a half-megabyte
+agent buildable for all three targets from one checkout.
 
 ## One flow's life through the system
 
@@ -238,7 +252,8 @@ measurements; the CHANGELOG's 0.8.0 entry records the full study context.
 history from repeating:
 
 - **Capability-drift tests** fail when a prompt names a tool the build
-  lacks, or `docs/CAPABILITY_MATRIX.md` disagrees with the registry.
+  lacks, or when the living docs (`docs/README.md`) name something the
+  registry does not contain.
 - **The comment-ban lexer** walks every `.rs` file and fails on any comment
   — a standing code rule, compiler-enforced.
 - **The tool-proof matrix** executes every native tool against real local

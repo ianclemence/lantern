@@ -155,7 +155,8 @@ which of acme's domain accounts are AS-REP roastable? give me hashcat
 format
 ```
 ```
-crack this JWT's secret against the top-1000 passwords: <token>
+crack this JWT's HS256 secret offline — embedded top-500 first, then my
+wordlist if it survives: <token>
 ```
 
 > **The lockout doctrine**: every credential tool spaces its attempts,
@@ -242,6 +243,30 @@ relay acme's internal 10.0.0.5:445 back through the beacon — loopback
 port 1445
 ```
 ```
+open a tunnel on the compiled beacon at FINBANK-KAV1 — listener 13389
+forwarding to 10.20.0.15:3389, and show me the tunnel list after
+```
+```
+pull /etc/shadow's neighbor /etc/krb5.keytab off FINBANK-KAV1 through a
+beacon job — chunked base64, I'll reassemble
+```
+```
+push this 2KB agent config onto FINBANK-KAV1 at /opt/lntn/config.json
+through a beacon push job
+```
+```
+what's running on FINBANK-KAV1? beacon job: process list and the
+services inventory
+```
+```
+grab a screenshot from FINBANK-KAV1's desktop session via a beacon job —
+and tell me honestly if it's headless
+```
+```
+update the beacon on FINBANK-KAV1 to the 0.9.0 binary from my collector
+— http URL plus the sha256 from SHA256SUMS, verify before swap
+```
+```
 what did the beacon see since last check-in? show the intel
 ```
 ```
@@ -251,10 +276,18 @@ run `whoami /all` on acme-serv01 over WinRM as the test user — capture it
 stage the Windows beacon for acme's domain-joined machine — credential
 surface inventory only, presence not values
 ```
+```
+remove the windows beacon from acme-ws-42 — the -Uninstall command,
+task, state dir and script
+```
+```
+dump LSASS on acme-ws-42 through the beacon — elevated WinRM pre-check
+with the NT hash, comsvcs minidump, pull it back in chunks
+```
 
 ---
 
-## 9. Lateral movement
+## 9. Lateral movement — the AD graph
 
 ```
 map acme's Active Directory: users, groups, trusts — then the shortest
@@ -262,6 +295,31 @@ paths to Domain Admins
 ```
 ```
 who is kerberoastable in acme's domain? who skips pre-auth?
+```
+```
+enumerate ALL paths from acme's enabled users to every privileged group —
+rank them by cost, cheapest first
+```
+```
+which Domain Controllers and file servers does jane.doe administer? pull
+the local-admin map off acme's domain over WinRM — pass-the-hash with her
+NT hash
+```
+```
+which of acme's workstations have LAPS, and can my bind account read
+them? presence first — reveal values only when I say so
+```
+```
+map acme's GPO landscape: every GPO, which OUs it's linked to, what each
+OU actually inherits
+```
+```
+export acme's AD graph as a BloodHound JSON — local-admin edges from the
+net localgroup results included
+```
+```
+who authenticated on acme's domain in the last two weeks? lastLogonTimestamp
+recency — and be honest about what LDAP can't tell me about sessions
 ```
 ```
 from the AD graph, which compromised account reaches the finance share in
@@ -389,6 +447,33 @@ which of our skills cover payment-fintech assessments?
 plan tomorrow's sector engagement: 12 banks, 3 countries — what order and
 why
 ```
+
+---
+
+## 16. Evasion — pace the traffic, keep the evidence
+
+Set the persona once; every in-process request follows it.
+
+```
+run tonight's recon quiet: browser user-agent pool, auto header families,
+human pacing — bursts, not a metronome
+```
+```
+scan acme at rate_per_host_per_sec 20 inside the maintenance window —
+fast but never faster than the floor
+```
+```
+use a custom user-agent pool matching the client's fleet — Chrome 131 on
+Windows, Firefox 133 on macOS — with rotation
+```
+```
+build the http clients on the rustls stack and force http2 prior
+knowledge against acme's edge
+```
+
+The profile lives in `LANTERN_EVASION` — one JSON object, documented in
+[Evasion](evasion.md). Pacing changes how requests read on the wire; it
+never touches scope, budgets, or the evidence record.
 
 ---
 
