@@ -17,9 +17,6 @@ version = "0.8.2"
 edition = "2021"
 rust-version = "1.85"
 license = "Apache-2.0"
-authors = ["ianclemence"]
-repository = "https://github.com/ianclemence/lantern"
-description = "Terminal security agent for authorized testing, from recon to proof"
 
 [workspace.dependencies]
 # internal
@@ -50,6 +47,8 @@ tokio = { version = "1.45", features = [
     "json",
     "gzip",
     "native-tls",
+    "rustls-tls",
+    "http2",
     "charset",
     "cookies",
 ] }

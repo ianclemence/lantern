@@ -159,6 +159,17 @@ pub static SKILLS: &[Skill] = &[
         ],
     },
     Skill {
+        name: "crypto-audit",
+        description: "Senior cryptography engineering contract: evidence-backed audits \
+                      across zk circuits, MPC, signatures, encryption, key exchange, \
+                      side channels and post-quantum posture, with a verdict-first \
+                      report shape and a hard ban on speculative findings.",
+        files: &[SkillFile {
+            name: "SKILL.md",
+            text: include_str!("../assets/crypto-audit/SKILL.md"),
+        }],
+    },
+    Skill {
         name: "socratic-tutor",
         description: "Structured Socratic operator training: diagnostic placement, a \
                       skill map, spaced review and a final assessment.",

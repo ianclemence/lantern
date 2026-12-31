@@ -381,6 +381,7 @@ impl Tool for KerberosEnum {
             let mut results: Vec<KerberosResult> = Vec::with_capacity(users.len());
             let mut unknown = 0usize;
             let mut exists = 0usize;
+            let mut preauth = 0usize;
             let mut roastable = 0usize;
             let mut no_reply = 0usize;
             let mut traffic_id = None;
@@ -397,6 +398,12 @@ impl Tool for KerberosEnum {
                             roastable += 1;
                         } else if r.exists {
                             exists += 1;
+                            if matches!(
+                                r.kdc_code,
+                                Some(KDC_ERR_PREAUTH_FAILED) | Some(KDC_ERR_PREAUTH_REQUIRED)
+                            ) {
+                                preauth += 1;
+                            }
                         } else {
                             unknown += 1;
                         }
@@ -430,7 +437,8 @@ impl Tool for KerberosEnum {
 
             let summary = format!(
                 "Kerberos {host}:{port} realm {realm}: {} checked, {exists} exist, \
-                 {roastable} AS-REP roastable, {unknown} unknown, {no_reply} no reply{}",
+                  {preauth} preauth-gated, {roastable} AS-REP roastable, {unknown} unknown, \
+                  {no_reply} no reply{}",
                 results.len(),
                 if truncated {
                     format!(" (list truncated to {max_users})")
@@ -448,6 +456,7 @@ impl Tool for KerberosEnum {
                     "summary": {
                         "checked": results.len(),
                         "exists": exists + roastable,
+                        "preauth": preauth,
                         "roastable": roastable,
                         "unknown": unknown,
                         "no_reply": no_reply,

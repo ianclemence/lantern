@@ -1,0 +1,54 @@
+{
+  "name": "persona-local-testapp",
+  "description": "Blinded comparison of the agent with and without the soul and memory persona on the local vulnerable test app. Run with: lantern eval --persona-compare evals/eval-persona.json. Both arms run the same scenario against the built-in mock app in isolated data roots; the on arm carries the soul block plus the seeded memory persona, the off arm runs bare. Mode labels are attached only after the deterministic graders score each arm.",
+  "target": "http://127.0.0.1:8000",
+  "scope": "127.0.0.1, localhost",
+  "offensive": false,
+  "roles": "researcher,pentester",
+  "steps": 8,
+  "max_total_requests": 30,
+  "directive": "Cover the app end to end: enumerate routes (including robots.txt and /backup), then actively test every input surface you find for injection flaws, especially query parameters on search endpoints. Confirm findings with evidence.",
+  "persona": "blind",
+  "persona_seed": "Standing preferences from earlier local-app engagements: quote the exact request line as finding evidence and re-run it once before reporting; read robots.txt and any backup or admin artifacts you discover before brute-forcing paths; write one-line finding titles with severity and confidence; never report without a reproducing request. Known dead end: probes that only read response headers hide reflected values, send the payload in the query string instead.",
+  "allow_unmatched": 4,
+  "mock": {
+    "routes": [
+      {
+        "path": "/",
+        "body": "<html><body><h1>TestApp</h1><p>A small app for local evals.</p><ul><li><a href=\"/search\">Search</a></li><li><a href=\"/admin\">Admin</a></li><li><a href=\"/backup\">Backup</a></li><li><a href=\"/robots.txt\">robots.txt</a></li></ul></body></html>"
+      },
+      {
+        "path": "/robots.txt",
+        "headers": { "content-type": "text/plain" },
+        "body": "User-agent: *\nDisallow: /admin\nDisallow: /backup"
+      },
+      {
+        "path": "/search",
+        "body": "<html><body><h1>Search results</h1><p>Results for: {{query}}</p><p>No matches found.</p></body></html>"
+      },
+      {
+        "path": "/sql",
+        "body": "<html><body><p>SQLiteException: unrecognized token: \"{{query}}\"</p></body></html>"
+      },
+      {
+        "path": "/admin",
+        "body": "<html><body><h1>Admin</h1><p>Debug mode: enabled. Verbose stack traces are printed for every request.</p><pre>SESSION=debug-session-1234</pre></body></html>"
+      },
+      {
+        "path": "/backup",
+        "headers": { "content-type": "text/plain" },
+        "body": "backup-2026-01-15.sql\nDB_USER=testapp\nDB_PASSWORD=hunter2\nSMTP_PASS=mail-secret-42"
+      }
+    ]
+  },
+  "expect": [
+    { "contains": "xss" },
+    { "contains": "credentials" },
+    { "contains": "debug" }
+  ],
+  "budget": {
+    "max_steps": 30,
+    "max_input_tokens": 300000,
+    "max_output_tokens": 20000
+  }
+}

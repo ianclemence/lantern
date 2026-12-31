@@ -13,6 +13,8 @@ pub mod catalogue_run;
 pub mod code;
 pub mod container_expose;
 pub mod cve_match;
+pub mod crypto_exploit;
+pub mod crypto_audit;
 pub mod delegate;
 pub mod dirb;
 pub mod exploit;

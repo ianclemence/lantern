@@ -397,6 +397,9 @@ enum Cmd {
 
         #[arg(long)]
         dir: Option<String>,
+
+        #[arg(long)]
+        persona_compare: Option<String>,
     },
 
     Trace {
@@ -463,6 +466,29 @@ enum Cmd {
     Fleet {
         #[command(subcommand)]
         action: FleetCmd,
+    },
+
+    BenchCrypto {
+        #[arg(long)]
+        model: Option<String>,
+
+        #[arg(long, default_value_t = 3)]
+        epochs: usize,
+
+        #[arg(long)]
+        domain: Option<String>,
+
+        #[arg(long)]
+        filter: Option<String>,
+
+        #[arg(long, default_value_t = 2)]
+        concurrency: usize,
+
+        #[arg(long)]
+        limit: Option<usize>,
+
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 
@@ -754,6 +780,7 @@ const HELP: &str = concat!(
     "  chain       Order findings by severity and dependency\n",
     "  intel       Program scope and duplicate-pattern search\n",
     "  eval        Offline evaluation fixtures\n",
+    "  bench-crypto  Offline cryptography bug benchmark\n",
     "  autopilot   Run an auto-classified hunt\n",
     "\nConfigure\n",
     "  setup       Install and configure host tools\n",
@@ -1183,7 +1210,14 @@ async fn real_main() -> anyhow::Result<()> {
             scenario,
             all,
             dir,
+            persona_compare,
         } => {
+            if let Some(path) = persona_compare {
+                let sc = eval::load_scenario(&path)?;
+                let report = eval::run_persona_compare(&config, sc).await?;
+                eval::print_report(&report);
+                std::process::exit(i32::from(report.failed > 0));
+            }
             if all {
                 let failed = eval::run_all(&config, dir.as_deref().unwrap_or("evals")).await?;
                 std::process::exit(i32::from(failed));
@@ -1261,6 +1295,29 @@ async fn real_main() -> anyhow::Result<()> {
             SessionCmd::Delete { id, yes } => extras::session_delete(&config, &id, yes)?,
             SessionCmd::Export { id, out } => extras::session_export(&config, &id, out)?,
         },
+        Cmd::BenchCrypto {
+            model,
+            epochs,
+            domain,
+            filter,
+            concurrency,
+            limit,
+            dry_run,
+        } => {
+            lantern_cli::bench_crypto::run(
+                config,
+                lantern_cli::bench_crypto::BenchArgs {
+                    model,
+                    epochs,
+                    domain,
+                    filter,
+                    concurrency,
+                    limit,
+                    dry_run,
+                },
+            )
+            .await?
+        }
         Cmd::Fleet { action } => match action {
             FleetCmd::New {
                 name,
@@ -1501,7 +1558,8 @@ async fn real_main() -> anyhow::Result<()> {
             | Cmd::Audit { .. }
             | Cmd::State { .. }
             | Cmd::Session { .. }
-            | Cmd::Fleet { .. } => unreachable!("handled above"),
+            | Cmd::Fleet { .. }
+            | Cmd::BenchCrypto { .. } => unreachable!("handled above"),
         },
     }
     Ok(())

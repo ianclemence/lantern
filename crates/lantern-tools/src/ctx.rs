@@ -74,51 +74,69 @@ struct HttpClientSet {
     insecure_no_redirect: reqwest::Client,
 }
 
-static RUSTLS_FALLBACK_WARNED: std::sync::Once = std::sync::Once::new();
-static HTTP2_FALLBACK_WARNED: std::sync::Once = std::sync::Once::new();
-
 impl HttpClientSet {
-    fn build(user_agent: &str, stack: TlsStack, http2: bool) -> anyhow::Result<Self> {
+    fn builder(
+        user_agent: &str,
+        stack: TlsStack,
+        http2: bool,
+        redirect: reqwest::redirect::Policy,
+        insecure: bool,
+    ) -> reqwest::ClientBuilder {
+        let mut b = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(20))
+            .connect_timeout(std::time::Duration::from_secs(8))
+            .redirect(redirect)
+            .user_agent(user_agent);
         if stack == TlsStack::Rustls {
-            RUSTLS_FALLBACK_WARNED.call_once(|| {
-                tracing::warn!(
-                    "tls=rustls requested but reqwest was built without a rustls backend; \
-                     using the native-tls stack for the rustls client pair"
-                )
-            });
+            b = b.use_rustls_tls();
         }
         if http2 {
-            HTTP2_FALLBACK_WARNED.call_once(|| {
-                tracing::warn!(
-                    "http2=true requested but reqwest was built without the http2 feature; \
-                     using default version negotiation"
-                )
-            });
+            b = b.http2_prior_knowledge();
         }
-        let builder = |redirect: reqwest::redirect::Policy, insecure: bool| {
-            let mut b = reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(20))
-                .connect_timeout(std::time::Duration::from_secs(8))
-                .redirect(redirect)
-                .user_agent(user_agent);
-            if insecure {
-                b = b.danger_accept_invalid_certs(true);
-            }
-            b
-        };
+        if insecure {
+            b = b.danger_accept_invalid_certs(true);
+        }
+        b
+    }
+
+    fn build(user_agent: &str, stack: TlsStack, http2: bool) -> anyhow::Result<Self> {
         Ok(Self {
-            follow: builder(reqwest::redirect::Policy::limited(5), false)
-                .build()
-                .context("building evasion http client")?,
-            no_redirect: builder(reqwest::redirect::Policy::none(), false)
-                .build()
-                .context("building evasion non-following http client")?,
-            insecure_follow: builder(reqwest::redirect::Policy::limited(5), true)
-                .build()
-                .context("building evasion diagnostic http client")?,
-            insecure_no_redirect: builder(reqwest::redirect::Policy::none(), true)
-                .build()
-                .context("building evasion diagnostic non-following http client")?,
+            follow: Self::builder(
+                user_agent,
+                stack,
+                http2,
+                reqwest::redirect::Policy::limited(5),
+                false,
+            )
+            .build()
+            .context("building evasion http client")?,
+            no_redirect: Self::builder(
+                user_agent,
+                stack,
+                http2,
+                reqwest::redirect::Policy::none(),
+                false,
+            )
+            .build()
+            .context("building evasion non-following http client")?,
+            insecure_follow: Self::builder(
+                user_agent,
+                stack,
+                http2,
+                reqwest::redirect::Policy::limited(5),
+                true,
+            )
+            .build()
+            .context("building evasion diagnostic http client")?,
+            insecure_no_redirect: Self::builder(
+                user_agent,
+                stack,
+                http2,
+                reqwest::redirect::Policy::none(),
+                true,
+            )
+            .build()
+            .context("building evasion diagnostic non-following http client")?,
         })
     }
 }
@@ -142,7 +160,7 @@ pub enum TlsStack {
     Rustls,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct EvasionProfile {
     pub user_agents: Vec<String>,
     pub rotate_ua: bool,
@@ -154,6 +172,20 @@ pub struct EvasionProfile {
     pub headers: Vec<(String, String)>,
     pub auto_headers: bool,
     pub now: fn() -> std::time::Instant,
+}
+
+impl PartialEq for EvasionProfile {
+    fn eq(&self, other: &Self) -> bool {
+        self.user_agents == other.user_agents
+            && self.rotate_ua == other.rotate_ua
+            && self.delay_ms == other.delay_ms
+            && self.rate_per_host_per_sec == other.rate_per_host_per_sec
+            && self.pacing == other.pacing
+            && self.tls_stack == other.tls_stack
+            && self.http2 == other.http2
+            && self.headers == other.headers
+            && self.auto_headers == other.auto_headers
+    }
 }
 
 impl EvasionProfile {
@@ -1626,20 +1658,57 @@ mod tests {
 
     #[tokio::test]
     async fn tls_and_http2_toggles_build_and_use_their_own_client_pairs() {
+        let mut fingerprints = HashSet::new();
         for stack in [TlsStack::Native, TlsStack::Rustls] {
             for http2 in [false, true] {
+                let builder = HttpClientSet::builder(
+                    "lantern/toggles",
+                    stack,
+                    http2,
+                    reqwest::redirect::Policy::limited(5),
+                    false,
+                );
+                let fingerprint = format!("{builder:?}");
+                assert!(
+                    fingerprint.contains("tls_backend"),
+                    "builder debug must expose the tls backend: {fingerprint}"
+                );
+                assert_eq!(
+                    fingerprint.contains("Rustls"),
+                    stack == TlsStack::Rustls,
+                    "tls toggle must select the backend: {fingerprint}"
+                );
+                assert_eq!(
+                    fingerprint.contains("http2_prior_knowledge"),
+                    http2,
+                    "http2 toggle must force prior knowledge: {fingerprint}"
+                );
+                fingerprints.insert(fingerprint);
                 HttpClientSet::build("lantern/toggles", stack, http2).unwrap();
             }
         }
+        assert_eq!(
+            fingerprints.len(),
+            4,
+            "the four (tls, http2) combos must build four distinct stacks"
+        );
         let mut profile = EvasionProfile::browser_like();
         profile.tls_stack = TlsStack::Rustls;
         profile.http2 = true;
-        let c = ctx().with_evasion(profile);
+        let mut c = ctx().with_evasion(profile);
         assert!(c
             .alt_clients
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .is_empty());
+        let (strict, insecure) = c.http_pair(false);
+        assert!(c
+            .alt_clients
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&(TlsStack::Rustls, true)));
+        drop((strict, insecure));
+        c.evasion.http2 = false;
         let (port, rx) = spawn_ua_collector(1);
         get(&c, port).await;
         rx.recv_timeout(std::time::Duration::from_secs(5))
@@ -1648,6 +1717,6 @@ mod tests {
             .alt_clients
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .contains_key(&(TlsStack::Rustls, true)));
+            .contains_key(&(TlsStack::Rustls, false)));
     }
 }

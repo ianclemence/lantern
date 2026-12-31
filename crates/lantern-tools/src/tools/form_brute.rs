@@ -423,7 +423,8 @@ impl Tool for FormBrute {
                 Some(f) => f,
                 None => {
                     return Ok(ToolOutput::failed(format!(
-                        "no form with a password input found at {url}"
+                        "no form with a password input found at {url} (login page returned HTTP {})",
+                        page.status
                     )))
                 }
             };
@@ -549,6 +550,7 @@ impl Tool for FormBrute {
                 json!({
                     "url": url,
                     "post_url": post_url,
+                    "login_page_status": page.status,
                     "user_field": form.user_field,
                     "pass_field": form.pass_field,
                     "csrf_field": form.csrf_field,
