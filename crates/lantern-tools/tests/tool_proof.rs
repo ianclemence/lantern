@@ -173,6 +173,16 @@ async fn every_native_tool_executes_against_local_targets() {
         ("tool_install", serde_json::json!({"action": "propose", "binary": "ssdeep"})),
     ];
 
+    let cases: Vec<(&str, serde_json::Value)> =
+        if std::env::var_os("LANTERN_SKIP_BROWSER_E2E").is_some() {
+            cases
+                .into_iter()
+                .filter(|(name, _)| !name.starts_with("browser_"))
+                .collect()
+        } else {
+            cases
+        };
+
     let mut verified: Vec<String> = Vec::new();
     let mut graceful: Vec<String> = Vec::new();
     let mut broken: Vec<String> = Vec::new();

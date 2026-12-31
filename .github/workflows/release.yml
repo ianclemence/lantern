@@ -1,0 +1,107 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: "cross-compile ${{ matrix.target }}: lantern-beacon everywhere, plus lantern on the host target; sha256sums per target"
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            host: true
+          - target: aarch64-unknown-linux-gnu
+            host: false
+          - target: x86_64-pc-windows-gnu
+            host: false
+    env:
+      VERSION: ${{ github.ref_name }}
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: cargo cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: release-${{ matrix.target }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: release-${{ matrix.target }}-
+      - name: aarch64 cross toolchain and arm64 OpenSSL
+        if: matrix.target == 'aarch64-unknown-linux-gnu'
+        run: |
+          sudo dpkg --add-architecture arm64
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libssl-dev:arm64 pkg-config
+      - name: mingw-w64 cross toolchain
+        if: matrix.target == 'x86_64-pc-windows-gnu'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mingw-w64
+      - name: build lantern and lantern-beacon (host target)
+        if: matrix.host
+        run: cargo build --release --locked --bin lantern --bin lantern-beacon --target "$TARGET"
+      - name: build lantern-beacon (aarch64, cross-linked against arm64 OpenSSL)
+        if: matrix.target == 'aarch64-unknown-linux-gnu'
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          PKG_CONFIG_ALLOW_CROSS: "1"
+          PKG_CONFIG_LIBDIR: /usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig
+          OPENSSL_INCLUDE_DIR: /usr/include/aarch64-linux-gnu
+          OPENSSL_LIB_DIR: /usr/lib/aarch64-linux-gnu
+        run: cargo build --release --locked --bin lantern-beacon --target "$TARGET"
+      - name: build lantern-beacon (windows, schannel TLS, no OpenSSL)
+        if: matrix.target == 'x86_64-pc-windows-gnu'
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-gcc
+        run: cargo build --release --locked --bin lantern-beacon --target "$TARGET"
+      - name: package and sha256sums
+        run: |
+          EXT=""
+          case "$TARGET" in *windows*) EXT=".exe";; esac
+          OUT="lantern-${VERSION}-${TARGET}"
+          mkdir -p "$OUT"
+          for bin in lantern lantern-beacon; do
+            src="target/${TARGET}/release/${bin}${EXT}"
+            [ -f "$src" ] && cp "$src" "$OUT/" && chmod 755 "$OUT/${bin}${EXT}"
+          done
+          find "$OUT" -type f | sort | xargs sha256sum > "sha256sums-${TARGET}.txt"
+          cat "sha256sums-${TARGET}.txt"
+      - name: upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: |
+            lantern-*/
+            sha256sums-*.txt
+
+  release:
+    name: "assemble checksums.txt and attach all artifacts to the GitHub release"
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+          path: dist
+      - name: combined checksums.txt
+        run: |
+          find dist -type f -name 'lantern*' | sort | xargs sha256sum > dist/checksums.txt
+          cat dist/checksums.txt
+      - name: attach to the GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/checksums.txt
+            dist/lantern-*/*
+            dist/sha256sums-*.txt
+          generate_release_notes: true

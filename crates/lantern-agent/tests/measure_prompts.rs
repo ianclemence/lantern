@@ -1,7 +1,7 @@
 
 
 use lantern_agent::prompts;
-use lantern_agent::roles::roles;
+use lantern_agent::roles::{role, roles, RoleId};
 use lantern_core::config::Config;
 use lantern_tools::registry::Registry;
 
@@ -11,12 +11,13 @@ fn the_fixed_overhead_of_a_call_stays_small() {
     let reg = Registry::new(&cfg).unwrap();
     let all = reg.defs();
     println!(
-        "registry     : {} tools total (not all sent to every role - see below)",
+        "registry     : {} tools total (index-only names cost a fraction of a schema)",
         all.len()
     );
 
     let scope = "example.com, 104.20.23.154/32, 172.66.147.243/32";
     let mut worst = 0usize;
+    let mut worst_role = "";
     for r in roles() {
         let system = prompts::system(
             r,
@@ -39,27 +40,52 @@ fn the_fixed_overhead_of_a_call_stays_small() {
             continue;
         }
 
-        let defs = reg.defs_for(r.focus);
-        let schema: usize = defs
+        let focused = reg.focused_tools(r.focus);
+        let schema: usize = focused
+            .defs
             .iter()
             .map(|d| (d.wire().to_string().len() + 3) / 4)
             .sum();
+        let empty: usize = focused
+            .defs
+            .iter()
+            .filter(|d| d.parameters == serde_json::json!({}))
+            .count();
+        assert_eq!(
+            empty,
+            focused.index_only.len(),
+            "{}: every index-only tool must ship without a schema",
+            r.id
+        );
         let overhead = schema + sys_tokens;
-        worst = worst.max(overhead);
+        if overhead > worst {
+            worst = overhead;
+            worst_role = r.id.as_str();
+        }
         println!(
-            "role {:11}: {:>4} tool(s) focused (~{:>4} tokens) + {:>4} tokens system \
-             = {:>4} tokens before the first word",
+            "role {:11}: {:>4} defs ({} full-schema, {:>4} index-only) ~{:>4} tokens \
+             + {:>4} tokens system = {:>4} tokens before the first word",
             r.id.as_str(),
-            defs.len(),
+            focused.defs.len(),
+            focused.defs.len() - focused.index_only.len(),
+            focused.index_only.len(),
             schema,
             sys_tokens,
             overhead
         );
     }
 
+    let pentester = reg.focused_tools(role(RoleId::Pentester).focus);
+    let full = pentester.defs.len() - pentester.index_only.len();
     assert!(
-        worst <= 19_000,
-        "the fixed overhead of a call is now {worst} tokens - either shrink the \
+        pentester.index_only.len() > full,
+        "the pentester must run mostly on the index ({} full vs {} index-only)",
+        full,
+        pentester.index_only.len()
+    );
+    assert!(
+        worst <= 15_500,
+        "the fixed overhead of a call is now {worst} tokens on {worst_role} - either shrink the \
          prompts, narrow a role's focus, or move LANTERN_TOKEN_BUDGET"
     );
     assert!(!all.is_empty(), "the registry lost its tools");
@@ -77,7 +103,8 @@ fn role_scoped_schemas_are_never_larger_than_the_full_registry() {
         .sum();
     for r in roles() {
         let scoped_tokens: usize = reg
-            .defs_for(r.focus)
+            .focused_tools(r.focus)
+            .defs
             .iter()
             .map(|d| (d.wire().to_string().len() + 3) / 4)
             .sum();

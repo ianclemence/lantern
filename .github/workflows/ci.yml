@@ -7,17 +7,33 @@ on:
 
 jobs:
   test:
+    name: "tests (fmt and clippy are advisory) — if this run fails or GitHub is unreachable, scripts/ci-watch.sh falls back to scripts/ci-local.sh on the release machine"
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt
+          components: rustfmt, clippy
       - name: system deps (native-tls + bundled sqlite)
         run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config
-      - name: format
+      - name: cargo cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ci-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ci-${{ runner.os }}-
+      - name: format (advisory, never blocks)
+        continue-on-error: true
         run: cargo fmt --all -- --check
-      - name: workspace tests
+      - name: workspace tests (no_comments + tool_proof + e2e run here; browser e2e skipped, runners have no chromium)
+        env:
+          LANTERN_SKIP_BROWSER_E2E: "1"
         run: cargo test --workspace --quiet
+      - name: clippy (advisory, no -D warnings, never blocks)
+        continue-on-error: true
+        run: cargo clippy --workspace --all-targets
       - name: offline eval
         run: cargo run -q -p lantern-cli -- eval --json

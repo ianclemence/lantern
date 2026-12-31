@@ -433,6 +433,16 @@ pub fn system(
         s.push('\n');
     }
 
+    if role.focus.len() > lantern_tools::registry::FULL_SCHEMA_FOCUS {
+        s.push_str(&format!(
+            "\nTOOL SCHEMAS: only your first {} tools carry their full argument \
+             schema; the rest are listed by name with a one-line description. Call \
+             `tool_schema` with a tool's name to pull its full schema before the \
+             first use of that tool.\n",
+            lantern_tools::registry::FULL_SCHEMA_FOCUS
+        ));
+    }
+
     if role.focus.contains(&"skill_load") {
         s.push_str("\nAVAILABLE SKILLS (use `skill_load` to read one before you rely on it):\n");
         s.push_str(&lantern_skills::index());

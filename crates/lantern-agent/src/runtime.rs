@@ -130,6 +130,24 @@ pub enum ProgressEvent {
 
 pub type ProgressSink = std::sync::Arc<dyn Fn(ProgressEvent) + Send + Sync>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PersonaMode {
+    #[default]
+    On,
+    Off,
+}
+
+impl PersonaMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::On => "on",
+            Self::Off => "off",
+        }
+    }
+}
+
+pub type PromptObserver = Arc<dyn Fn(RoleId, &str) + Send + Sync>;
+
 #[derive(Clone)]
 pub struct FlowOptions {
     pub target: String,
@@ -181,6 +199,10 @@ pub struct FlowOptions {
     pub strict_evidence: bool,
 
     pub verify_findings: bool,
+
+    pub persona_mode: PersonaMode,
+
+    pub prompt_observer: Option<PromptObserver>,
 }
 
 impl std::fmt::Debug for FlowOptions {
@@ -214,6 +236,8 @@ impl std::fmt::Debug for FlowOptions {
             .field("max_total_requests", &self.max_total_requests)
             .field("strict_evidence", &self.strict_evidence)
             .field("verify_findings", &self.verify_findings)
+            .field("persona_mode", &self.persona_mode)
+            .field("prompt_observer", &self.prompt_observer.is_some())
             .finish()
     }
 }
@@ -221,6 +245,13 @@ impl std::fmt::Debug for FlowOptions {
 fn emit(opts: &FlowOptions, ev: ProgressEvent) {
     if let Some(sink) = &opts.progress {
         sink(ev);
+    }
+}
+
+fn bare_system(system: &str) -> &str {
+    match system.find("## THE TEAM") {
+        Some(i) => &system[i..],
+        None => system,
     }
 }
 
@@ -318,6 +349,8 @@ impl FlowOptions {
             max_total_requests: 0,
             strict_evidence: false,
             verify_findings: false,
+            persona_mode: PersonaMode::On,
+            prompt_observer: None,
         }
     }
 
@@ -398,6 +431,16 @@ impl FlowOptions {
 
     pub fn verify_findings(mut self, yes: bool) -> Self {
         self.verify_findings = yes;
+        self
+    }
+
+    pub fn persona_mode(mut self, mode: PersonaMode) -> Self {
+        self.persona_mode = mode;
+        self
+    }
+
+    pub fn prompt_observer(mut self, observer: PromptObserver) -> Self {
+        self.prompt_observer = Some(observer);
         self
     }
 
@@ -559,6 +602,7 @@ pub async fn run_flow(agent: &AgentCtx, mut opts: FlowOptions) -> anyhow::Result
                 "tenants": opts.tenants,
                 "strict_evidence": opts.strict_evidence,
                 "verify_findings": opts.verify_findings,
+                "persona_mode": opts.persona_mode.as_str(),
             }),
         )?;
     }
@@ -1225,12 +1269,19 @@ async fn role_loop(
         tool_ctx.offensive,
         opts.engagement_profile,
     );
-    if let Ok(Some(persona)) = agent.db.memory_persona(scope) {
-        if !persona.trim().is_empty() {
-            system.push_str("\n## WHAT YOU REMEMBER\n");
-            system.push_str(persona.trim());
-            system.push('\n');
+    if opts.persona_mode == PersonaMode::On {
+        if let Ok(Some(persona)) = agent.db.memory_persona(scope) {
+            if !persona.trim().is_empty() {
+                system.push_str("\n## WHAT YOU REMEMBER\n");
+                system.push_str(persona.trim());
+                system.push('\n');
+            }
         }
+    } else {
+        system = bare_system(&system).to_string();
+    }
+    if let Some(observer) = &opts.prompt_observer {
+        observer(id, &system);
     }
     let mut window = ContextWindow::new(
         agent.config.token_budget,
@@ -1239,7 +1290,10 @@ async fn role_loop(
     );
     window.push(Message::user(objective));
 
-    let mut defs = agent.registry.defs_for(meta.focus);
+    let focused = agent.registry.focused_tools(meta.focus);
+    let mut defs = focused.defs;
+    let index_only: std::collections::HashSet<String> = focused.index_only.into_iter().collect();
+    let mut pulled: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut text = String::new();
     let mut steps = 0usize;
 
@@ -1409,6 +1463,21 @@ async fn role_loop(
                         format!("TOOL ERROR: {e:#}")
                     }
                 }
+            };
+
+            let body = if call.name == lantern_tools::registry::TOOL_SCHEMA_NAME {
+                if let Some(n) = call.args().get("name").and_then(|v| v.as_str()) {
+                    pulled.insert(n.trim().to_string());
+                }
+                body
+            } else if index_only.contains(&call.name) && !pulled.contains(&call.name) {
+                format!(
+                    "schema for {} was not pulled; call tool_schema {} first — \
+                     proceeding anyway\n\n{}",
+                    call.name, call.name, body
+                )
+            } else {
+                body
             };
 
             let clip = match call.name.as_str() {
@@ -1844,6 +1913,7 @@ mod tests {
     use crate::ctx::AgentCtx;
     use lantern_core::config::{Config, Paths};
     use lantern_llm::mock::{MockProvider, Scripted};
+    use lantern_llm::provider::ChatReply;
 
     #[test]
     fn outer_wrapper_does_not_flatten_partial_to_completed() {
@@ -2219,5 +2289,160 @@ mod tests {
         )
         .await;
         assert!(body.contains("budget exhausted"), "{body}");
+    }
+
+    struct RecordingMock {
+        script: std::sync::Mutex<std::collections::VecDeque<Scripted>>,
+        requests: std::sync::Mutex<Vec<Vec<Message>>>,
+    }
+
+    impl RecordingMock {
+        fn new(script: Vec<Scripted>) -> Self {
+            Self {
+                script: std::sync::Mutex::new(script.into()),
+                requests: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+
+        fn tool_replies(&self) -> Vec<Message> {
+            self.requests
+                .lock()
+                .unwrap()
+                .iter()
+                .flatten()
+                .filter(|m| m.role == lantern_llm::provider::Role::Tool)
+                .cloned()
+                .collect()
+        }
+    }
+
+    impl lantern_llm::provider::ChatProvider for RecordingMock {
+        fn name(&self) -> &str {
+            "recording-mock"
+        }
+
+        fn chat<'a>(
+            &'a self,
+            request: ChatRequest,
+        ) -> lantern_llm::provider::BoxFuture<'a, anyhow::Result<ChatReply>> {
+            Box::pin(async move {
+                self.requests
+                    .lock()
+                    .unwrap()
+                    .push(request.messages.clone());
+                let next = self
+                    .script
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .unwrap_or(Scripted::Text("done".into()));
+                match next {
+                    Scripted::Text(t) => Ok(ChatReply {
+                        message: Message {
+                            role: lantern_llm::provider::Role::Assistant,
+                            content: t,
+                            tool_call_id: None,
+                            tool_calls: Vec::new(),
+                            reasoning_content: None,
+                        },
+                        finish_reason: "stop".into(),
+                        usage: None,
+                        model: "recording-mock".into(),
+                    }),
+                    Scripted::ToolCall { name, arguments } => Ok(ChatReply {
+                        message: Message::assistant_with_calls(
+                            "",
+                            vec![lantern_llm::provider::ToolCall {
+                                id: "call_1".into(),
+                                name,
+                                arguments,
+                            }],
+                        ),
+                        finish_reason: "tool_calls".into(),
+                        usage: None,
+                        model: "recording-mock".into(),
+                    }),
+                    other => anyhow::bail!("recording mock does not script {other:?}"),
+                }
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn an_index_only_tool_call_proceeds_with_a_schema_reminder() {
+        let provider = Arc::new(RecordingMock::new(vec![
+            Scripted::ToolCall {
+                name: "port_scan".into(),
+                arguments: r#"{"host":"127.0.0.1","ports":"1"}"#.into(),
+            },
+            findings_reply(),
+        ]));
+        let agent = AgentCtx::new(config(), "127.0.0.1, localhost", true)
+            .unwrap()
+            .with_provider(provider.clone());
+        let opts = FlowOptions::new("127.0.0.1", "127.0.0.1, localhost")
+            .roles(vec![RoleId::Researcher]);
+        let out = run_flow(&agent, opts).await.expect("flow runs");
+
+        assert!(out.findings >= 1, "index-only call still executes: {out:?}");
+        let replies = provider.tool_replies();
+        let reminder = replies
+            .iter()
+            .find(|m| m.content.contains("was not pulled"))
+            .expect("the index-only call is reminded");
+        assert!(reminder.content.contains("port_scan"), "{:?}", reminder.content);
+        assert!(reminder.content.contains("proceeding anyway"));
+        let focused = agent.registry.focused_tools(role(RoleId::Researcher).focus);
+        assert!(
+            focused.index_only.iter().any(|n| n == "port_scan"),
+            "port_scan must be index-only for the researcher: {:?}",
+            focused.index_only
+        );
+    }
+
+    #[tokio::test]
+    async fn tool_schema_returns_the_registry_schema_and_satisfies_the_reminder() {
+        let provider = Arc::new(RecordingMock::new(vec![
+            Scripted::ToolCall {
+                name: "tool_schema".into(),
+                arguments: r#"{"name":"port_scan"}"#.into(),
+            },
+            Scripted::ToolCall {
+                name: "port_scan".into(),
+                arguments: r#"{"host":"127.0.0.1","ports":"1"}"#.into(),
+            },
+            findings_reply(),
+        ]));
+        let agent = AgentCtx::new(config(), "127.0.0.1, localhost", true)
+            .unwrap()
+            .with_provider(provider.clone());
+        let opts = FlowOptions::new("127.0.0.1", "127.0.0.1, localhost")
+            .roles(vec![RoleId::Researcher]);
+        let out = run_flow(&agent, opts).await.expect("flow runs");
+        assert!(out.findings >= 1, "{out:?}");
+
+        let replies = provider.tool_replies();
+        let schema_reply = replies
+            .iter()
+            .find(|m| m.content.contains("schema of port_scan"))
+            .expect("tool_schema answered");
+        let expected: String = agent
+            .registry
+            .get("port_scan")
+            .unwrap()
+            .parameters()
+            .to_string()
+            .chars()
+            .take(300)
+            .collect();
+        assert!(
+            schema_reply.content.contains(&expected),
+            "tool_schema must serve the registry's own schema: {}",
+            schema_reply.content
+        );
+        assert!(
+            !replies.iter().any(|m| m.content.contains("was not pulled")),
+            "a pulled schema must not trigger the reminder: {replies:?}"
+        );
     }
 }

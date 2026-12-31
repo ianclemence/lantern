@@ -996,7 +996,10 @@ pub(crate) fn worker_rules() -> String {
      - A validator reporting injectable=true must be resolved within this intent: \
        either `report_finding` with its traffic_ids, or a `record_fact` explaining \
        the false-positive mechanism (with the control evidence) - never leave a \
-       bare injectable=true event unresolved.\n"
+       bare injectable=true event unresolved.\n\
+      - Registry tools reach you as a name with a one-line description. Before the \
+        first use of such a tool, call `tool_schema` with its name to load its \
+        argument schema; if you skip it the runtime proceeds anyway and says so.\n"
     .to_string()
 }
 
@@ -1137,6 +1140,25 @@ async fn run_worker(
     let mut traffic_ids: Vec<i64> = Vec::new();
 
     let mut budget = WorkerBudget::new(shared.opts.intent_turns);
+    let mut defs = shared.agent.registry.defs_index();
+    defs.retain(|d| d.name != "delegate_task");
+    if !shared.opts.offensive {
+        let registry = &shared.agent.registry;
+        defs.retain(|d| {
+            !registry
+                .get(&d.name)
+                .map(|t| t.requires_offensive())
+                .unwrap_or(false)
+        });
+    }
+    if !shared.opts.interactive {
+        defs.retain(|d| d.name != "ask_operator");
+    }
+    let index_only: std::collections::HashSet<String> =
+        defs.iter().map(|d| d.name.clone()).collect();
+    defs.extend(worker_tools());
+    defs.push(lantern_tools::registry::tool_schema_def());
+    let mut pulled: std::collections::HashSet<String> = std::collections::HashSet::new();
     for turn in 0.. {
         if turn >= budget.turns() {
             break;
@@ -1161,23 +1183,6 @@ async fn run_worker(
             emit(shared.opts, "steer", format!("operator: {line}"), true);
             window.push(Message::user(format!("OPERATOR (live steering): {line}")));
         }
-        let mut defs = shared.agent.registry.defs();
-
-        defs.retain(|d| d.name != "delegate_task");
-        if !shared.opts.offensive {
-            let registry = &shared.agent.registry;
-            defs.retain(|d| {
-                !registry
-                    .get(&d.name)
-                    .map(|t| t.requires_offensive())
-                    .unwrap_or(false)
-            });
-        }
-        if !shared.opts.interactive {
-
-            defs.retain(|d| d.name != "ask_operator");
-        }
-        defs.extend(worker_tools());
         let request_messages = window.render(&system);
         let request_tokens = request_messages
             .iter()
@@ -1192,7 +1197,7 @@ async fn run_worker(
             shared,
             crate::router::CallClass::Work,
             ChatRequest::new(request_messages)
-                .with_tools(defs)
+                .with_tools(defs.clone())
                 .max_tokens(2_500),
             Some(worker.clone()),
         )
@@ -1253,6 +1258,11 @@ async fn run_worker(
                 continue;
             }
             let host = host_from_args(&args);
+            if call.name == lantern_tools::registry::TOOL_SCHEMA_NAME {
+                if let Some(n) = args.get("name").and_then(Value::as_str) {
+                    pulled.insert(n.trim().to_string());
+                }
+            }
             shared.governor.wait(&host).await;
             if let Some(sink) = &shared.opts.progress {
                 sink(ProgressEvent::WorkerToolStarted {
@@ -1286,7 +1296,14 @@ async fn run_worker(
                     {
                         stats.findings += 1;
                     }
-                    let body = compact_tool_output(&call.name, &out);
+                    let mut body = compact_tool_output(&call.name, &out);
+                    if index_only.contains(&call.name) && !pulled.contains(&call.name) {
+                        body = format!(
+                            "schema for {} was not pulled; call tool_schema {} first — \
+                             proceeding anyway\n\n{body}",
+                            call.name, call.name
+                        );
+                    }
                     if let Some(sink) = &shared.opts.progress {
                         sink(ProgressEvent::WorkerToolFinished {
                             worker: worker.clone(),
