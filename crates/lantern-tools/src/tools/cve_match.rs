@@ -118,6 +118,63 @@ const ADVISORIES: &[Advisory] = &[
         signature: &["openssl/1.0.1"],
     },
     Advisory {
+        product_keys: &["exchange"],
+        title: "Exchange MRSProxy pre-auth RCE (Pwn2Own Berlin 2026): NTLM relay to the HTTP.sys MRSProxy WCF endpoint, webshell, SYSTEM",
+        cve: Some("CVE-2026-62911"),
+        vulnerable: |v| {
+            if let Some(v) = v {
+                let floor = |prefix: &str, build: u32| -> bool {
+                    if !v.starts_with(prefix) {
+                        return false;
+                    }
+                    let rest = v.strip_prefix(prefix).unwrap_or("");
+                    let b: u32 = rest.split('.').next().and_then(|p| p.parse().ok()).unwrap_or(0);
+                    b < build
+                };
+                if floor("15.2.1748.", 48) {
+                    return Some("2019 CU15 below 15.2.1748.48: MRSProxy without Extended Protection; public PoC + scanner exist");
+                }
+                if floor("15.2.1544.", 43) {
+                    return Some("2019 CU14 below 15.2.1544.43");
+                }
+                if floor("15.1.2507.", 72) {
+                    return Some("2016 CU23 below 15.1.2507.72");
+                }
+            }
+            None
+        },
+        remediation: "2019 CU15 final fix = 15.2.1748.49 (KB5121575, ESU); past Oct 2026 the ONLY path is Exchange SE or Online. Interim: enable Extended Protection for Authentication, restrict MRSProxy exposure, audit aspnet_client for planted .aspx webshells",
+        severity: "critical",
+        signature: &["x-owa-version: 15.2", "x-feserver"],
+    },
+    Advisory {
+        product_keys: &["exchange"],
+        title: "Exchange content-conversion stack buffer overflow RCE — zero-click, email-borne",
+        cve: Some("CVE-2026-70571"),
+        vulnerable: |v| {
+            if let Some(v) = v {
+                let floor = |prefix: &str, build: u32| -> bool {
+                    if !v.starts_with(prefix) {
+                        return false;
+                    }
+                    let rest = v.strip_prefix(prefix).unwrap_or("");
+                    let b: u32 = rest.split('.').next().and_then(|p| p.parse().ok()).unwrap_or(0);
+                    b < build
+                };
+                if floor("15.2.1748.", 55) {
+                    return Some("2019 CU15 below 15.2.1748.55: zero-click pre-auth RCE via crafted SMTP content; the October 2026 update is the FINAL 2019 security update");
+                }
+                if floor("15.2.2562.", 56) {
+                    return Some("SE RTM below 15.2.2562.56");
+                }
+            }
+            None
+        },
+        remediation: "install KB5128896 (2019 CU15 final, 15.2.1748.55) — no further 2019/2016 patches will ever ship; audit EdgeTransport/MSExchangeTransport for anomalous child processes; treat mail-gate content-conversion as the attack surface",
+        severity: "critical",
+        signature: &["x-owa-version: 15.2", "microsoft esmtp"],
+    },
+    Advisory {
         product_keys: &["php"],
         title: "PHP-CGI query-string argument injection RCE",
         cve: Some("CVE-2012-1823"),
@@ -324,8 +381,9 @@ impl Tool for CveMatch {
 
     fn description(&self) -> &'static str {
         "Match captured banners, response headers and page bodies against a curated \
-         advisory table (Log4Shell, Apache 2.4.49/50, Heartbleed, PHP-CGI, Struts, \
-         nginx range overflow, Drupalgeddon2, Exchange, BIG-IP, Spring4Shell, \
+         advisory table (Log4Shell, Apache 2.4.49/50, Heartbleed, PHP-CGI + php2shell, \
+         Struts, nginx range overflow, Drupalgeddon2, Exchange 2026 RCE wave incl. \
+         CVE-2026-62911 MRSProxy + CVE-2026-70571 zero-click, BIG-IP, Spring4Shell, \
          Revolution Slider) and return version-aware verdicts with remediation. \
          Banner-derived verdicts are leads, not confirmed CVEs: verify the exact \
          build before reporting. Benign and read-only."
