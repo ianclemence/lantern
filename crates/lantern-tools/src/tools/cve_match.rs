@@ -135,6 +135,69 @@ const ADVISORIES: &[Advisory] = &[
         signature: &["php/5.2", "php/5.3", "php/5.4.0", "php/5.4.1"],
     },
     Advisory {
+        product_keys: &["php"],
+        title: "php2shell: unauthenticated RCE via OOM-handling memory corruption (mod_php/PHP-FPM/php-cgi/FrankenPHP/LiteSpeed)",
+        cve: Some("CVE-2026-109618"),
+        vulnerable: |v| {
+            if let Some(v) = v {
+                let parse = |prefix: &str| v.strip_prefix(prefix).and_then(|rest| rest.split('.').next()).and_then(|m| m.parse::<u32>().ok());
+                let in_branch = |minor: &str, patch_floor: u32| {
+                    if !v.starts_with(minor) {
+                        return false;
+                    }
+                    let rest = v.strip_prefix(minor).unwrap_or("");
+                    let patch: u32 = rest.split('.').next().and_then(|p| p.parse().ok()).unwrap_or(0);
+                    patch < patch_floor
+                };
+                let _ = parse;
+                if in_branch("8.5.", 12) || in_branch("8.4.", 27) || in_branch("8.3.", 36) || in_branch("8.2.", 35) || v.starts_with("8.1.") || v.starts_with("8.0.") || v.starts_with("7.4.") {
+                    return Some("php2shell (KEV, CISA 2026-10-26): confirmed RCE against mod_php with default input/memory limits");
+                }
+            }
+            None
+        },
+        remediation: "upgrade PHP to 8.5.12 / 8.4.27 / 8.3.36 / 8.2.35+ immediately (CISA KEV, active exploitation); for mod_php, restarting Apache loads the fixed engine even after the package updates",
+        severity: "critical",
+        signature: &["php/8.", "php/7.4"],
+    },
+    Advisory {
+        product_keys: &["php"],
+        title: "php2shell: use-after-free across requests via longjmp() fatal-error handling (state retained between requests)",
+        cve: Some("CVE-2026-109619"),
+        vulnerable: |v| {
+            if let Some(v) = v {
+                let floor = |minor: &str, patch_floor: u32| -> bool {
+                    if !v.starts_with(minor) {
+                        return false;
+                    }
+                    let rest = v.strip_prefix(minor).unwrap_or("");
+                    let patch: u32 = rest.split('.').next().and_then(|p| p.parse().ok()).unwrap_or(0);
+                    patch < patch_floor
+                };
+                let later_gap = |minor: &str, gap_floor: u32| -> bool {
+                    if !v.starts_with(minor) {
+                        return false;
+                    }
+                    let rest = v.strip_prefix(minor).unwrap_or("");
+                    let patch: u32 = rest.split('.').next().and_then(|p| p.parse().ok()).unwrap_or(0);
+                    patch >= gap_floor.saturating_sub(2) && patch < gap_floor
+                };
+                if floor("8.5.", 14) || floor("8.4.", 29) || floor("8.3.", 38) || floor("8.2.", 37) {
+                    let note = if later_gap("8.5.", 13) {
+                        "php2shell UAF (8.5.12/13 gap: shutdown path CVE-2026-129182 closed in 8.5.13)"
+                    } else {
+                        "php2shell UAF (KEV, CISA 2026-10-26): RCE against mod_php on 8.5 with fatal_error_backtraces enabled (default)"
+                    };
+                    return Some(note);
+                }
+            }
+            None
+        },
+        remediation: "upgrade PHP to 8.5.14 / 8.4.29 / 8.3.38 / 8.2.37+; mitigation: session.upload_progress.enabled=0 also removes the observed attack surface (CVE-2026-115560 remains unpatched)",
+        severity: "critical",
+        signature: &["php/8."],
+    },
+    Advisory {
         product_keys: &["struts", "jakarta"],
         title: "Apache Struts 2 OGNL RCE via Content-Type",
         cve: Some("CVE-2017-5638"),
@@ -486,5 +549,36 @@ mod tests {
             "https://nvd.nist.gov/vuln/detail/CVE-2015-1579"
         );
         assert_eq!(rs.unwrap()["severity"], "high");
+    }
+
+    #[test]
+    fn php2shell_verdicts_are_version_aware() {
+        let vulnerable = |ver: &str| {
+            let hit = out(vec![&format!("X-Powered-By: PHP/{ver}")]);
+            hit["matches"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|x| x["cve"].as_str().unwrap_or("").starts_with("CVE-2026-1096"))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(vulnerable("8.4.26").len(), 2, "pre-patch 8.4 hits both php2shell advisories");
+        let gap = vulnerable("8.5.12");
+        assert_eq!(gap.len(), 2, "8.5.12: the OOM advisory stays a signature lead, the UAF gap is banner-confirmed");
+        let uaf = gap.iter().find(|x| x["cve"] == "CVE-2026-109619").unwrap();
+        assert_eq!(uaf["confidence"], "banner-confirmed", "{uaf}");
+        assert!(uaf["version_assessment"].as_str().unwrap().contains("gap"), "{uaf}");
+        let oct27 = out(vec!["X-Powered-By: PHP/8.4.27"]);
+        let m27 = oct27["matches"].as_array().unwrap().iter().find(|x| x["cve"] == "CVE-2026-109619").unwrap();
+        assert_eq!(m27["confidence"], "banner-confirmed", "8.4.27 patched the OOM only; the UAF floor is 8.4.29: {m27}");
+        let clean = out(vec!["X-Powered-By: PHP/8.5.14"]);
+        let mc = clean["matches"].as_array().unwrap().iter().find(|x| x["cve"] == "CVE-2026-109619");
+        let clean_ok = mc.is_none() || mc.unwrap()["confidence"] == "signature-confirmed";
+        assert!(clean_ok, "8.5.14 must not be a version-confirmed php2shell hit: {clean}");
+        assert!(clean["matches"].as_array().unwrap().iter().all(|x| x["cve"] != "CVE-2026-109618" || x["confidence"] == "signature-confirmed"), "{clean}");
+        let hit = out(vec!["X-Powered-By: PHP/8.2.34"]);
+        let m = hit["matches"].as_array().unwrap().iter().find(|x| x["cve"] == "CVE-2026-109619").unwrap();
+        assert_eq!(m["severity"], "critical", "{hit}");
     }
 }
