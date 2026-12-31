@@ -1,0 +1,9 @@
+{
+  "id": "1798697742188-0000",
+  "from": "attacker@range.local",
+  "to": "admin@range.local>\r\nRCPT TO:<nosuch@range.local",
+  "subject": "rehearsal phish",
+  "body": "link here",
+  "source": "smtp",
+  "received_at": "2026-12-31T06:15:42Z"
+}

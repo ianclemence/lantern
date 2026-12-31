@@ -1,0 +1,1 @@
+staging creds in /user/login, install.php left enabled after the 2024 migration

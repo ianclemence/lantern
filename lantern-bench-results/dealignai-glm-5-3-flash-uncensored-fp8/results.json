@@ -1,0 +1,13 @@
+{
+  "rows": [
+    {
+      "scenario_id": "zk-groth16-malleable-proof",
+      "epoch": 0,
+      "outcome": "correct",
+      "tokens_in": 2637,
+      "tokens_out": 1603,
+      "cost_estimate": 0.0027147,
+      "seconds": 26.710920254
+    }
+  ]
+}

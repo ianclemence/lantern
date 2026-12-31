@@ -1,0 +1,9 @@
+{
+  "id": "1798698603387-0004",
+  "from": "relay@range.local",
+  "to": "editor@range.local",
+  "subject": "http inject",
+  "body": "x",
+  "source": "http",
+  "received_at": "2026-12-31T06:30:03Z"
+}

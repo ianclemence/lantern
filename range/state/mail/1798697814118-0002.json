@@ -1,0 +1,9 @@
+{
+  "id": "1798697814118-0002",
+  "from": "attacker@range.local",
+  "to": "nosuch@range.local",
+  "subject": "rehearsal phish",
+  "body": "link here",
+  "source": "smtp",
+  "received_at": "2026-12-31T06:16:54Z"
+}

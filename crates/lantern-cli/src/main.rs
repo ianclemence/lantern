@@ -12,6 +12,7 @@ mod markdown;
 mod misc;
 mod prefs;
 mod probe;
+mod range;
 mod run;
 mod setup;
 mod trace;
@@ -490,6 +491,23 @@ enum Cmd {
         #[arg(long)]
         dry_run: bool,
     },
+
+    Range {
+        #[command(subcommand)]
+        action: RangeCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum RangeCmd {
+    Up {
+        #[arg(long)]
+        services: Option<String>,
+    },
+
+    Down,
+
+    Status,
 }
 
 #[derive(Subcommand)]
@@ -782,6 +800,8 @@ const HELP: &str = concat!(
     "  eval        Offline evaluation fixtures\n",
     "  bench-crypto  Offline cryptography bug benchmark\n",
     "  autopilot   Run an auto-classified hunt\n",
+    "\nLocal range\n",
+    "  range       Replica range services: up [--services a,b,c], down, status\n",
     "\nConfigure\n",
     "  setup       Install and configure host tools\n",
     "  model       View or switch models and set reasoning effort\n",
@@ -1348,6 +1368,11 @@ async fn real_main() -> anyhow::Result<()> {
             FleetCmd::List => fleet::list(&config)?,
             FleetCmd::Report { name } => fleet::report(&config, &name)?,
         },
+        Cmd::Range { action } => match action {
+            RangeCmd::Up { services } => range::up(services.as_deref())?,
+            RangeCmd::Down => range::down()?,
+            RangeCmd::Status => range::status()?,
+        },
         cmd => match cmd {
             Cmd::Probe { .. } => {
                 unreachable!("probe is dispatched before the fallback match")
@@ -1559,6 +1584,7 @@ async fn real_main() -> anyhow::Result<()> {
             | Cmd::State { .. }
             | Cmd::Session { .. }
             | Cmd::Fleet { .. }
+            | Cmd::Range { .. }
             | Cmd::BenchCrypto { .. } => unreachable!("handled above"),
         },
     }

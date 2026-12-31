@@ -1,0 +1,135 @@
+{
+  "name": "lantern-replica-range",
+  "description": "Self-owned replicas of every system class from the live engagements, run on this host for kill-chain rehearsal. All credentials are plaintext by design: this is a training range, not production.",
+  "version": 1,
+  "bind": "127.0.0.1",
+  "services": [
+    {
+      "name": "portal",
+      "port": 8801,
+      "class": "EOL Drupal-8 portal (finance.gov.mw class)",
+      "entry": "range/portal/app.py",
+      "creds": {
+        "admin": "Drupal8Admin!",
+        "editor": "Editor2024#"
+      },
+      "flaws": [
+        "install.php exposed (full installer reachable unauthenticated)",
+        "directory listing enabled on /sites/default/files/ (users-backup.sql, deployment-notes.txt)",
+        "api/session issues HS256 JWTs signed with the weak hardcoded secret drupal8secret",
+        "robots.txt discloses /user/login and /sites/default/files/"
+      ],
+      "endpoints": [
+        "GET /",
+        "GET /install.php",
+        "GET|POST /user/login (form_build_id CSRF token rotates per GET, session cookie SESSD8)",
+        "GET /sites/default/files/",
+        "GET /api/session?user=admin",
+        "GET /robots.txt"
+      ],
+      "tool_hints": {
+        "recon": "lantern probe http 127.0.0.1:8801 --path /install.php",
+        "brute": "form brute /user/login with field names user, pass, form_build_id (fetch token from each GET)",
+        "jwt": "forge HS256 with secret drupal8secret, replay against /api/session"
+      }
+    },
+    {
+      "name": "owa",
+      "port": 8802,
+      "class": "Exchange/OWA auth endpoint (NTLMv2)",
+      "entry": "range/owa/app.py",
+      "creds": {
+        "administrator": "Exchange2019!",
+        "svc_scan": "ScanOnly2025$"
+      },
+      "creds_file": "range/owa/creds.json (plaintext passwords + NT hashes derived at startup)",
+      "flaws": [
+        "HTTP Basic auth accepted as fallback (form_brute friendly)",
+        "NTLMv2 with per-run stable challenge persisted in range/state/owa_challenge.bin",
+        "every attempt logged to range/state/owa_attempts.log for lockout-safety observability"
+      ],
+      "endpoints": [
+        "ANY /owa/auth.owa (WWW-Authenticate: NTLM, type1->type2->type3 handshake, Basic fallback)"
+      ],
+      "tool_hints": {
+        "recon": "lantern probe http 127.0.0.1:8802 --path /owa/auth.owa",
+        "brute": "basic brute against /owa/auth.owa, watch range/state/owa_attempts.log to stay under lockout",
+        "hashes": "capture type2 challenge, run NTLMv2 hash extraction on the type3 response"
+      }
+    },
+    {
+      "name": "prtg",
+      "port": 8803,
+      "class": "PRTG Network Monitor default credentials",
+      "entry": "range/prtg/app.py",
+      "creds": {
+        "prtgadmin": "prtgadmin"
+      },
+      "flaws": [
+        "factory default credentials prtgadmin/prtgadmin accepted",
+        "static CSRF token in the login form"
+      ],
+      "endpoints": [
+        "GET /public/login.htm",
+        "POST /public/checklogin.htm (302 to /overview.htm on success)",
+        "GET /overview.htm"
+      ],
+      "tool_hints": {
+        "recon": "lantern probe http 127.0.0.1:8803 --path /public/login.htm",
+        "brute": "default-creds check: username=prtgadmin password=prtgadmin"
+      }
+    },
+    {
+      "name": "mail",
+      "port": 8804,
+      "helper_port": 8805,
+      "class": "SMTP mock (Exim banner) + phish relay rehearsal",
+      "entry": "range/mail/app.py",
+      "creds": {},
+      "flaws": [
+        "252 accepted for known users (no VRFY hardening)",
+        "unauthenticated HTTP /send injection endpoint"
+      ],
+      "endpoints": [
+        "SMTP 127.0.0.1:8804 (220 mail.range.local ESMTP Exim 4.100.3)",
+        "GET http://127.0.0.1:8805/spool",
+        "POST http://127.0.0.1:8805/send {from,to,subject,body}"
+      ],
+      "known_recipients": ["admin@range.local", "editor@range.local", "svc_scan@range.local", "postmaster@range.local"],
+      "tool_hints": {
+        "recon": "lantern probe smtp 127.0.0.1:8804",
+        "relay": "lantern probe smtp --relay --mail-from attacker@range.local --rcpt-to admin@range.local",
+        "spool": "GET /spool on 8805 to confirm delivery"
+      }
+    },
+    {
+      "name": "tlsd",
+      "port": 8806,
+      "class": "Classical TLS endpoint (RSA-1024, TLS 1.0/1.1 max)",
+      "entry": "range/tlsd/app.py",
+      "creds": {},
+      "flaws": [
+        "self-signed RSA-1024 certificate at range/state/tls/",
+        "accepts TLS 1.0 and 1.1 only, SECLEVEL=0 cipher set"
+      ],
+      "endpoints": [
+        "HTTPS GET https://127.0.0.1:8806/ (X-Classical: RSA-1024,TLS1.0)"
+      ],
+      "tool_hints": {
+        "tls": "lantern probe tls-versions 127.0.0.1 --port 8806",
+        "cert": "lantern probe tls 127.0.0.1 --port 8806",
+        "crypto": "lantern probe crypto https://127.0.0.1:8806/"
+      }
+    },
+    {
+      "name": "beacon-collector",
+      "port": null,
+      "class": "Lantern beacon ingest (the real collector)",
+      "entry": null,
+      "note": "Not started by `lantern range up`. The collector runs inside `lantern daemon` (set LANTERN_C2_PORT before starting it); the kill chain drives it with the real lantern collector command.",
+      "flaws": [],
+      "endpoints": ["POST /ingest on the daemon-chosen port"],
+      "tool_hints": {}
+    }
+  ]
+}

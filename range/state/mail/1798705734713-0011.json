@@ -1,0 +1,9 @@
+{
+  "id": "1798705734713-0011",
+  "from": "attacker@range.local",
+  "to": "admin@range.local",
+  "subject": "e2e rehearsal",
+  "body": "kill chain step",
+  "source": "smtp",
+  "received_at": "2026-12-31T08:28:54Z"
+}

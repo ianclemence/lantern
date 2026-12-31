@@ -1,0 +1,15 @@
+{
+  "note": "plaintext is intentional: this is a training range, hashes derived at startup",
+  "users": [
+    {
+      "user": "administrator",
+      "password": "Exchange2019!",
+      "nt_hash": "dcf5aa841b0c28524b9482deb589deda"
+    },
+    {
+      "user": "svc_scan",
+      "password": "ScanOnly2025$",
+      "nt_hash": "51afcf9ce2298fbaf1a55c6ff2032081"
+    }
+  ]
+}
