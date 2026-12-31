@@ -475,6 +475,66 @@ The profile lives in `LANTERN_EVASION` — one JSON object, documented in
 [Evasion](evasion.md). Pacing changes how requests read on the wire; it
 never touches scope, budgets, or the evidence record.
 
+## 17. The replica range — rehearse before the real thing
+
+The range is seven self-owned targets on 127.0.0.1 (EOL Drupal portal, OWA
+NTLM endpoint, PRTG, SMTP edge, classical TLS, and a crypto service with seven
+live flaws). See [the range guide](range.md). Nothing here touches a system
+you do not own.
+
+```
+bring up the replica range and show me what is listening
+```
+```
+run the full crypto kill chain against the range — crack the weak JWT,
+forge admin through the confusion path, recover the ECDSA key from the
+repeating nonce, malleate the ed25519 signature, length-extend the MAC,
+and finish with the padding oracle
+```
+```
+hunt the range portal like it is a government site — I want the
+install.php finding and the directory listing with evidence
+```
+```
+spray the range OWA endpoint with the documented credentials, lockout-safe,
+and show me the attempts log afterwards
+```
+```
+the prtg service is up: try the defaults, then tell me what a monitored
+appliance with default creds means for the network around it
+```
+```
+audit the crypto-app source with crypto_audit and rank its flaws as prey
+— which ones can crypto_exploit take today?
+```
+```
+recover a block from the crypto-app's padding oracle, budget 4608
+requests, and show me the recovered padding structure
+```
+```
+seal two GCM messages around a restart, prove the nonce reuse, and
+decrypt the second message from the first pair's keystream
+```
+```
+take signatures one and six from the ecdsa endpoint, recover the private
+key, and verify a forged signature against the published public key
+```
+```
+forge an admin token for the crypto-app using nothing but its public key
+(the alg confusion), then confirm the admin panel answers
+```
+```
+bitflip the legacy session token's role through the IV — no garbling,
+and show the session verifier accepting it
+```
+```
+extend the secret-prefix MAC past its glue padding and get the verifier
+to accept &role=admin
+```
+```
+tear the range down and prove every port is free
+```
+
 ---
 
 *Every prompt here parses against Lantern's prompt-first router: bare

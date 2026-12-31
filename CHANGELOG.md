@@ -4,6 +4,29 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [Unreleased]
+
+### The replica range
+
+- **`lantern range up|down|status`** — seven self-owned rehearsal targets on
+  127.0.0.1: the EOL Drupal portal (install.php, directory listing, CSRF
+  login, weak-secret JWTs), a real NTLMv2 OWA endpoint (in-file MD4, attempt
+  logging), the PRTG defaults, an Exim-class SMTP edge with a relay helper, a
+  TLS 1.0/1.1 + RSA-1024 endpoint, and the crypto-app with seven
+  wire-exploitable flaws (padding oracle, weak JWT, public-key confusion,
+  GCM nonce reuse, ECDSA k-repetition, Ed25519 malleability, secret-prefix
+  MAC). `range/manifest.json` maps every flaw to the tool that defeats it.
+- **The kill chain as a test** (`crates/lantern-cli/tests/killchain_range.rs`,
+  8 tests): crack → forge → admin, confusion → admin, keystream recovery,
+  private-key recovery with forge verification, Ed25519 `s+L` acceptance,
+  length extension, full-block padding-oracle recovery, and the legacy
+  session IV bitflip. Runs on every workspace build.
+- **`crypto_exploit` ed25519 fix**: the second valid signature is
+  `s' = s + L` (ECDSA's `L − s` does not satisfy the Ed25519 equation);
+  corrected with the wire proof against the range.
+- **`range down` orphan sweep**: services that lost their pidfiles are now
+  found and stopped via /proc, so a crashed run never leaks listeners.
+
 ## [0.9.0] - 2026-12-31
 
 ### The compiled agent

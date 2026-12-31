@@ -41,6 +41,9 @@ this page whenever you need to find the right document.
   pools, per-family headers, TLS stack and HTTP/2 toggles.
 - [Reverse Engineering](reverse-engineering.md) — `rea_analyze` across the
   four surfaces, with the Honeycoin worked example.
+- [The Replica Range](range.md) — seven self-owned targets for kill-chain
+  rehearsal: the EOL portal, the NTLM endpoint, the classical-TLS service, and
+  the crypto-app's seven wire-exploitable flaws.
 
 ## Operating
 
