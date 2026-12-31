@@ -259,6 +259,8 @@ impl Registry {
             Arc::new(crate::tools::phish_proxy::PhishProxy),
             Arc::new(crate::tools::crypto_exploit::CryptoExploit),
             Arc::new(crate::tools::crypto_audit::CryptoAudit),
+            Arc::new(crate::tools::exfil::Exfil),
+            Arc::new(crate::tools::intrusion_sweep::IntrusionSweep),
         ];
         tools.sort_by_key(|t| t.name());
 
