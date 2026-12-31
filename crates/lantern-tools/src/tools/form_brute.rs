@@ -302,9 +302,15 @@ fn classify_hit(
         }
     }
     let failure_present = failure_sig.map(|s| outcome.body.contains(s)).unwrap_or(false);
+    let back_to_login = outcome
+        .location
+        .as_deref()
+        .map(|loc| redirects_to_login(loc, login_url))
+        .unwrap_or(false);
     if (outcome.status == 200 || outcome.status == 302)
         && outcome.set_cookie
         && !failure_present
+        && !back_to_login
     {
         return (true, "session cookie issued with no failure signature".into());
     }
