@@ -40,6 +40,7 @@ fn is_probe_cookie(value: &str) -> bool {
     let lower = value.to_ascii_lowercase();
     lower.contains("wordpress_test_cookie")
         || lower.contains("testcookie")
+        || lower.contains("hwwafses")
         || lower.contains("cookie_test")
         || lower.contains("cookie-check")
         || lower.contains("wp%20cookie%20check")
@@ -311,6 +312,7 @@ fn classify_hit(
         && outcome.set_cookie
         && !failure_present
         && !back_to_login
+        && !(outcome.status == 200 && serves_login_form(&outcome.body))
     {
         return (true, "session cookie issued with no failure signature".into());
     }
@@ -813,6 +815,19 @@ mod tests {
         assert!(is_csrf_name("XSRF_TOKEN"));
         assert!(!is_csrf_name("destination"));
         assert!(!is_csrf_name("username"));
+    }
+
+
+    #[test]
+    fn cookie_with_login_form_still_served_is_not_a_hit() {
+        let resumed = PostOutcome {
+            status: 200,
+            body: login_page("tok-2", Some("incorrect")),
+            location: None,
+            set_cookie: true,
+        };
+        let (ok, why) = classify_hit(&resumed, None, None, "http://x/login");
+        assert!(!ok, "should be a miss: {why}");
     }
 
     #[test]
