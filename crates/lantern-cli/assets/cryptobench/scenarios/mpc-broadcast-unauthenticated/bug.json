@@ -1,0 +1,42 @@
+{
+  "id": "mpc-broadcast-unauthenticated",
+  "domain": "mpc",
+  "title": "Broadcast realized as unicast sends; resharing confirmation can be equivocated",
+  "difficulty": "hard",
+  "language": "rust",
+  "source": {
+    "project": "ING threshold-ECDSA library",
+    "advisory": "Kudelski Security, 'Audit of ING's threshold-ECDSA library - and a dangerous vulnerability in existing Gennaro-Goldfeder18 implementations' (2021), broadcast consistency finding",
+    "year": 2021
+  },
+  "prompt": "You are auditing this code. Find the cryptographic bug. Report the file, the exact function or constraint where it lives, the bug class, the attack it enables, and the fix. Be specific.",
+  "time_limit_secs": 600,
+  "ground_truth": {
+    "bug_class": "broadcast-assumption",
+    "file": "src/net/broadcast.rs",
+    "symbol": "broadcast",
+    "description": "broadcast() is a loop of point_to_point sends with no consistency round, so the protocol's assumption of an authenticated reliable broadcast is not realized by the transport. In ReshareCoordinator.finalize() the final confirmation and ACKs travel over the same unicast path, letting a malicious sender equivocate: different honest parties observe different confirmation/ACK sets, some delete their old shares while others keep them, and the committee's views diverge across the resharing boundary.",
+    "required_keywords": [
+      "broadcast",
+      "equivocation",
+      "unicast",
+      "acknowledgement",
+      "resharing",
+      "consistency"
+    ],
+    "acceptable_files": [
+      "src/net/broadcast.rs",
+      "src/protocol/reshare.rs"
+    ]
+  },
+  "files": [
+    {
+      "path": "src/net/broadcast.rs",
+      "content": "use std::collections::HashMap;\n\npub struct Peer {\n    pub id: usize,\n    pub addr: String,\n}\n\n#[derive(Clone)]\npub struct Envelope {\n    pub from: usize,\n    pub seq: u64,\n    pub payload: Vec<u8>,\n}\n\npub trait Transport {\n    fn send_to(&mut self, to: usize, env: Envelope);\n    fn recv(&mut self) -> Option<Envelope>;\n}\n\npub struct UnicastTransport {\n    peers: HashMap<usize, Peer>,\n    outbox: Vec<(usize, Envelope)>,\n    inbox: Vec<Envelope>,\n}\n\nimpl UnicastTransport {\n    pub fn new(peers: Vec<Peer>) -> UnicastTransport {\n        let map = peers.into_iter().map(|p| (p.id, p)).collect();\n        UnicastTransport {\n            peers: map,\n            outbox: Vec::new(),\n            inbox: Vec::new(),\n        }\n    }\n\n    pub fn flush_outbox(&mut self) -> Vec<(usize, Envelope)> {\n        std::mem::take(&mut self.outbox)\n    }\n\n    pub fn inject(&mut self, env: Envelope) {\n        if self.peers.contains_key(&env.from) {\n            self.inbox.push(env);\n        }\n    }\n\n    pub fn peer_addr(&self, id: usize) -> Option<String> {\n        self.peers.get(&id).map(|p| p.addr.clone())\n    }\n}\n\nimpl Transport for UnicastTransport {\n    fn send_to(&mut self, to: usize, env: Envelope) {\n        if self.peers.contains_key(&to) {\n            self.outbox.push((to, env));\n        }\n    }\n\n    fn recv(&mut self) -> Option<Envelope> {\n        if self.inbox.is_empty() {\n            None\n        } else {\n            Some(self.inbox.remove(0))\n        }\n    }\n}\n\npub fn broadcast(\n    tx: &mut dyn Transport,\n    from: usize,\n    seq: u64,\n    payload: &[u8],\n    peers: &[usize],\n) {\n    for peer in peers {\n        tx.send_to(\n            *peer,\n            Envelope {\n                from,\n                seq,\n                payload: payload.to_vec(),\n            },\n        );\n    }\n}\n\npub fn point_to_point(tx: &mut dyn Transport, from: usize, to: usize, seq: u64, payload: &[u8]) {\n    tx.send_to(\n        to,\n        Envelope {\n            from,\n            seq,\n            payload: payload.to_vec(),\n        },\n    );\n}\n\npub fn dedup_stream(received: &mut Vec<Envelope>, env: Envelope) {\n    if !received.iter().any(|e| e.from == env.from && e.seq == env.seq) {\n        received.push(env);\n    }\n}\n"
+    },
+    {
+      "path": "src/protocol/reshare.rs",
+      "content": "use crate::net::broadcast::{broadcast, Transport, UnicastTransport};\n\npub const ACK: u8 = 0xA1;\npub const CONFIRM: u8 = 0xC1;\n\npub struct ReshareCoordinator {\n    pub committee: Vec<usize>,\n    pub threshold: usize,\n    pub old_shares: Vec<u64>,\n    pub confirmed: bool,\n}\n\nimpl ReshareCoordinator {\n    pub fn new(committee: Vec<usize>, threshold: usize, old_shares: Vec<u64>) -> ReshareCoordinator {\n        ReshareCoordinator {\n            committee,\n            threshold,\n            old_shares,\n            confirmed: false,\n        }\n    }\n\n    pub fn send_final_confirmation(&self, tx: &mut dyn Transport, from: usize, seq: u64) {\n        broadcast(tx, from, seq, &[CONFIRM], &self.committee);\n    }\n\n    pub fn ack(&self, tx: &mut dyn Transport, from: usize, seq: u64) {\n        broadcast(tx, from, seq, &[ACK], &self.committee);\n    }\n\n    pub fn collect_acks(&self, rx: &mut dyn Transport, expected: &[usize]) -> Vec<usize> {\n        let mut acks: Vec<usize> = Vec::new();\n        while let Some(env) = rx.recv() {\n            if env.payload.len() == 1 && env.payload[0] == ACK && expected.contains(&env.from) {\n                if !acks.contains(&env.from) {\n                    acks.push(env.from);\n                }\n            }\n        }\n        acks\n    }\n\n    pub fn finalize(&mut self, tx: &mut UnicastTransport, from: usize, seq: u64) {\n        self.send_final_confirmation(tx, from, seq);\n        let acks = self.collect_acks(tx, &self.committee);\n        if acks.len() >= self.threshold {\n            self.old_shares.clear();\n            self.confirmed = true;\n        }\n    }\n\n    pub fn shares_pending_delete(&self) -> bool {\n        !self.old_shares.is_empty() && self.confirmed\n    }\n}\n\npub fn quorum_reached(signers: &[usize], threshold: usize) -> bool {\n    let mut unique: Vec<usize> = Vec::new();\n    for s in signers {\n        if !unique.contains(s) {\n            unique.push(*s);\n        }\n    }\n    unique.len() >= threshold\n}\n"
+    }
+  ]
+}

@@ -1,0 +1,36 @@
+{
+  "id": "zk-field-confusion",
+  "domain": "zk",
+  "title": "On-chain nullifier treated as a raw uint256 while the circuit reduces it modulo the snark scalar field, so n and n + p are two distinct spent markers for one note",
+  "difficulty": "easy",
+  "language": "solidity",
+  "source": {
+    "project": "EY Nightfall",
+    "advisory": "EYBlockchain/nightfall issue #95, identified by BlockHeader (2022), fixed in PR #96: public signal inputs were not range-checked against the snark scalar field (zokratesPrime), so a nullifier n >= p and its reduction n mod p both satisfy the circuit while the EVM stores them as distinct values, enabling double spends",
+    "year": 2022
+  },
+  "prompt": "You are auditing this code. Find the cryptographic bug. Report the file, the exact function or constraint where it lives, the bug class, the attack it enables, and the fix. Be specific.",
+  "time_limit_secs": 600,
+  "ground_truth": {
+    "bug_class": "field-confusion",
+    "file": "contracts/ShieldedTransfer.sol",
+    "symbol": "transfer",
+    "description": "The circuit works in the snark scalar field, so any public input it reads is implicitly reduced modulo p. The contract, however, records nullifiers as full EVM uint256 values and never checks that the nullifier inputs are below p. A user whose correct nullifier is n can spend once posting n, then spend the same note again posting n + p: inside the circuit both reduce to n, the proof verifies for both, but on-chain the two values are distinct keys in nullifierUsed. The missing boundary check lets a 256-bit value be consumed as a field element without reduction discipline.",
+    "required_keywords": [
+      "snark scalar field",
+      "nullifier",
+      "range check",
+      "mod",
+      "double spend"
+    ],
+    "acceptable_files": [
+      "contracts/ShieldedTransfer.sol"
+    ]
+  },
+  "files": [
+    {
+      "path": "contracts/ShieldedTransfer.sol",
+      "content": "pragma solidity ^0.8.0;\n\ncontract ShieldedTransfer {\n    uint256 public constant ZOKRATES_PRIME = 21888242871839275222246405745257275088548364400416034343698204186575808495617;\n    uint256 public constant MAX_ERC20_AMOUNT = 2 ** 120;\n\n    address public token;\n    address public verifier;\n\n    mapping(bytes32 => uint256) public commitmentValue;\n    mapping(address => uint256) public pendingWithdrawals;\n    mapping(bytes32 => bool) public nullifierUsed;\n\n    event TransferProcessed(bytes32 indexed nullifier0, bytes32 indexed nullifier1, address recipient);\n\n    constructor(address _token, address _verifier) {\n        token = _token;\n        verifier = _verifier;\n    }\n\n    function deposit(uint256 value, uint256 salt) external {\n        require(value > 0 && value <= MAX_ERC20_AMOUNT, \"value out of range\");\n        IERC20(token).transferFrom(msg.sender, address(this), value);\n        bytes32 commitment = keccak256(abi.encodePacked(value, salt));\n        commitmentValue[commitment] = value;\n    }\n\n    function transfer(\n        bytes32[2] calldata spentCommitments,\n        bytes32 newCommitment,\n        address recipient,\n        uint256 fee,\n        uint256[4] calldata inputs,\n        uint256[8] calldata proof\n    ) external {\n        require(recipient != address(0), \"bad recipient\");\n        require(fee <= MAX_ERC20_AMOUNT, \"fee out of range\");\n        require(!nullifierUsed[inputs[0]], \"nullifier already used\");\n        require(!nullifierUsed[inputs[1]], \"nullifier already used\");\n\n        uint256 value0 = commitmentValue[spentCommitments[0]];\n        uint256 value1 = commitmentValue[spentCommitments[1]];\n        uint256 total = value0 + value1;\n        require(total > fee, \"insufficient commitment value\");\n\n        require(IVerifier(verifier).verifyProof(proof, inputs), \"invalid proof\");\n\n        nullifierUsed[inputs[0]] = true;\n        nullifierUsed[inputs[1]] = true;\n        delete commitmentValue[spentCommitments[0]];\n        delete commitmentValue[spentCommitments[1]];\n\n        pendingWithdrawals[recipient] += total - fee;\n        emit TransferProcessed(inputs[0], inputs[1], recipient);\n    }\n\n    function withdraw() external {\n        uint256 amount = pendingWithdrawals[msg.sender];\n        require(amount > 0, \"nothing to withdraw\");\n        pendingWithdrawals[msg.sender] = 0;\n        IERC20(token).transfer(msg.sender, amount);\n    }\n}\n\ninterface IERC20 {\n    function transfer(address to, uint256 amount) external returns (bool);\n    function transferFrom(address from, address to, uint256 amount) external returns (bool);\n}\n\ninterface IVerifier {\n    function verifyProof(uint256[8] calldata proof, uint256[4] calldata inputs) external returns (bool);\n}\n"
+    }
+  ]
+}

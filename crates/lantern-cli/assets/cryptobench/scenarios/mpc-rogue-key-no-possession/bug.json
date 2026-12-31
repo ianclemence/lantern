@@ -1,0 +1,36 @@
+{
+  "id": "mpc-rogue-key-no-possession",
+  "domain": "mpc",
+  "title": "DKG aggregates constant terms with collected but never verified proofs of possession",
+  "difficulty": "medium",
+  "language": "rust",
+  "source": {
+    "project": "drand DKG (League of Entropy)",
+    "advisory": "Sigma Prime, 'DKG rogue-key attack' analysis (2020)",
+    "year": 2020
+  },
+  "prompt": "You are auditing this code. Find the cryptographic bug. Report the file, the exact function or constraint where it lives, the bug class, the attack it enables, and the fix. Be specific.",
+  "time_limit_secs": 600,
+  "ground_truth": {
+    "bug_class": "rogue-key-no-proof",
+    "file": "src/dkg/aggregate.rs",
+    "symbol": "aggregate_group_key",
+    "description": "DkgSession collects a ProofOfPossession from every dealer via submit_possession() but verify_possession() is never called anywhere on the registration or aggregation path, and aggregate_group_key() multiplies the constant terms C_i,0 of all accepted commitments. A malicious dealer waits for the honest commitments and submits C_a,0 = Y* * prod(C_h,0^-1) for an attacker-chosen Y*, making the group public key known to the attacker without controlling any share - the classic rogue-key attack.",
+    "required_keywords": [
+      "rogue-key",
+      "proof of possession",
+      "constant term",
+      "group public key",
+      "dkg"
+    ],
+    "acceptable_files": [
+      "src/dkg/aggregate.rs"
+    ]
+  },
+  "files": [
+    {
+      "path": "src/dkg/aggregate.rs",
+      "content": "use std::collections::BTreeMap;\n\npub const P: u64 = 2305843009213693951;\npub const G: u64 = 7;\n\npub fn mod_pow(base: u64, exp: u64) -> u64 {\n    let mut result = 1u64;\n    let mut b = base % P;\n    let mut e = exp;\n    while e > 0 {\n        if e & 1 == 1 {\n            result = result * b % P;\n        }\n        b = b * b % P;\n        e >>= 1;\n    }\n    result\n}\n\npub fn group_mul(a: u64, b: u64) -> u64 {\n    a * b % P\n}\n\npub fn group_inv(a: u64) -> u64 {\n    mod_pow(a, P - 2)\n}\n\n#[derive(Clone)]\npub struct PolyCommitment {\n    pub dealer: u16,\n    pub coeffs: Vec<u64>,\n}\n\n#[derive(Clone)]\npub struct ProofOfPossession {\n    pub dealer: u16,\n    pub challenge: u64,\n    pub response: u64,\n}\n\npub fn verify_possession(pop: &ProofOfPossession, commitment: &PolyCommitment) -> bool {\n    if pop.dealer != commitment.dealer || commitment.coeffs.is_empty() {\n        return false;\n    }\n    let expected = group_mul(mod_pow(G, pop.response), group_inv(mod_pow(G, pop.challenge)));\n    expected == commitment.coeffs[0]\n}\n\npub struct DkgSession {\n    pub threshold: usize,\n    pub dealer_count: usize,\n    pub commitments: BTreeMap<u16, PolyCommitment>,\n    pub possessions: BTreeMap<u16, ProofOfPossession>,\n}\n\nimpl DkgSession {\n    pub fn new(threshold: usize, dealer_count: usize) -> DkgSession {\n        DkgSession {\n            threshold,\n            dealer_count,\n            commitments: BTreeMap::new(),\n            possessions: BTreeMap::new(),\n        }\n    }\n\n    pub fn register_commitment(&mut self, commitment: PolyCommitment) -> bool {\n        if commitment.coeffs.len() != self.threshold {\n            return false;\n        }\n        self.commitments.insert(commitment.dealer, commitment);\n        true\n    }\n\n    pub fn submit_possession(&mut self, pop: ProofOfPossession) {\n        self.possessions.insert(pop.dealer, pop);\n    }\n\n    pub fn aggregate_group_key(&self) -> u64 {\n        self.commitments\n            .values()\n            .fold(1, |acc, c| group_mul(acc, c.coeffs[0]))\n    }\n\n    pub fn verify_share(&self, dealer: u16, index: u64, share: u64) -> bool {\n        match self.commitments.get(&dealer) {\n            Some(c) => {\n                let lhs = mod_pow(G, share);\n                let mut rhs = 1u64;\n                let mut basis = 1u64;\n                for coeff in c.coeffs.iter() {\n                    rhs = group_mul(rhs, mod_pow(*coeff, basis));\n                    basis = basis.wrapping_mul(index);\n                }\n                lhs == rhs\n            }\n            None => false,\n        }\n    }\n\n    pub fn transcript_digest(&self) -> u64 {\n        let mut h: u64 = 0x9e3779b97f4a7c15;\n        for (dealer, c) in self.commitments.iter() {\n            h = h ^ (*dealer as u64) ^ c.coeffs[0];\n            h = h.wrapping_mul(0x100000001b3);\n        }\n        h\n    }\n}\n"
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+{
+  "id": "zk-citadel-unconstrained-balance",
+  "domain": "zk",
+  "title": "Commit circuit compares usableDepositAmount against bid * quantity with a LessThan whose inputs are never bit-length constrained, so the comparison wraps modulo the field",
+  "difficulty": "hard",
+  "language": "circom",
+  "source": {
+    "project": "Citadel (ZK ConstructionBay commit circuit)",
+    "advisory": "0xMacro, 'Citadel A-1' security audit, December 2 2022, finding Q-20 'Commit circuit can become under-constrained if the allowed quantity limit increases': in commit.circom the LessThan(248) amount check constrains only the 249-bit result, not its 248-bit inputs, so bid * quantity as a 254-bit number underflows the comparator and the minimum-deposit check is circumvented",
+    "year": 2022
+  },
+  "prompt": "You are auditing this code. Find the cryptographic bug. Report the file, the exact function or constraint where it lives, the bug class, the attack it enables, and the fix. Be specific.",
+  "time_limit_secs": 900,
+  "ground_truth": {
+    "bug_class": "underconstrained-circuit",
+    "file": "circuits/commit.circom",
+    "symbol": "Commit",
+    "description": "The commit circuit checks usableDepositAmount >= bid * quantity with LessThan(248). circomlib's LessThan computes Num2Bits(n+1) over in[0] + (1 << n) - in[1], which is only sound when both inputs fit in n bits. Neither usableDepositAmount nor the derived minimumAmount = bid * quantity is range-checked: minimumAmount is assigned from a product and can be a 254-bit number, so the subtraction wraps modulo the snark field and the comparator outputs 0 (meaning greater-or-equal) for a deposit far below the minimum. The audit notes the wrap is reachable as soon as the quantity cap or the deposit-amount constraints loosen, and it adds Num2Bits constraints on both comparator inputs as the fix.",
+    "required_keywords": ["lessthan", "num2bits", "range check", "bid", "quantity", "underflow"],
+    "acceptable_files": ["circuits/commit.circom"]
+  },
+  "files": [
+    {
+      "path": "circuits/commit.circom",
+      "content": "pragma circom 2.0.0;\n\ninclude \"circomlib/bitify.circom\";\ninclude \"circomlib/comparators.circom\";\ninclude \"circomlib/poseidon.circom\";\n\nconst BID_BITS = 248;\nconst MAX_QUANTITY = 3;\n\ntemplate BidTicketHasher() {\n    signal input bid;\n    signal input nonce;\n    signal input depositRoot;\n    signal output hash;\n\n    component h = Poseidon(3);\n    h.inputs[0] <== bid;\n    h.inputs[1] <== nonce;\n    h.inputs[2] <== depositRoot;\n    hash <== h.out;\n}\n\ntemplate DepositInclusion(levels) {\n    signal input leaf;\n    signal input siblings[levels];\n    signal input pathIndices[levels];\n    signal input expectedRoot;\n\n    signal acc[levels + 1];\n    acc[0] <== leaf;\n\n    component h[levels];\n\n    for (var i = 0; i < levels; i++) {\n        pathIndices[i] * (pathIndices[i] - 1) === 0;\n        h[i] = Poseidon(2);\n        h[i].inputs[0] <== pathIndices[i] * siblings[i] + (1 - pathIndices[i]) * acc[i];\n        h[i].inputs[1] <== pathIndices[i] * acc[i] + (1 - pathIndices[i]) * siblings[i];\n        acc[i + 1] <== h[i].out;\n    }\n\n    acc[levels] === expectedRoot;\n}\n\ntemplate Commit(levels) {\n    signal input usableDepositAmount;\n    signal input bid;\n    signal input quantity;\n    signal input nonce;\n    signal input depositLeaf;\n    signal input depositSiblings[levels];\n    signal input depositPathIndices[levels];\n    signal input depositRoot;\n\n    signal output ticketHash;\n    signal output bidTaxes;\n\n    component bidRange = Num2Bits(BID_BITS);\n    bidRange.in <== bid;\n\n    component quantityRange = Num2Bits(8);\n    quantityRange.in <== quantity;\n\n    component quantityComparator = LessThan(BID_BITS);\n    quantityComparator.in[0] <== MAX_QUANTITY;\n    quantityComparator.in[1] <== quantity;\n    quantityComparator.out === 0;\n\n    signal minimumAmount;\n    minimumAmount <== bid * quantity;\n\n    component amountComparator = LessThan(BID_BITS);\n    amountComparator.in[0] <== usableDepositAmount;\n    amountComparator.in[1] <== minimumAmount;\n    amountComparator.out === 0;\n\n    component deposit = DepositInclusion(levels);\n    deposit.leaf <== depositLeaf;\n    for (var i = 0; i < levels; i++) {\n        deposit.siblings[i] <== depositSiblings[i];\n        deposit.pathIndices[i] <== depositPathIndices[i];\n    }\n    deposit.expectedRoot <== depositRoot;\n\n    component ticket = BidTicketHasher();\n    ticket.bid <== bid;\n    ticket.nonce <== nonce;\n    ticket.depositRoot <== depositRoot;\n    ticketHash <== ticket.hash;\n\n    bidTaxes <== minimumAmount / 100;\n}\n\ncomponent main {public [depositRoot]} = Commit(20);\n"
+    }
+  ]
+}

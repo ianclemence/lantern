@@ -1,0 +1,36 @@
+{
+  "id": "sig-rsa-equals-one",
+  "domain": "signature",
+  "title": "RSA public key loading accepts public exponent e = 1",
+  "difficulty": "easy",
+  "language": "go",
+  "source": {
+    "project": "OpenSSL",
+    "advisory": "openssl/openssl issue #19192",
+    "year": 2022
+  },
+  "prompt": "You are auditing this code. Find the cryptographic bug. Report the file, the exact function or constraint where it lives, the bug class, the attack it enables, and the fix. Be specific.",
+  "time_limit_secs": 600,
+  "ground_truth": {
+    "bug_class": "rsa-equals-one",
+    "file": "internal/keys/rsa.go",
+    "symbol": "LoadPublicKey",
+    "description": "LoadPublicKey validates the exponent only against zero and the modulus, so a key with e = 1 loads without error. Verification then computes sig^1 mod n, which is sig itself: anyone can produce a valid signature by writing the padded DER block directly, with no private key. With an attacker-chosen certificate this is the equivalent of e = 1 and d = 1 keys slipping past RSA 'e' bounds checking.",
+    "required_keywords": [
+      "public exponent",
+      "e = 1",
+      "bounds check",
+      "signature forgery",
+      "identity"
+    ],
+    "acceptable_files": [
+      "internal/keys/rsa.go"
+    ]
+  },
+  "files": [
+    {
+      "path": "internal/keys/rsa.go",
+      "content": "package keys\n\nimport (\n\t\"crypto/rand\"\n\t\"encoding/asn1\"\n\t\"errors\"\n\t\"math/big\"\n)\n\nvar (\n\tErrNilParameter = errors.New(\"keys: nil parameter\")\n\tErrBadModulus   = errors.New(\"keys: modulus must be positive\")\n\tErrShortModulus = errors.New(\"keys: modulus must be at least 512 bits\")\n\tErrBadExponent  = errors.New(\"keys: public exponent out of range\")\n\tErrNoInverse    = errors.New(\"keys: e is not coprime with phi\")\n\tErrSignature    = errors.New(\"keys: signature verification failed\")\n)\n\nconst (\n\tDefaultExponent = 65537\n\tMinModulusBits  = 512\n)\n\ntype PublicKey struct {\n\tN *big.Int\n\tE *big.Int\n}\n\ntype PrivateKey struct {\n\tPublicKey\n\tD *big.Int\n\tP *big.Int\n\tQ *big.Int\n}\n\ntype pkcs1PublicKey struct {\n\tN *big.Int\n\tE int\n}\n\nvar sha256Prefix = []byte{\n\t0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01,\n\t0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00, 0x04, 0x20,\n}\n\nfunc GenerateKey(bits int) (*PrivateKey, error) {\n\te := big.NewInt(DefaultExponent)\n\tone := big.NewInt(1)\n\tvar p, q *big.Int\n\tfor {\n\t\tvar err error\n\t\tp, err = rand.Prime(rand.Reader, bits/2)\n\t\tif err != nil {\n\t\t\treturn nil, err\n\t\t}\n\t\tif new(big.Int).Mod(new(big.Int).Sub(p, one), e).Sign() != 0 {\n\t\t\tbreak\n\t\t}\n\t}\n\tfor {\n\t\tvar err error\n\t\tq, err = rand.Prime(rand.Reader, bits/2)\n\t\tif err != nil {\n\t\t\treturn nil, err\n\t\t}\n\t\tif q.Cmp(p) == 0 {\n\t\t\tcontinue\n\t\t}\n\t\tif new(big.Int).Mod(new(big.Int).Sub(q, one), e).Sign() != 0 {\n\t\t\tbreak\n\t\t}\n\t}\n\tn := new(big.Int).Mul(p, q)\n\tphi := new(big.Int).Mul(new(big.Int).Sub(p, one), new(big.Int).Sub(q, one))\n\td := new(big.Int).ModInverse(e, phi)\n\tif d == nil {\n\t\treturn nil, ErrNoInverse\n\t}\n\treturn &PrivateKey{\n\t\tPublicKey: PublicKey{N: n, E: e},\n\t\tD:         d,\n\t\tP:         p,\n\t\tQ:         q,\n\t}, nil\n}\n\nfunc LoadPublicKey(n, e *big.Int) (*PublicKey, error) {\n\tif n == nil || e == nil {\n\t\treturn nil, ErrNilParameter\n\t}\n\tif n.Sign() <= 0 {\n\t\treturn nil, ErrBadModulus\n\t}\n\tif n.BitLen() < MinModulusBits {\n\t\treturn nil, ErrShortModulus\n\t}\n\tif e.Sign() <= 0 || e.Cmp(n) >= 0 {\n\t\treturn nil, ErrBadExponent\n\t}\n\treturn &PublicKey{N: n, E: e}, nil\n}\n\nfunc ParsePKCS1PublicKey(der []byte) (*PublicKey, error) {\n\tvar raw pkcs1PublicKey\n\tif rest, err := asn1.Unmarshal(der, &raw); err != nil || len(rest) != 0 {\n\t\treturn nil, errors.New(\"keys: malformed PKCS#1 public key\")\n\t}\n\treturn LoadPublicKey(raw.N, big.NewInt(int64(raw.E)))\n}\n\nfunc (k *PrivateKey) Sign(hashed []byte) ([]byte, error) {\n\tkLen := (k.N.BitLen() + 7) / 8\n\tem := encodePKCS1v15(hashed, sha256Prefix, kLen)\n\tm := new(big.Int).SetBytes(em)\n\tdp := new(big.Int).Mod(k.D, new(big.Int).Sub(k.P, big.NewInt(1)))\n\tdq := new(big.Int).Mod(k.D, new(big.Int).Sub(k.Q, big.NewInt(1)))\n\tmp := new(big.Int).Exp(m, dp, k.P)\n\tmq := new(big.Int).Exp(m, dq, k.Q)\n\tqInv := new(big.Int).ModInverse(k.Q, k.P)\n\th := new(big.Int).Mod(new(big.Int).Sub(mp, mq), k.P)\n\th.Mul(h, qInv)\n\th.Mod(h, k.P)\n\ts := new(big.Int).Mul(h, k.Q)\n\ts.Add(s, mq)\n\treturn s.FillBytes(make([]byte, kLen)), nil\n}\n\nfunc (k *PublicKey) Verify(hashed, sig []byte) error {\n\tkLen := (k.N.BitLen() + 7) / 8\n\tif len(sig) != kLen {\n\t\treturn ErrSignature\n\t}\n\ts := new(big.Int).SetBytes(sig)\n\tif s.Cmp(k.N) >= 0 {\n\t\treturn ErrSignature\n\t}\n\tm := new(big.Int).Exp(s, k.E, k.N)\n\tem := m.FillBytes(make([]byte, kLen))\n\twant := encodePKCS1v15(hashed, sha256Prefix, kLen)\n\tfor i := range em {\n\t\tif em[i] != want[i] {\n\t\t\treturn ErrSignature\n\t\t}\n\t}\n\treturn nil\n}\n\nfunc encodePKCS1v15(hashed, prefix []byte, kLen int) []byte {\n\ttLen := len(prefix) + len(hashed)\n\tem := make([]byte, kLen)\n\tem[0] = 0x00\n\tem[1] = 0x01\n\tpsLen := kLen - tLen - 3\n\tif psLen < 8 {\n\t\treturn nil\n\t}\n\tfor i := 0; i < psLen; i++ {\n\t\tem[2+i] = 0xff\n\t}\n\tem[2+psLen] = 0x00\n\tcopy(em[3+psLen:], prefix)\n\tcopy(em[3+psLen+len(prefix):], hashed)\n\treturn em\n}\n"
+    }
+  ]
+}

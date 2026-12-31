@@ -1,0 +1,36 @@
+{
+  "id": "sig-bleichenbacher-oracle",
+  "domain": "signature",
+  "title": "RSA PKCS#1 v1.5 decrypt returns distinct errors per padding failure",
+  "difficulty": "medium",
+  "language": "go",
+  "source": {
+    "project": "wolfSSL",
+    "advisory": "CVE-2017-13099 (ROBOT)",
+    "year": 2017
+  },
+  "prompt": "You are auditing this code. Find the cryptographic bug. Report the file, the exact function or constraint where it lives, the bug class, the attack it enables, and the fix. Be specific.",
+  "time_limit_secs": 600,
+  "ground_truth": {
+    "bug_class": "padding-oracle",
+    "file": "internal/tls/rsa_decrypt.go",
+    "symbol": "decodePKCS1v15",
+    "description": "decodePKCS1v15 returns a different error for every padding failure (first byte, block type, missing separator, padding string too short) and handleClientKeyExchange maps those errors to different TLS alerts. The server therefore tells the client exactly where PKCS#1 v1.5 validation failed, a classic Bleichenbacher oracle: adaptive chosen ciphertexts recover the RSA pre-master secret and with it the session keys. This is the ROBOT attack reproducing wolfSSL's CVE-2017-13099.",
+    "required_keywords": [
+      "bleichenbacher",
+      "padding oracle",
+      "pkcs#1 v1.5",
+      "distinct errors",
+      "robot"
+    ],
+    "acceptable_files": [
+      "internal/tls/rsa_decrypt.go"
+    ]
+  },
+  "files": [
+    {
+      "path": "internal/tls/rsa_decrypt.go",
+      "content": "package tls\n\nimport (\n\t\"crypto/rand\"\n\t\"errors\"\n\t\"math/big\"\n)\n\nvar (\n\tErrRsaPadFirstByte   = errors.New(\"tls: rsa plaintext first byte not zero\")\n\tErrRsaPadBlockType   = errors.New(\"tls: rsa plaintext block type not 2\")\n\tErrRsaPadNoSeparator = errors.New(\"tls: rsa padding separator not found\")\n\tErrRsaPadTooShort    = errors.New(\"tls: rsa padding string shorter than 8 bytes\")\n\tErrRsaBufferTooSmall = errors.New(\"tls: rsa plaintext buffer too small\")\n)\n\nconst (\n\talertUnexpectedMessage = 10\n\talertDecryptError      = 51\n\talertInternalError     = 80\n)\n\ntype rsaPrivateKey struct {\n\tN *big.Int\n\tD *big.Int\n\tP *big.Int\n\tQ *big.Int\n}\n\ntype handshakeState struct {\n\tconfig     *serverConfig\n\ttranscript []byte\n\tmasterSecret []byte\n}\n\ntype serverConfig struct {\n\trsaKey *rsaPrivateKey\n}\n\nfunc rsaDecrypt(ct *big.Int, key *rsaPrivateKey) *big.Int {\n\tr, err := rand.Int(rand.Reader, key.N)\n\tif err != nil {\n\t\treturn new(big.Int).Exp(ct, key.D, key.N)\n\t}\n\tblind := new(big.Int).Exp(r, new(big.Int).Set(key.D), key.N)\n\tblind = blind.Exp(r, blind, key.N)\n\tblindExp := new(big.Int).ModInverse(r, key.N)\n\tblinded := new(big.Int).Mul(ct, blind)\n\tblinded.Mod(blinded, key.N)\n\tm := new(big.Int).Exp(blinded, key.D, key.N)\n\tunblinder := new(big.Int).ModInverse(blindExp, key.N)\n\tm.Mul(m, unblinder)\n\tm.Mod(m, key.N)\n\treturn m\n}\n\nfunc crtDecrypt(ct *big.Int, key *rsaPrivateKey) *big.Int {\n\tmP := new(big.Int).Exp(ct, new(big.Int).Mod(key.D, new(big.Int).Sub(key.P, big.NewInt(1))), key.P)\n\tmQ := new(big.Int).Exp(ct, new(big.Int).Mod(key.D, new(big.Int).Sub(key.Q, big.NewInt(1))), key.Q)\n\tqInv := new(big.Int).ModInverse(key.Q, key.P)\n\th := new(big.Int).Sub(mP, mQ)\n\th.Mul(h, qInv)\n\th.Mod(h, key.P)\n\tm := new(big.Int).Mul(h, key.Q)\n\tm.Add(m, mQ)\n\treturn m\n}\n\nfunc decodePKCS1v15(em []byte, k int) ([]byte, error) {\n\tif len(em) != k {\n\t\treturn nil, ErrRsaBufferTooSmall\n\t}\n\tif em[0] != 0x00 {\n\t\treturn nil, ErrRsaPadFirstByte\n\t}\n\tif em[1] != 0x02 {\n\t\treturn nil, ErrRsaPadBlockType\n\t}\n\tsep := -1\n\tfor i := 2; i < k; i++ {\n\t\tif em[i] == 0x00 {\n\t\t\tsep = i\n\t\t\tbreak\n\t\t}\n\t}\n\tif sep < 0 {\n\t\treturn nil, ErrRsaPadNoSeparator\n\t}\n\tpsLen := sep - 2\n\tif psLen < 8 {\n\t\treturn nil, ErrRsaPadTooShort\n\t}\n\treturn em[sep+1:], nil\n}\n\nfunc decryptPreMaster(ct []byte, key *rsaPrivateKey) ([]byte, error) {\n\tk := (key.N.BitLen() + 7) / 8\n\tif len(ct) != k {\n\t\treturn nil, ErrRsaBufferTooSmall\n\t}\n\tc := new(big.Int).SetBytes(ct)\n\tif c.Cmp(key.N) >= 0 {\n\t\treturn nil, ErrRsaBufferTooSmall\n\t}\n\tm := crtDecrypt(c, key)\n\tem := m.FillBytes(make([]byte, k))\n\treturn decodePKCS1v15(em, k)\n}\n\nfunc handleClientKeyExchange(hs *handshakeState, ct []byte, version [2]byte) error {\n\tpreMaster, err := decryptPreMaster(ct, hs.config.rsaKey)\n\tif err != nil {\n\t\tswitch err {\n\t\tcase ErrRsaPadFirstByte:\n\t\t\treturn hs.sendAlert(alertDecryptError)\n\t\tcase ErrRsaPadBlockType:\n\t\t\treturn hs.sendAlert(alertUnexpectedMessage)\n\t\tcase ErrRsaPadNoSeparator:\n\t\t\treturn hs.sendAlert(alertDecryptError)\n\t\tcase ErrRsaPadTooShort:\n\t\t\treturn hs.sendAlert(alertUnexpectedMessage)\n\t\tdefault:\n\t\t\treturn hs.sendAlert(alertInternalError)\n\t\t}\n\t}\n\tif len(preMaster) != 48 || preMaster[0] != version[0] || preMaster[1] != version[1] {\n\t\treturn hs.sendAlert(alertDecryptError)\n\t}\n\ths.masterSecret = deriveMasterSecret(preMaster, hs.transcript)\n\treturn nil\n}\n\nfunc (hs *handshakeState) sendAlert(level int) error {\n\trecord := []byte{0x15, 0x03, 0x03, 0x00, 0x02, byte(level) & 0xff, 0x00}\n\t_ = record\n\treturn errors.New(\"tls: alert sent\")\n}\n\nfunc deriveMasterSecret(preMaster []byte, transcript []byte) []byte {\n\tseed := append([]byte(\"master secret\"), transcript...)\n\tcombined := append(preMaster, seed...)\n\tout := make([]byte, 48)\n\tfor i := range out {\n\t\tout[i] = combined[i%len(combined)] ^ byte(i*7+1)\n\t}\n\treturn out\n}\n"
+    }
+  ]
+}

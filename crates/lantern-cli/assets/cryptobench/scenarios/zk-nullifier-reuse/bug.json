@@ -1,0 +1,32 @@
+{
+  "id": "zk-nullifier-reuse",
+  "domain": "zk",
+  "title": "Airdrop nullifier is a raw ECDSA signature, so multiple valid signatures of the same claim each count as a fresh nullifier",
+  "difficulty": "medium",
+  "language": "circom",
+  "source": {
+    "project": "0xPARC StealthDrop",
+    "advisory": "zk-bug-tracker case '0xPARC StealthDrop: Nondeterministic Nullifier', identified by botdad (2022): ECDSA signature validation is nondeterministic, so different valid signatures act as different nullifiers for a single claim and users could claim an airdrop multiple times",
+    "year": 2022
+  },
+  "prompt": "You are auditing this code. Find the cryptographic bug. Report the file, the exact function or constraint where it lives, the bug class, the attack it enables, and the fix. Be specific.",
+  "time_limit_secs": 600,
+  "ground_truth": {
+    "bug_class": "nullifier-reuse",
+    "file": "circuits/claim.circom",
+    "symbol": "StealthClaim",
+    "description": "The circuit proves the claimer knows a valid secp256k1 ECDSA signature (r, s) over the claim message from a key whose commitment is in the merkle tree, and the posted signature is the nullifier. ECDSA is nondeterministic: for a valid (r, s), the signature (r, n - s) also verifies, and grinding k or using different valid encodings yields more. Because every valid signature is accepted as a nullifier for the same claim, one user can produce several distinct nullifiers and collect the airdrop once per signature. The fix is to derive a deterministic nullifier from the key, for example hashing the secret or fixing s to its low-s canonical form inside the circuit.",
+    "required_keywords": ["ecdsa", "nullifier", "nondeterministic", "signature", "double claim"],
+    "acceptable_files": ["circuits/claim.circom", "contracts/StealthDrop.sol"]
+  },
+  "files": [
+    {
+      "path": "circuits/claim.circom",
+      "content": "pragma circom 2.0.0;\n\ninclude \"circom-ecdsa/ecdsa.circom\";\ninclude \"circomlib/poseidon.circom\";\ninclude \"circomlib/bitify.circom\";\n\ntemplate InclusionProof(levels) {\n    signal input leaf;\n    signal input siblings[levels];\n    signal input pathIndices[levels];\n    signal output root;\n\n    signal acc[levels + 1];\n    acc[0] <== leaf;\n\n    component h[levels];\n\n    for (var i = 0; i < levels; i++) {\n        h[i] = Poseidon(2);\n        h[i].inputs[0] <== pathIndices[i] * siblings[i] + (1 - pathIndices[i]) * acc[i];\n        h[i].inputs[1] <== pathIndices[i] * acc[i] + (1 - pathIndices[i]) * siblings[i];\n        acc[i + 1] <== h[i].out;\n    }\n\n    root <== acc[levels];\n}\n\ntemplate KeyCommitment() {\n    signal input pubKeyX;\n    signal input pubKeyY;\n    signal output commitment;\n\n    component h = Poseidon(2);\n    h.inputs[0] <== pubKeyX;\n    h.inputs[1] <== pubKeyY;\n    commitment <== h.out;\n}\n\ntemplate StealthClaim(levels) {\n    signal input merkleRoot;\n    signal input siblings[levels];\n    signal input pathIndices[levels];\n    signal input pubKeyX;\n    signal input pubKeyY;\n    signal input claimHash;\n    signal input r;\n    signal input s;\n\n    signal output nullifierHash;\n    signal output root;\n\n    component sig = Secp256k1VerifySignature(256);\n    sig.pkX <== pubKeyX;\n    sig.pkY <== pubKeyY;\n    sig.msghash <== claimHash;\n    sig.r <== r;\n    sig.s <== s;\n\n    component keyCommit = KeyCommitment();\n    keyCommit.pubKeyX <== pubKeyX;\n    keyCommit.pubKeyY <== pubKeyY;\n\n    component proof = InclusionProof(levels);\n    proof.leaf <== keyCommit.commitment;\n    for (var i = 0; i < levels; i++) {\n        proof.siblings[i] <== siblings[i];\n        proof.pathIndices[i] <== pathIndices[i];\n    }\n    root <== proof.root;\n    root === merkleRoot;\n\n    component nf = Poseidon(2);\n    nf.inputs[0] <== r;\n    nf.inputs[1] <== s;\n    nullifierHash <== nf.out;\n}\n\ncomponent main {public [merkleRoot, claimHash, r, s]} = StealthClaim(20);\n"
+    },
+    {
+      "path": "contracts/StealthDrop.sol",
+      "content": "pragma solidity ^0.8.0;\n\ncontract StealthDrop {\n    uint256 public constant AMOUNT_PER_CLAIM = 100 ether;\n    uint256 public constant SNARK_SCALAR_FIELD = 21888242871839275222246405745257275088548364400416034343698204186575808495617;\n\n    address public token;\n    address public verifier;\n    uint256 public merkleRoot;\n\n    mapping(bytes32 => bool) public nullifierSpent;\n\n    constructor(address _token, address _verifier, uint256 _root) {\n        token = _token;\n        verifier = _verifier;\n        merkleRoot = _root;\n    }\n\n    function claim(\n        uint256[2] calldata pubKey,\n        uint256[2] calldata signature,\n        uint256 claimHash,\n        uint256[20] calldata siblings,\n        uint256[20] calldata pathIndices,\n        uint256[8] calldata proof\n    ) external {\n        uint256 r = signature[0];\n        uint256 s = signature[1];\n        require(r < SNARK_SCALAR_FIELD, \"r out of field\");\n        require(s < SNARK_SCALAR_FIELD, \"s out of field\");\n\n        bytes32 nullifierHash = keccak256(abi.encodePacked(r, s));\n        require(!nullifierSpent[nullifierHash], \"Airdrop already claimed\");\n\n        uint256[6] memory pubSignals = [\n            merkleRoot,\n            claimHash,\n            r,\n            s,\n            pubKey[0],\n            pubKey[1]\n        ];\n        require(IVerifier(verifier).verifyProof(proof, pubSignals), \"invalid proof\");\n\n        nullifierSpent[nullifierHash] = true;\n        IERC20(token).transfer(msg.sender, AMOUNT_PER_CLAIM);\n    }\n}\n\ninterface IERC20 {\n    function transfer(address to, uint256 amount) external returns (bool);\n}\n\ninterface IVerifier {\n    function verifyProof(uint256[8] calldata proof, uint256[6] calldata pubSignals) external returns (bool);\n}\n"
+    }
+  ]
+}

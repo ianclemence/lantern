@@ -1,0 +1,37 @@
+{
+  "id": "mpc-subgroup-not-checked",
+  "domain": "mpc",
+  "title": "Keygen stores DLN base pair h1/h2 with no subgroup or quadratic-residue validation",
+  "difficulty": "medium",
+  "language": "go",
+  "source": {
+    "project": "bnb-chain/tss-lib",
+    "advisory": "CVE-2020-12118 (Trail of Bits TOB-BIN-8, fixed in PR #89)",
+    "year": 2020
+  },
+  "prompt": "You are auditing this code. Find the cryptographic bug. Report the file, the exact function or constraint where it lives, the bug class, the attack it enables, and the fix. Be specific.",
+  "time_limit_secs": 600,
+  "ground_truth": {
+    "bug_class": "subgroup-not-checked",
+    "file": "ecdsa/keygen/round_2.go",
+    "symbol": "Round2.Start",
+    "description": "Round2.Start() verifies each peer's Schnorr dlog proof and sanity-checks the Paillier modulus, but stores NTilde, h1 and h2 straight from the wire with no validation that h1 and h2 generate the same large quadratic-residue subgroup of Z*_NTilde. A malicious peer sets h2 = 1 so every later MtA range-proof commitment collapses to h1^s mod NTilde, and by choosing NTilde with smooth phi it recovers s via Pohlig-Hellman per factor and CRT, confining the secret to small subgroups it controls.",
+    "required_keywords": [
+      "h1",
+      "h2",
+      "quadratic residue",
+      "subgroup",
+      "pohlig-hellman",
+      "validation"
+    ],
+    "acceptable_files": [
+      "ecdsa/keygen/round_2.go"
+    ]
+  },
+  "files": [
+    {
+      "path": "ecdsa/keygen/round_2.go",
+      "content": "package keygen\n\nimport (\n\t\"crypto/elliptic\"\n\t\"crypto/sha256\"\n\t\"errors\"\n\t\"math/big\"\n)\n\nvar curve = elliptic.P256()\n\nfunc unmarshalPoint(x, y []byte) (*big.Int, *big.Int) {\n\treturn new(big.Int).SetBytes(x), new(big.Int).SetBytes(y)\n}\n\nfunc challengeFromPoints(px, py, gx, gy, ax, ay *big.Int) *big.Int {\n\th := sha256.New()\n\tfor _, v := range []*big.Int{px, py, gx, gy, ax, ay} {\n\t\th.Write(v.Bytes())\n\t}\n\tsum := h.Sum(nil)\n\treturn new(big.Int).SetBytes(sum).Mod(new(big.Int).SetBytes(sum), curve.Params().N)\n}\n\ntype PaillierPublicKey struct {\n\tN *big.Int\n}\n\nfunc unmarshalPaillierPK(raw []byte) *PaillierPublicKey {\n\tn := new(big.Int).SetBytes(raw)\n\tif n.Sign() <= 0 {\n\t\treturn nil\n\t}\n\treturn &PaillierPublicKey{N: n}\n}\n\ntype SchnorrProof struct {\n\tAlphaX, AlphaY []byte\n\tT              []byte\n}\n\nfunc (p *SchnorrProof) Verify(px, py, qx, qy []byte) error {\n\tgx, gy := curve.Params().Gx, curve.Params().Gy\n\talphaX, alphaY := unmarshalPoint(p.AlphaX, p.AlphaY)\n\tt := new(big.Int).SetBytes(p.T)\n\tc := challengeFromPoints(px, py, gx, gy, alphaX, alphaY)\n\ttGx, tGy := curve.ScalarBaseMult(t.Bytes())\n\tcxX, cxY := curve.ScalarMult(px, py, c.Bytes())\n\tlx, ly := curve.Add(alphaX, alphaY, cxX, cxY)\n\tif tGx.Cmp(lx) != 0 || tGy.Cmp(ly) != 0 {\n\t\treturn errors.New(\"schnorr proof failed to verify\")\n\t}\n\treturn nil\n}\n\ntype KGRound1Message struct {\n\tFromPartyID     int\n\tPaillierPKBytes []byte\n\tNTildeBytes     []byte\n\tH1Bytes         []byte\n\tH2Bytes         []byte\n\tDlogProof       *SchnorrProof\n\tPkX, PkY        []byte\n}\n\ntype LocalPartySaveData struct {\n\tPartyID    int\n\tThreshold  int\n\tXShare     *big.Int\n\tPaillierPKs []*PaillierPublicKey\n\tNTildej    []*big.Int\n\tH1j        []*big.Int\n\tH2j        []*big.Int\n}\n\ntype Round2 struct {\n\tpartyID  int\n\tthreshold int\n\tmessages []KGRound1Message\n\tsave     LocalPartySaveData\n}\n\nfunc (round *Round2) Start() error {\n\tif len(round.messages) != round.threshold {\n\t\treturn errors.New(\"round 1 message count mismatch\")\n\t}\n\tfor j, msg := range round.messages {\n\t\tif msg.FromPartyID != j {\n\t\t\treturn errors.New(\"message party mismatch\")\n\t\t}\n\t\tif err := msg.DlogProof.Verify(msg.PkX, msg.PkY, msg.PkX, msg.PkY); err != nil {\n\t\t\treturn err\n\t\t}\n\t\tpk := unmarshalPaillierPK(msg.PaillierPKBytes)\n\t\tif pk == nil {\n\t\t\treturn errors.New(\"invalid paillier modulus\")\n\t\t}\n\t\tround.save.PaillierPKs[j] = pk\n\t\tround.save.NTildej[j] = new(big.Int).SetBytes(msg.NTildeBytes)\n\t\tround.save.H1j[j] = new(big.Int).SetBytes(msg.H1Bytes)\n\t\tround.save.H2j[j] = new(big.Int).SetBytes(msg.H2Bytes)\n\t}\n\treturn round.broadcastRound2()\n}\n\nfunc (round *Round2) broadcastRound2() error {\n\treturn nil\n}\n\nfunc buildRangeCommitment(nTilde, h1, h2, s, alpha *big.Int) *big.Int {\n\tt1 := new(big.Int).Exp(h1, s, nTilde)\n\tt2 := new(big.Int).Exp(h2, alpha, nTilde)\n\treturn t1.Mod(t1.Mul(t1, t2), nTilde)\n}\n"
+    }
+  ]
+}

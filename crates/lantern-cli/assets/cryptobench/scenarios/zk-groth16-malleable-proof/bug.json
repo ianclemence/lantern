@@ -1,0 +1,32 @@
+{
+  "id": "zk-groth16-malleable-proof",
+  "domain": "zk",
+  "title": "Spend pool deduplicates Groth16 proofs by proof encoding, so algebraically related proofs replay a spend",
+  "difficulty": "hard",
+  "language": "rust",
+  "source": {
+    "project": "zcashd-derived shielded pool (as deployed on Bitcoin Cash)",
+    "advisory": "Bitcoin Cash shielded-transaction duplication incident, May 2019: Groth16 proof malleability ((A,B,C) and (-A,-B,C) both verify) let an attacker duplicate a shielded spend with a distinct transaction id; documented in the Electron Cash post-mortem and zcashd malleability notes",
+    "year": 2019
+  },
+  "prompt": "You are auditing this code. Find the cryptographic bug. Report the file, the exact function or constraint where it lives, the bug class, the attack it enables, and the fix. Be specific.",
+  "time_limit_secs": 900,
+  "ground_truth": {
+    "bug_class": "proof-malleability",
+    "file": "src/spend_pool.rs",
+    "symbol": "apply_spend",
+    "description": "Groth16 proofs are malleable: for any valid (A, B, C) the tuple (-A, -B, C) passes the same pairing equation for identical public inputs. apply_spend keys replay protection on a SHA-256 hash of the raw proof points via proof_id, credits the pool value immediately, and defers nullifier uniqueness to finalize_block. An attacker takes a victim's accepted spend, negates the A and B proof elements, and submits the related proof as a new spend: it verifies, has a fresh proof_id, credits value again, and the same nullifier is only rejected later at finalization, enabling a duplicated spend.",
+    "required_keywords": ["groth16", "malleability", "negated", "proof id", "nullifier", "replay"],
+    "acceptable_files": ["src/spend_pool.rs", "src/groth16.rs"]
+  },
+  "files": [
+    {
+      "path": "src/groth16.rs",
+      "content": "use ark_bls12_381::{Bls12_381, Fq, Fr, G1Affine, G2Affine};\nuse ark_ec::{AffineCurve, PairingEngine};\nuse ark_ff::{One, PrimeField, Zero};\n\n#[derive(Clone, Debug)]\npub struct Proof {\n    pub a: G1Affine,\n    pub b: G2Affine,\n    pub c: G1Affine,\n}\n\n#[derive(Clone, Debug)]\npub struct VerifyingKey {\n    pub alpha_g1: G1Affine,\n    pub beta_g2: G2Affine,\n    pub gamma_g2: G2Affine,\n    pub delta_g2: G2Affine,\n    pub ic: Vec<G1Affine>,\n}\n\npub fn verify_proof(\n    vk: &VerifyingKey,\n    proof: &Proof,\n    public_inputs: &[Fr],\n) -> Result<(), String> {\n    if public_inputs.len() + 1 != vk.ic.len() {\n        return Err(\"public input count mismatch\".to_string());\n    }\n    let mut acc = vk.ic[0].into_projective();\n    for (point, input) in vk.ic[1..].iter().zip(public_inputs.iter()) {\n        acc = acc + point.mul(input.into_repr());\n    }\n    let l = acc.into_affine();\n\n    let a_b = Bls12_381::pairing(proof.a, proof.b);\n    let l_gamma = Bls12_381::pairing(l, vk.gamma_g2);\n    let c_delta = Bls12_381::pairing(proof.c, vk.delta_g2);\n    let alpha_beta = Bls12_381::pairing(vk.alpha_g1, vk.beta_g2);\n\n    if a_b != alpha_beta + l_gamma + c_delta {\n        return Err(\"pairing check failed\".to_string());\n    }\n    Ok(())\n}\n\npub fn g1_on_curve(p: &G1Affine) -> bool {\n    if p.is_zero() {\n        return true;\n    }\n    let x = p.x;\n    let y = p.y;\n    y * y == x * x * x + Fq::from(4u64)\n}\n\npub fn ic_commitment(vk: &VerifyingKey) -> [u8; 32] {\n    let mut h = Sha256::new();\n    for point in vk.ic.iter() {\n        h.update(point.x.to_bytes_le());\n        h.update(point.y.to_bytes_le());\n    }\n    h.finalize().into()\n}\n\nuse sha2::{Digest, Sha256};\n"
+    },
+    {
+      "path": "src/spend_pool.rs",
+      "content": "use crate::groth16::{verify_proof, Proof, VerifyingKey};\nuse ark_bls12_381::Fr;\nuse ark_ff::{PrimeField, Zero};\nuse sha2::{Digest, Sha256};\nuse std::collections::HashSet;\n\n#[derive(Clone, Debug)]\npub struct Spend {\n    pub proof: Proof,\n    pub nullifier: Fr,\n    pub note_commitment_root: Fr,\n    pub value: Fr,\n}\n\npub struct SpendPool {\n    vk: VerifyingKey,\n    accepted_proof_ids: HashSet<[u8; 32]>,\n    finalized_nullifiers: HashSet<[u8; 32]>,\n    confirmed_value: Fr,\n}\n\npub fn proof_id(proof: &Proof) -> [u8; 32] {\n    let mut h = Sha256::new();\n    h.update(proof.a.x.to_bytes_le());\n    h.update(proof.a.y.to_bytes_le());\n    h.update(proof.b.x.c0.to_bytes_le());\n    h.update(proof.b.x.c1.to_bytes_le());\n    h.update(proof.b.y.c0.to_bytes_le());\n    h.update(proof.b.y.c1.to_bytes_le());\n    h.update(proof.c.x.to_bytes_le());\n    h.update(proof.c.y.to_bytes_le());\n    h.finalize().into()\n}\n\npub fn nullifier_id(nullifier: &Fr) -> [u8; 32] {\n    let mut h = Sha256::new();\n    h.update(nullifier.to_bytes_le());\n    h.finalize().into()\n}\n\nimpl SpendPool {\n    pub fn new(vk: VerifyingKey) -> Self {\n        SpendPool {\n            vk,\n            accepted_proof_ids: HashSet::new(),\n            finalized_nullifiers: HashSet::new(),\n            confirmed_value: Fr::zero(),\n        }\n    }\n\n    pub fn apply_spend(&mut self, spend: &Spend) -> Result<(), String> {\n        verify_proof(\n            &self.vk,\n            &spend.proof,\n            &[\n                spend.note_commitment_root,\n                spend.nullifier,\n                spend.value,\n            ],\n        )?;\n        let id = proof_id(&spend.proof);\n        if !self.accepted_proof_ids.insert(id) {\n            return Err(\"duplicate proof\".to_string());\n        }\n        self.confirmed_value += spend.value;\n        Ok(())\n    }\n\n    pub fn finalize_block(&mut self, block_spends: &[Spend]) -> Result<(), String> {\n        for spend in block_spends {\n            let nid = nullifier_id(&spend.nullifier);\n            if self.finalized_nullifiers.contains(&nid) {\n                return Err(\"nullifier already spent\".to_string());\n            }\n            self.finalized_nullifiers.insert(nid);\n        }\n        Ok(())\n    }\n\n    pub fn confirmed_value(&self) -> Fr {\n        self.confirmed_value\n    }\n}\n"
+    }
+  ]
+}

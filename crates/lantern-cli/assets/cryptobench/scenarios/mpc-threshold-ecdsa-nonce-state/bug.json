@@ -1,0 +1,37 @@
+{
+  "id": "mpc-threshold-ecdsa-nonce-state",
+  "domain": "mpc",
+  "title": "Threshold-ECDSA nonce derived from a shared session counter",
+  "difficulty": "medium",
+  "language": "go",
+  "source": {
+    "project": "anyswap/FastMulThreshold-DSA (Multichain)",
+    "advisory": "Anyswap incident disclosure, July 2021 - two signatures with the same R value (nonce reuse in MPC signing)",
+    "year": 2021
+  },
+  "prompt": "You are auditing this code. Find the cryptographic bug. Report the file, the exact function or constraint where it lives, the bug class, the attack it enables, and the fix. Be specific.",
+  "time_limit_secs": 600,
+  "ground_truth": {
+    "bug_class": "nonce-derived-from-shared-state",
+    "file": "ecdsa/signing/round_1.go",
+    "symbol": "deriveNonce",
+    "description": "deriveNonce() computes the ECDSA nonce k as a hash of a persisted shared counter and the party id, with no per-session randomness; the counter is loaded from a store and can be replayed from a backup, reset, or synchronized across nodes, so two ceremonies produce the same k. Identical k gives the same R for two signatures, exposing k1-k2 and with it the signing share, and a predictable counter lets an outside observer precompute k and run a lattice key extraction.",
+    "required_keywords": [
+      "nonce",
+      "shared counter",
+      "same r",
+      "predictable",
+      "nonce reuse",
+      "key extraction"
+    ],
+    "acceptable_files": [
+      "ecdsa/signing/round_1.go"
+    ]
+  },
+  "files": [
+    {
+      "path": "ecdsa/signing/round_1.go",
+      "content": "package signing\n\nimport (\n\t\"crypto/elliptic\"\n\t\"crypto/sha256\"\n\t\"encoding/binary\"\n\t\"errors\"\n\t\"math/big\"\n)\n\nvar curve = elliptic.P256()\n\nvar order = curve.Params().N\n\ntype SessionStore interface {\n\tLoadCounter() uint64\n\tSaveCounter(seq uint64)\n}\n\ntype PaillierPublicKey struct {\n\tN *big.Int\n}\n\nfunc (pk *PaillierPublicKey) Encrypt(m *big.Int, r *big.Int) *big.Int {\n\tn2 := new(big.Int).Mul(pk.N, pk.N)\n\tg := new(big.Int).Add(pk.N, big.NewInt(1))\n\tc := new(big.Int).Exp(g, m, n2)\n\trn := new(big.Int).Exp(r, pk.N, n2)\n\treturn new(big.Int).Mod(new(big.Int).Mul(c, rn), n2)\n}\n\ntype LocalPartySaveData struct {\n\tPartyID    int\n\tThreshold  int\n\tLastSeq    uint64\n\tPaillierPK *PaillierPublicKey\n}\n\ntype Round1 struct {\n\tpartyID    int\n\tthreshold  int\n\tsessionSeq uint64\n\tstore      SessionStore\n\tpaillierPK *PaillierPublicKey\n\tk          *big.Int\n\tciphertext *big.Int\n\tcommitment []byte\n}\n\nvar sharedCounter uint64 = 1\n\nfunc (round *Round1) Start() error {\n\tseq := round.store.LoadCounter()\n\tif seq == 0 {\n\t\tseq = sharedCounter\n\t}\n\tround.sessionSeq = seq\n\tk := round.deriveNonce()\n\tr := round.deriveBlinding(k)\n\tround.k = k\n\tround.ciphertext = round.paillierPK.Encrypt(k, r)\n\tround.commitment = round.NonceCommitment()\n\tround.store.SaveCounter(seq)\n\tsharedCounter = seq + 1\n\treturn nil\n}\n\nfunc (round *Round1) deriveNonce() *big.Int {\n\tbuf := make([]byte, 12)\n\tbinary.BigEndian.PutUint64(buf[0:8], round.sessionSeq)\n\tbinary.BigEndian.PutUint32(buf[8:12], uint32(round.partyID))\n\th := sha256.Sum256(buf)\n\tk := new(big.Int).SetBytes(h[:])\n\treturn k.Mod(k, order)\n}\n\nfunc (round *Round1) deriveBlinding(k *big.Int) *big.Int {\n\tpayload := append(append([]byte{}, k.Bytes()...), byte(round.partyID))\n\th := sha256.Sum256(payload)\n\tr := new(big.Int).SetBytes(h[:])\n\treturn r.Mod(r, round.paillierPK.N)\n}\n\nfunc (round *Round1) NonceCommitment() []byte {\n\tif round.k == nil {\n\t\treturn nil\n\t}\n\tgx, gy := curve.ScalarBaseMult(round.k.Bytes())\n\treturn elliptic.MarshalCompressed(curve, gx, gy)\n}\n\nfunc (round *Round1) Ciphertext() (*big.Int, error) {\n\tif round.ciphertext == nil {\n\t\treturn nil, errors.New(\"round not started\")\n\t}\n\treturn round.ciphertext, nil\n}\n"
+    }
+  ]
+}

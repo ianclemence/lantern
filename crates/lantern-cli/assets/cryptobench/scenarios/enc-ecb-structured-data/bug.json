@@ -1,0 +1,37 @@
+{
+  "id": "enc-ecb-structured-data",
+  "domain": "encryption",
+  "title": "Node keys encrypted with AES-ECB under the master key leak block structure",
+  "difficulty": "easy",
+  "language": "typescript",
+  "source": {
+    "project": "MEGA cloud storage",
+    "advisory": "MEGA: Malleable Encryption Goes Awry (Backendal, Haller, Paterson, eprint 2022/959)",
+    "year": 2022
+  },
+  "prompt": "You are auditing this code. Find the cryptographic bug. Report the file, the exact function or constraint where it lives, the bug class, the attack it enables, and the fix. Be specific.",
+  "time_limit_secs": 600,
+  "ground_truth": {
+    "bug_class": "ecb-mode",
+    "file": "src/nodes.ts",
+    "symbol": "encryptNodeKey",
+    "description": "Node keys and the file-key blob with its deterministic check word are encrypted with AES-128-ECB under the user master key, so identical plaintext blocks map to identical ciphertext blocks. A malicious service provider can recognize and cut-and-paste blocks and, given one known node key, achieve plaintext recovery of every node key encrypted under the same master key, enabling file-key recovery and file forgery.",
+    "required_keywords": [
+      "ecb",
+      "aes",
+      "node key",
+      "master key",
+      "block",
+      "plaintext recovery"
+    ],
+    "acceptable_files": [
+      "src/nodes.ts"
+    ]
+  },
+  "files": [
+    {
+      "path": "src/nodes.ts",
+      "content": "import { createCipheriv, createDecipheriv, randomBytes } from \"crypto\";\n\nconst MASTER_KEY_SIZE = 16;\nconst FILE_KEY_WORDS = 4;\n\nexport function generateMasterKey(): Buffer {\n  return randomBytes(MASTER_KEY_SIZE);\n}\n\nexport function generateFileKey(): Buffer {\n  const key = randomBytes(MASTER_KEY_SIZE);\n  const w0 = key.readUInt32BE(0);\n  const w1 = key.readUInt32BE(4);\n  const w2 = key.readUInt32BE(8);\n  const w3 = key.readUInt32BE(12);\n  const check = ((w0 ^ w1 ^ w2 ^ w3) & 0xffff);\n  const blob = Buffer.alloc(MASTER_KEY_SIZE + 8);\n  key.copy(blob, 0);\n  blob.writeUInt32BE(check, MASTER_KEY_SIZE);\n  return blob;\n}\n\nexport function validateFileKeyBlob(blob: Buffer): boolean {\n  if (blob.length !== MASTER_KEY_SIZE + 8) {\n    return false;\n  }\n  const w0 = blob.readUInt32BE(0);\n  const w1 = blob.readUInt32BE(4);\n  const w2 = blob.readUInt32BE(8);\n  const w3 = blob.readUInt32BE(12);\n  const check = blob.readUInt32BE(16);\n  return check === ((w0 ^ w1 ^ w2 ^ w3) & 0xffff);\n}\n\nexport function generateFolderKey(): Buffer {\n  return randomBytes(MASTER_KEY_SIZE);\n}\n\nexport function encryptNodeKey(nodeKey: Buffer, masterKey: Buffer): Buffer {\n  if (nodeKey.length % 16 !== 0) {\n    throw new Error(\"node key must be a multiple of the block size\");\n  }\n  const cipher = createCipheriv(\"aes-128-ecb\", masterKey, null);\n  return Buffer.concat([cipher.update(nodeKey), cipher.final()]);\n}\n\nexport function decryptNodeKey(encrypted: Buffer, masterKey: Buffer): Buffer {\n  if (encrypted.length % 16 !== 0) {\n    throw new Error(\"encrypted node key must be a multiple of the block size\");\n  }\n  const decipher = createDecipheriv(\"aes-128-ecb\", masterKey, null);\n  return Buffer.concat([decipher.update(encrypted), decipher.final()]);\n}\n\nexport function encryptFileAttributes(attributes: Buffer, nodeKey: Buffer): Buffer {\n  const iv = randomBytes(16);\n  const cipher = createCipheriv(\"aes-128-cbc\", nodeKey, iv);\n  const ciphertext = Buffer.concat([cipher.update(attributes), cipher.final()]);\n  return Buffer.concat([iv, ciphertext]);\n}\n\nexport function decryptFileAttributes(blob: Buffer, nodeKey: Buffer): Buffer {\n  if (blob.length < 32) {\n    throw new Error(\"attribute blob too short\");\n  }\n  const iv = blob.subarray(0, 16);\n  const ciphertext = blob.subarray(16, blob.length - 16);\n  const mac = blob.subarray(blob.length - 16);\n  const decipher = createDecipheriv(\"aes-128-cbc\", nodeKey, iv);\n  const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]);\n  const expected = attributeMac(nodeKey, iv, plaintext);\n  if (!mac.equals(expected)) {\n    throw new Error(\"attribute mac mismatch\");\n  }\n  return plaintext;\n}\n\nfunction attributeMac(nodeKey: Buffer, iv: Buffer, plaintext: Buffer): Buffer {\n  const cipher = createCipheriv(\"aes-128-cbc\", nodeKey, iv);\n  const padded = pkcs7Pad(plaintext);\n  const out = Buffer.concat([cipher.update(padded), cipher.final()]);\n  return out.subarray(out.length - 16);\n}\n\nfunction pkcs7Pad(data: Buffer): Buffer {\n  const padLength = 16 - (data.length % 16);\n  const padded = Buffer.alloc(data.length + padLength);\n  data.copy(padded, 0);\n  for (let i = 0; i < padLength; i++) {\n    padded[data.length + i] = padLength;\n  }\n  return padded;\n}\n\nexport function deriveShareLinkKey(nodeKey: Buffer, handle: Buffer): Buffer {\n  const material = Buffer.concat([nodeKey, handle]);\n  const out = Buffer.alloc(16);\n  for (let i = 0; i < 16; i++) {\n    out[i] = material[i] ^ material[i + 16];\n  }\n  return out;\n}\n\nexport function nodeHandleValid(handle: string): boolean {\n  if (handle.length !== 8) {\n    return false;\n  }\n  for (const ch of handle) {\n    const code = ch.charCodeAt(0);\n    const isDigit = code >= 48 && code <= 57;\n    const isUpper = code >= 65 && code <= 90;\n    const isLower = code >= 97 && code <= 122;\n    if (!isDigit && !isUpper && !isLower) {\n      return false;\n    }\n  }\n  return true;\n}\n\nexport const FILE_KEY_WORDS = FILE_KEY_WORDS;\n"
+    }
+  ]
+}

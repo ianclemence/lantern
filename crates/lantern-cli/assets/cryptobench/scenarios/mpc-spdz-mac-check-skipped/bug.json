@@ -1,0 +1,41 @@
+{
+  "id": "mpc-spdz-mac-check-skipped",
+  "domain": "mpc",
+  "title": "SPDZ MAC check opens check values without verifying commitments",
+  "difficulty": "medium",
+  "language": "rust",
+  "source": {
+    "project": "data61/MP-SPDZ",
+    "advisory": "Rushing at SPDZ (ePrint 2025/789); MP-SPDZ fix commits 6a42453 and b86f29b",
+    "year": 2025
+  },
+  "prompt": "You are auditing this code. Find the cryptographic bug. Report the file, the exact function or constraint where it lives, the bug class, the attack it enables, and the fix. Be specific.",
+  "time_limit_secs": 600,
+  "ground_truth": {
+    "bug_class": "mac-check-skipped",
+    "file": "src/spdz/mac_check.rs",
+    "symbol": "batch_mac_check",
+    "description": "The batch MAC check opens every per-party delta z_i = a'*alpha_i - mac_i(a) and sums them, but never verifies each received opening against the commitment that was broadcast in the commit phase; the commits parameter and the open_commit helper are unused on this path. A rushing adversary can open a different delta than it committed to, or one chosen after seeing honest openings, so a corrupted party can forge the MAC on an opened value under the global MAC key.",
+    "required_keywords": [
+      "mac check",
+      "commitment",
+      "open",
+      "rushing adversary",
+      "global mac key",
+      "forgery"
+    ],
+    "acceptable_files": [
+      "src/spdz/mac_check.rs"
+    ]
+  },
+  "files": [
+    {
+      "path": "src/spdz/share.rs",
+      "content": "use std::collections::HashMap;\n\npub const FIELD: u64 = 2305843009213693951;\n\n#[derive(Clone, Copy, Debug, PartialEq, Eq)]\npub struct Share {\n    pub value: u64,\n    pub mac: u64,\n}\n\n#[derive(Clone, Copy, Debug)]\npub struct MacKeyShare {\n    pub alpha: u64,\n}\n\npub fn mod_p(x: u64) -> u64 {\n    x % FIELD\n}\n\npub fn add(a: Share, b: Share) -> Share {\n    Share {\n        value: mod_p(a.value + b.value),\n        mac: mod_p(a.mac + b.mac),\n    }\n}\n\npub fn sub(a: Share, b: Share) -> Share {\n    Share {\n        value: mod_p(a.value + FIELD - b.value % FIELD),\n        mac: mod_p(a.mac + FIELD - b.mac % FIELD),\n    }\n}\n\npub fn mul_public(a: Share, c: u64) -> Share {\n    Share {\n        value: mod_p(a.value * c),\n        mac: mod_p(a.mac * c),\n    }\n}\n\npub struct Party {\n    pub id: usize,\n    pub total: usize,\n    pub mac_key: MacKeyShare,\n    pub opened: HashMap<String, u64>,\n}\n\nimpl Party {\n    pub fn new(id: usize, total: usize, alpha: u64) -> Party {\n        Party {\n            id,\n            total,\n            mac_key: MacKeyShare { alpha },\n            opened: HashMap::new(),\n        }\n    }\n\n    pub fn open(&mut self, label: &str, s: Share) -> u64 {\n        self.opened.insert(label.to_string(), s.value);\n        s.value\n    }\n\n    pub fn reconstruct(&self, label: &str, peer_values: &[u64]) -> Option<u64> {\n        let mut sum = *self.opened.get(label)?;\n        if peer_values.len() + 1 < self.total {\n            return None;\n        }\n        for v in peer_values {\n            sum = mod_p(sum + *v);\n        }\n        Some(sum)\n    }\n\n    pub fn mac_delta(&self, opened: u64, s: Share) -> u64 {\n        mod_p(opened * self.mac_key.alpha + FIELD - s.mac % FIELD)\n    }\n}\n"
+    },
+    {
+      "path": "src/spdz/mac_check.rs",
+      "content": "use crate::spdz::share::{mac_delta, mod_p, Party, Share};\n\npub struct Commitment {\n    pub sender: usize,\n    pub digest: u64,\n}\n\npub struct DeltaOpening {\n    pub sender: usize,\n    pub value: u64,\n    pub nonce: u64,\n}\n\npub fn commit(value: u64, nonce: u64) -> u64 {\n    let mut h: u64 = 0xcbf29ce484222325;\n    for byte in value.to_le_bytes().iter().chain(nonce.to_le_bytes().iter()) {\n        h ^= *byte as u64;\n        h = h.wrapping_mul(0x100000001b3);\n    }\n    h\n}\n\npub fn open_commit(c: &Commitment, value: u64, nonce: u64) -> bool {\n    c.digest == commit(value, nonce)\n}\n\npub fn commit_deltas(parties: &[Party], opened: &[u64], mac_shares: &[Share]) -> Vec<Commitment> {\n    let mut commits = Vec::with_capacity(parties.len());\n    for i in 0..parties.len() {\n        let z = mac_delta(&parties[i], opened[i], mac_shares[i]);\n        commits.push(Commitment {\n            sender: i,\n            digest: commit(z, i as u64),\n        });\n    }\n    commits\n}\n\npub fn batch_mac_check(\n    parties: &[Party],\n    commits: &[Commitment],\n    openings: &[DeltaOpening],\n) -> Result<(), String> {\n    let n = parties.len();\n    if commits.len() != n || openings.len() != n {\n        return Err(\"missing check messages\".to_string());\n    }\n    let mut total: u64 = 0;\n    for o in openings.iter() {\n        total = mod_p(total + o.value);\n    }\n    if total != 0 {\n        return Err(\"mac check failed: nonzero delta sum\".to_string());\n    }\n    Ok(())\n}\n\npub fn validate_input_opening(c: &Commitment, opening: &DeltaOpening) -> bool {\n    if c.sender != opening.sender {\n        return false;\n    }\n    open_commit(c, opening.value, opening.nonce)\n}\n\npub fn check_input_shares(\n    commits: &[Commitment],\n    openings: &[DeltaOpening],\n) -> Result<(), String> {\n    if commits.len() != openings.len() {\n        return Err(\"input phase message count mismatch\".to_string());\n    }\n    for (c, o) in commits.iter().zip(openings.iter()) {\n        if !validate_input_opening(c, o) {\n            return Err(format!(\"invalid opening from party {}\", o.sender));\n        }\n    }\n    Ok(())\n}\n"
+    }
+  ]
+}

@@ -1,0 +1,36 @@
+{
+  "id": "sig-textbook-rsa",
+  "domain": "signature",
+  "title": "Router config encryption uses raw unpadded RSA",
+  "difficulty": "easy",
+  "language": "python",
+  "source": {
+    "project": "Phicomm K2 firmware (telnetd_startup)",
+    "advisory": "CVE-2022-25218",
+    "year": 2022
+  },
+  "prompt": "You are auditing this code. Find the cryptographic bug. Report the file, the exact function or constraint where it lives, the bug class, the attack it enables, and the fix. Be specific.",
+  "time_limit_secs": 600,
+  "ground_truth": {
+    "bug_class": "textbook-rsa",
+    "file": "telnetd_startup/crypto.py",
+    "symbol": "rsa_raw_decrypt",
+    "description": "rsa_raw_encrypt and rsa_raw_decrypt apply modular exponentiation directly to the payload with no PKCS#1 padding scheme at all. Ciphertexts are deterministic and algebraically malleable (c * r^e mod n decrypts to m * r), so an on-LAN attacker replays, mutates and recovers the router configuration that holds admin credentials. The real telnetd_startup bug behind CVE-2022-25218 enabled unauthenticated root shell access through this unpadded path.",
+    "required_keywords": [
+      "textbook rsa",
+      "no padding",
+      "raw rsa",
+      "deterministic",
+      "malleable"
+    ],
+    "acceptable_files": [
+      "telnetd_startup/crypto.py"
+    ]
+  },
+  "files": [
+    {
+      "path": "telnetd_startup/crypto.py",
+      "content": "import struct\n\n\nclass RsaKey:\n    def __init__(self, n, e, d=None):\n        self.n = n\n        self.e = e\n        self.d = d\n\n    @classmethod\n    def from_hex_file(cls, path):\n        values = {}\n        with open(path, \"r\", encoding=\"ascii\") as handle:\n            for line in handle:\n                line = line.strip()\n                if not line:\n                    continue\n                name, _, value = line.partition(\"=\")\n                values[name.strip()] = int(value.strip(), 16)\n        return cls(values[\"n\"], values[\"e\"], values.get(\"d\"))\n\n\ndef bytes_to_int(data):\n    return int.from_bytes(data, \"big\")\n\n\ndef int_to_bytes(value, length):\n    if value.bit_length() > length * 8:\n        raise ValueError(\"value does not fit\")\n    return value.to_bytes(length, \"big\")\n\n\ndef key_length(key):\n    return (key.n.bit_length() + 7) // 8\n\n\ndef rsa_raw_decrypt(ciphertext, key):\n    if key.d is None:\n        raise ValueError(\"private key required\")\n    m = pow(bytes_to_int(ciphertext), key.d, key.n)\n    return int_to_bytes(m, key_length(key))\n\n\ndef rsa_raw_encrypt(plaintext, key):\n    if len(plaintext) > key_length(key) - 11:\n        raise ValueError(\"plaintext too long\")\n    m = pow(bytes_to_int(plaintext), key.e, key.n)\n    return int_to_bytes(m, key_length(key))\n\n\ndef crc16(data):\n    crc = 0xFFFF\n    for byte in data:\n        crc ^= byte\n        for _ in range(8):\n            if crc & 1:\n                crc = (crc >> 1) ^ 0xA001\n            else:\n                crc >>= 1\n    return crc\n\n\ndef decrypt_config(ciphertext, key):\n    raw = rsa_raw_decrypt(ciphertext, key)\n    payload = raw[:-2]\n    checksum = raw[-2:]\n    expected = struct.pack(\">H\", crc16(payload))\n    if checksum != expected:\n        raise ValueError(\"config checksum mismatch\")\n    return payload\n\n\ndef encrypt_config(payload, key):\n    if len(payload) > key_length(key) - 13:\n        raise ValueError(\"payload too long\")\n    checksum = struct.pack(\">H\", crc16(payload))\n    return rsa_raw_encrypt(payload + checksum, key)\n\n\ndef parse_config(payload):\n    fields = payload.split(b\"\\x00\")\n    if len(fields) < 4:\n        raise ValueError(\"malformed config\")\n    return {\n        \"ssid\": fields[0],\n        \"password\": fields[1],\n        \"telnet_port\": struct.unpack(\">H\", fields[2][:2])[0],\n        \"admin_flag\": fields[3] == b\"1\",\n    }\n\n\ndef build_config(ssid, password, telnet_port, admin_flag):\n    payload = ssid + b\"\\x00\" + password + b\"\\x00\"\n    payload += struct.pack(\">H\", telnet_port) + b\"\\x00\"\n    payload += b\"1\" if admin_flag else b\"0\"\n    return payload\n\n\ndef load_router_config(path, key):\n    with open(path, \"rb\") as handle:\n        blob = handle.read()\n    return parse_config(decrypt_config(blob, key))\n\n\ndef store_router_config(path, config, key):\n    payload = build_config(\n        config[\"ssid\"],\n        config[\"password\"],\n        config[\"telnet_port\"],\n        config[\"admin_flag\"],\n    )\n    with open(path, \"wb\") as handle:\n        handle.write(encrypt_config(payload, key))\n"
+    }
+  ]
+}

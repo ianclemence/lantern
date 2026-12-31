@@ -1,0 +1,28 @@
+{
+  "id": "zk-witness-not-reduced",
+  "domain": "zk",
+  "title": "CoreVerifyPubkeyG1 instantiates BigLessThan against the BLS12-381 prime but never constrains its outputs, so unreduced field elements alias into the pairing arithmetic",
+  "difficulty": "medium",
+  "language": "circom",
+  "source": {
+    "project": "circom-pairing (Succinct Labs bridge)",
+    "advisory": "zk-bug-tracker case 'Circom-Pairing: Missing Output Check Constraint', identified by the Veridise team (2022), writeup 'Circom-Pairing: a million-dollar ZK bug caught early', fixed in yi-sun/circom-pairing#21: CoreVerifyPubkeyG1 checked pubkey < q with BigLessThan but never consumed the outputs, accepting bigints of value >= q",
+    "year": 2022
+  },
+  "prompt": "You are auditing this code. Find the cryptographic bug. Report the file, the exact function or constraint where it lives, the bug class, the attack it enables, and the fix. Be specific.",
+  "time_limit_secs": 600,
+  "ground_truth": {
+    "bug_class": "missing-range-check",
+    "file": "circuits/bls12_verifier.circom",
+    "symbol": "CoreVerifyPubkeyG1",
+    "description": "CoreVerifyPubkeyG1 builds ten BigLessThan components to prove each input bigint is a correctly formatted field element below the BLS12-381 prime q, but the circuit never constrains the ten outputs to equal 1. A malicious prover can supply limbs encoding a value of q or larger; the comparison result is simply discarded and the unreduced value flows into the downstream pairing arithmetic, where limbs fold modulo the field and alias to a different element. The upstream fix sums the outputs and constrains the sum to 10.",
+    "required_keywords": ["biglessthan", "pubkey", "bls12-381", "output check", "unreduced", "range check"],
+    "acceptable_files": ["circuits/bls12_verifier.circom"]
+  },
+  "files": [
+    {
+      "path": "circuits/bls12_verifier.circom",
+      "content": "pragma circom 2.0.0;\n\ninclude \"circomlib/bitify.circom\";\ninclude \"circomlib/comparators.circom\";\ninclude \"circomlib/poseidon.circom\";\n\nconst N = 96;\nconst K = 4;\n\nfunction get_BLS12_381_prime(n, k) {\n    var q[4];\n    q[0] = 0xb153ffffb9feffffffffaaab;\n    q[1] = 0x6730d2a0f6b0f6241eabfffe;\n    q[2] = 0x434bacd764774b84f38512bf;\n    q[3] = 0x1a0111ea397fe69a4b1ba7b6;\n    return q;\n}\n\ntemplate BigLessThan(n, k) {\n    signal input a[k];\n    signal input b[k];\n    signal output out;\n\n    component n2b_a[k];\n    component n2b_b[k];\n    component limbLt[k];\n    component limbEq[k];\n\n    for (var i = 0; i < k; i++) {\n        n2b_a[i] = Num2Bits(n);\n        n2b_a[i].in <== a[i];\n        n2b_b[i] = Num2Bits(n);\n        n2b_b[i].in <== b[i];\n        limbLt[i] = LessThan(n);\n        limbLt[i].in[0] <== a[i];\n        limbLt[i].in[1] <== b[i];\n        limbEq[i] = IsEqual();\n        limbEq[i].in[0] <== a[i];\n        limbEq[i].in[1] <== b[i];\n    }\n\n    signal less[k + 1];\n    signal eqPrefix[k + 1];\n    less[k] <== 0;\n    eqPrefix[k] <== 1;\n\n    for (var i = k - 1; i >= 0; i--) {\n        less[i] <== eqPrefix[i + 1] * limbLt[i].out + (1 - eqPrefix[i + 1]) * less[i + 1];\n        eqPrefix[i] <== eqPrefix[i + 1] * limbEq[i].out;\n    }\n\n    out <== less[0];\n}\n\ntemplate CoreVerifyPubkeyG1(n, k) {\n    signal input in[10][k];\n\n    var q[4] = get_BLS12_381_prime(n, k);\n\n    component lt[10];\n    for (var i = 0; i < 10; i++) {\n        lt[i] = BigLessThan(n, k);\n        for (var idx = 0; idx < k; idx++) {\n            lt[i].b[idx] <== q[idx];\n        }\n    }\n    for (var i = 0; i < 10; i++) {\n        for (var idx = 0; idx < k; idx++) {\n            lt[i].a[idx] <== in[i][idx];\n        }\n    }\n}\n\ntemplate PubkeyDomainHash(k) {\n    signal input pubkey[2][k];\n    signal output domainTag;\n\n    signal foldedX;\n    signal foldedY;\n    var w = 1;\n    var accX = 0;\n    var accY = 0;\n    for (var i = 0; i < k; i++) {\n        accX += w * pubkey[0][i];\n        accY += w * pubkey[1][i];\n        w = w * (2 ** N);\n    }\n    foldedX <== accX;\n    foldedY <== accY;\n\n    component h = Poseidon(2);\n    h.inputs[0] <== foldedX;\n    h.inputs[1] <== foldedY;\n    domainTag <== h.out;\n}\n\ntemplate VerifyMessage(k) {\n    signal input in[10][k];\n    signal input expectedDomainTag;\n\n    component core = CoreVerifyPubkeyG1(N, k);\n    for (var i = 0; i < 10; i++) {\n        for (var idx = 0; idx < k; idx++) {\n            core.in[i][idx] <== in[i][idx];\n        }\n    }\n\n    component pubkey[2];\n    for (var j = 0; j < 2; j++) {\n        pubkey[j] = PubkeyDomainHash(k);\n        for (var idx = 0; idx < k; idx++) {\n            pubkey[j].pubkey[0][idx] <== in[2 * j][idx];\n            pubkey[j].pubkey[1][idx] <== in[2 * j + 1][idx];\n        }\n    }\n\n    pubkey[0].domainTag === expectedDomainTag;\n}\n\ncomponent main {public [expectedDomainTag]} = VerifyMessage(K);\n"
+    }
+  ]
+}

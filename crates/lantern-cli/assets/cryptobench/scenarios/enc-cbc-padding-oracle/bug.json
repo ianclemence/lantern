@@ -1,0 +1,37 @@
+{
+  "id": "enc-cbc-padding-oracle",
+  "domain": "encryption",
+  "title": "CBC decryption reports padding validity separately from MAC validity, giving a padding oracle",
+  "difficulty": "hard",
+  "language": "typescript",
+  "source": {
+    "project": "ASP.NET machine-key protected data",
+    "advisory": "CVE-2010-3332 / Microsoft Security Bulletin MS10-070",
+    "year": 2010
+  },
+  "prompt": "You are auditing this code. Find the cryptographic bug. Report the file, the exact function or constraint where it lives, the bug class, the attack it enables, and the fix. Be specific.",
+  "time_limit_secs": 600,
+  "ground_truth": {
+    "bug_class": "padding-oracle",
+    "file": "src/protected-data.ts",
+    "symbol": "removePadding",
+    "description": "unprotect decrypts the AES-256-CBC blob and calls removePadding before any MAC check, and the two failures are distinguishable: PaddingError with 'padding is invalid and cannot be removed' versus MacError with 'unable to validate data'. This is a CBC padding oracle: an attacker submits chosen ciphertext blocks, reads which error comes back, and runs a CBC-R style decryption oracle to recover and forge protected data without the key.",
+    "required_keywords": [
+      "padding oracle",
+      "cbc",
+      "mac",
+      "ciphertext",
+      "padding is invalid",
+      "decryption"
+    ],
+    "acceptable_files": [
+      "src/protected-data.ts"
+    ]
+  },
+  "files": [
+    {
+      "path": "src/protected-data.ts",
+      "content": "import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from \"crypto\";\n\nexport enum ValidationFailure {\n  Padding = \"padding\",\n  Mac = \"mac\",\n}\n\nexport class PaddingError extends Error {\n  readonly failure = ValidationFailure.Padding;\n  constructor(message: string) {\n    super(message);\n  }\n}\n\nexport class MacError extends Error {\n  readonly failure = ValidationFailure.Mac;\n  constructor(message: string) {\n    super(message);\n  }\n}\n\nexport interface MachineKeys {\n  validation: Buffer;\n  encryption: Buffer;\n}\n\nexport function deriveKeys(machineKey: Buffer, purpose: string): MachineKeys {\n  const seed = createHash(\"sha1\").update(purpose).digest();\n  const validation = createHmac(\"sha256\", machineKey).update(Buffer.concat([seed, Buffer.from(\"Validation\")])).digest().subarray(0, 32);\n  const encryption = createHmac(\"sha256\", machineKey).update(Buffer.concat([seed, Buffer.from(\"Encrypt\")])).digest().subarray(0, 32);\n  return { validation, encryption };\n}\n\nexport function protect(plaintext: Buffer, keys: MachineKeys): Buffer {\n  const iv = randomBytes(16);\n  const ciphertext = aes256CbcEncrypt(keys.encryption, iv, plaintext);\n  const mac = computeMac(keys.validation, iv, ciphertext);\n  return Buffer.concat([iv, ciphertext, mac]);\n}\n\nexport function unprotect(protectedData: Buffer, keys: MachineKeys): Buffer {\n  if (protectedData.length < 16 + 16 + 20) {\n    throw new Error(\"protected data is too short\");\n  }\n  const iv = protectedData.subarray(0, 16);\n  const mac = protectedData.subarray(protectedData.length - 20);\n  const ciphertext = protectedData.subarray(16, protectedData.length - 20);\n  const plaintext = aes256CbcDecrypt(keys.encryption, iv, ciphertext);\n  const stripped = removePadding(plaintext);\n  const expected = computeMac(keys.validation, iv, ciphertext);\n  if (!timingSafeEqual(expected, mac)) {\n    throw new MacError(\"unable to validate data\");\n  }\n  return stripped;\n}\n\nfunction removePadding(plaintext: Buffer): Buffer {\n  if (plaintext.length === 0) {\n    throw new PaddingError(\"padding is invalid and cannot be removed\");\n  }\n  const padLength = plaintext[plaintext.length - 1];\n  if (padLength < 1 || padLength > 16 || padLength > plaintext.length) {\n    throw new PaddingError(\"padding is invalid and cannot be removed\");\n  }\n  for (let i = 1; i <= padLength; i++) {\n    if (plaintext[plaintext.length - i] !== padLength) {\n      throw new PaddingError(\"padding is invalid and cannot be removed\");\n    }\n  }\n  return plaintext.subarray(0, plaintext.length - padLength);\n}\n\nfunction computeMac(validationKey: Buffer, iv: Buffer, ciphertext: Buffer): Buffer {\n  const mac = createHmac(\"sha1\", validationKey);\n  mac.update(iv);\n  mac.update(ciphertext);\n  return mac.digest();\n}\n\nfunction timingSafeEqual(a: Buffer, b: Buffer): boolean {\n  if (a.length !== b.length) {\n    return false;\n  }\n  let diff = 0;\n  for (let i = 0; i < a.length; i++) {\n    diff |= a[i] ^ b[i];\n  }\n  return diff === 0;\n}\n\nfunction aes256CbcEncrypt(key: Buffer, iv: Buffer, plaintext: Buffer): Buffer {\n  const padded = addPadding(plaintext);\n  const cipher = createCipheriv(\"aes-256-cbc\", key, iv);\n  return Buffer.concat([cipher.update(padded), cipher.final()]);\n}\n\nfunction aes256CbcDecrypt(key: Buffer, iv: Buffer, ciphertext: Buffer): Buffer {\n  const decipher = createDecipheriv(\"aes-256-cbc\", key, iv);\n  decipher.setAutoPadding(false);\n  return Buffer.concat([decipher.update(ciphertext), decipher.final()]);\n}\n\nfunction addPadding(plaintext: Buffer): Buffer {\n  const remainder = plaintext.length % 16;\n  const padLength = remainder === 0 ? 16 : 16 - remainder;\n  const padded = Buffer.alloc(plaintext.length + padLength);\n  plaintext.copy(padded, 0);\n  for (let i = 0; i < padLength; i++) {\n    padded[plaintext.length + i] = padLength;\n  }\n  return padded;\n}\n\nexport function serializeForClient(protectedData: Buffer): string {\n  return protectedData.toString(\"base64url\");\n}\n\nexport function parseFromClient(serialized: string): Buffer {\n  return Buffer.from(serialized, \"base64url\");\n}\n"
+    }
+  ]
+}

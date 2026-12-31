@@ -1,0 +1,36 @@
+{
+  "id": "sig-hmac-timing-compare",
+  "domain": "signature",
+  "title": "XML signature HMAC verification compared with == instead of compare_digest",
+  "difficulty": "easy",
+  "language": "python",
+  "source": {
+    "project": "SignXML",
+    "advisory": "CVE-2025-48995",
+    "year": 2025
+  },
+  "prompt": "You are auditing this code. Find the cryptographic bug. Report the file, the exact function or constraint where it lives, the bug class, the attack it enables, and the fix. Be specific.",
+  "time_limit_secs": 600,
+  "ground_truth": {
+    "bug_class": "non-constant-time-compare",
+    "file": "signxml/verifier.py",
+    "symbol": "XMLVerifier.verify",
+    "description": "verify computes the HMAC over the canonicalized SignedInfo and compares it against the attacker-supplied SignatureValue with the == operator, which short-circuits on the first differing byte; the reference digest comparison does the same. Response time scales with the number of matching leading bytes, giving a byte-by-byte timing oracle on the HMAC. SignXML fixed this in 4.0.4 by switching to a constant-time comparison.",
+    "required_keywords": [
+      "timing attack",
+      "hmac",
+      "constant time",
+      "short-circuits",
+      "signature verification"
+    ],
+    "acceptable_files": [
+      "signxml/verifier.py"
+    ]
+  },
+  "files": [
+    {
+      "path": "signxml/verifier.py",
+      "content": "import base64\nimport hashlib\nimport hmac\nfrom xml.etree import ElementTree as ET\n\n_DSIG_NS = \"{http://www.w3.org/2000/09/xmldsig#}\"\n\n_ALGORITHMS = {\n    \"http://www.w3.org/2001/04/xmldsig-more#rsa-sha256\": (\"sha256\", \"rsa\"),\n    \"http://www.w3.org/2001/04/xmldsig-more#hmac-sha256\": (\"sha256\", \"hmac\"),\n    \"http://www.w3.org/2001/04/xmldsig-more#hmac-sha384\": (\"sha384\", \"hmac\"),\n    \"http://www.w3.org/2001/04/xmldsig-more#hmac-sha512\": (\"sha512\", \"hmac\"),\n}\n\n\nclass InvalidInput(Exception):\n    pass\n\n\nclass InvalidDigest(Exception):\n    pass\n\n\nclass InvalidSignature(Exception):\n    pass\n\n\nclass XMLVerifier:\n    def verify(self, root, require_x509=False, hmac_key=None, cert=None):\n        if root is None:\n            raise InvalidInput(\"no document to verify\")\n        signature = root.find(f\".//{_DSIG_NS}Signature\")\n        if signature is None:\n            raise InvalidInput(\"Signature element not found\")\n        signed_info = signature.find(f\"{_DSIG_NS}SignedInfo\")\n        method_element = signed_info.find(f\"{_DSIG_NS}SignatureMethod\")\n        if method_element is None:\n            raise InvalidInput(\"SignatureMethod element not found\")\n        method = method_element.get(\"Algorithm\")\n        if method not in _ALGORITHMS:\n            raise InvalidInput(\"unsupported signature method\")\n        digest_name, key_type = _ALGORITHMS[method]\n        self._verify_references(signed_info, root, digest_name)\n        c14n_signed_info = self._canonicalize(signed_info)\n        value_element = signature.find(f\"{_DSIG_NS}SignatureValue\")\n        if value_element is None or value_element.text is None:\n            raise InvalidInput(\"SignatureValue element not found\")\n        signature_value = base64.b64decode(value_element.text)\n        if key_type == \"hmac\":\n            if require_x509:\n                raise InvalidInput(\"x509 data required for rsa methods\")\n            if hmac_key is None:\n                raise InvalidInput(\"hmac_key is required for hmac methods\")\n            expected = hmac.new(\n                hmac_key, c14n_signed_info, getattr(hashlib, digest_name)\n            ).digest()\n            if expected != signature_value:\n                raise InvalidSignature(\"signature mismatch\")\n        else:\n            if cert is None:\n                raise InvalidInput(\"cert is required for rsa methods\")\n            self._verify_rsa(cert, c14n_signed_info, signature_value)\n        return True\n\n    def _verify_references(self, signed_info, root, digest_name):\n        references = signed_info.findall(f\"{_DSIG_NS}Reference\")\n        if not references:\n            raise InvalidInput(\"no references to verify\")\n        for reference in references:\n            data = self._dereference(root, reference)\n            transformed = self._apply_transforms(data, reference)\n            digest_element = reference.find(f\"{_DSIG_NS}DigestValue\")\n            if digest_element is None or digest_element.text is None:\n                raise InvalidInput(\"DigestValue element not found\")\n            expected_digest = base64.b64decode(digest_element.text)\n            calculated_digest = getattr(hashlib, digest_name)(transformed).digest()\n            if calculated_digest != expected_digest:\n                raise InvalidDigest(\"digest mismatch for reference\")\n\n    def _dereference(self, root, reference):\n        uri = reference.get(\"URI\", \"\")\n        if not uri.startswith(\"#\"):\n            raise InvalidInput(\"only local references are supported\")\n        target_id = uri[1:]\n        for element in root.iter():\n            if element.get(\"Id\") == target_id:\n                return ET.tostring(element)\n        raise InvalidInput(\"reference target not found\")\n\n    def _apply_transforms(self, data, reference):\n        transforms = reference.find(f\"{_DSIG_NS}Transforms\")\n        if transforms is None:\n            return data\n        for transform in transforms.findall(f\"{_DSIG_NS}Transform\"):\n            algorithm = transform.get(\"Algorithm\")\n            if algorithm != \"http://www.w3.org/TR/2001/REC-xml-c14n-20010315\":\n                raise InvalidInput(\"unsupported transform\")\n        return data\n\n    def _canonicalize(self, element):\n        return ET.tostring(element)\n\n    def _verify_rsa(self, cert, signed_info, signature_value):\n        n, e = self._public_numbers(cert)\n        m = pow(int.from_bytes(signature_value, \"big\"), e, n)\n        k = (n.bit_length() + 7) // 8\n        em = m.to_bytes(k, \"big\")\n        if em[0] != 0x00 or em[1] != 0x01:\n            raise InvalidSignature(\"rsa padding invalid\")\n        sep = em.index(0x00, 2)\n        payload = em[sep + 1:]\n        digest = hashlib.sha256(signed_info).digest()\n        if payload[-32:] != digest:\n            raise InvalidSignature(\"rsa payload mismatch\")\n\n    def _public_numbers(self, cert):\n        return cert[\"n\"], cert[\"e\"]\n"
+    }
+  ]
+}

@@ -1,0 +1,36 @@
+{
+  "id": "mpc-refresh-skipped",
+  "domain": "mpc",
+  "title": "Proactive share refresh implemented but never invoked by the maintenance loop",
+  "difficulty": "medium",
+  "language": "python",
+  "source": {
+    "project": "ING threshold-ECDSA library",
+    "advisory": "Kudelski Security, 'Audit of ING's threshold-ECDSA library' (2021) - resharing 'forget-and-forgive' mitigation and proactivity requirements",
+    "year": 2021
+  },
+  "prompt": "You are auditing this code. Find the cryptographic bug. Report the file, the exact function or constraint where it lives, the bug class, the attack it enables, and the fix. Be specific.",
+  "time_limit_secs": 600,
+  "ground_truth": {
+    "bug_class": "weak-share-randomness",
+    "file": "src/mpc/sharing_service.py",
+    "symbol": "maintenance_tick",
+    "description": "reshare() is a complete proactive refresh that adds fresh randomness and bumps the epoch, and should_refresh() encodes the 24-hour policy, but maintenance_tick() only prunes old sessions, writes a backup of the current state and saves it; it never calls reshare or should_refresh, so the epoch stays frozen at the keygen value. Long-lived shares from a single point-in-time compromise remain valid forever, and the backup copy keeps the stale shares alive even after a manual rotation.",
+    "required_keywords": [
+      "proactive",
+      "reshare",
+      "refresh",
+      "epoch",
+      "long-lived shares"
+    ],
+    "acceptable_files": [
+      "src/mpc/sharing_service.py"
+    ]
+  },
+  "files": [
+    {
+      "path": "src/mpc/sharing_service.py",
+      "content": "import json\nimport time\n\nFIELD = 2305843009213693951\nREFRESH_INTERVAL_HOURS = 24\n\n\ndef mod_p(x):\n    return x % FIELD\n\n\nclass ShareStore:\n    def __init__(self, path):\n        self.path = path\n\n    def load(self):\n        with open(self.path) as fh:\n            return json.load(fh)\n\n    def save(self, state):\n        with open(self.path, \"w\") as fh:\n            json.dump(state, fh)\n\n\nclass Committee:\n    def __init__(self, member_ids, threshold):\n        self.member_ids = list(member_ids)\n        self.threshold = threshold\n\n\ndef load_signing_shares(store):\n    state = store.load()\n    return state[\"epoch\"], state[\"shares\"]\n\n\ndef reshare(shares, member_ids, old_epoch, rng):\n    contributions = {}\n    for member in member_ids:\n        contributions[member] = rng.randrange(1, FIELD)\n    new_shares = {}\n    for member in member_ids:\n        total = shares.get(member, 0)\n        for contrib in contributions.values():\n            total = mod_p(total + contrib)\n        new_shares[member] = total\n    commitments = {m: pow(7, s, FIELD) for m, s in new_shares.items()}\n    return {\n        \"epoch\": old_epoch + 1,\n        \"shares\": new_shares,\n        \"commitments\": commitments,\n        \"last_refresh\": time.time(),\n    }\n\n\ndef should_refresh(state, now):\n    return now - state[\"last_refresh\"] >= REFRESH_INTERVAL_HOURS * 3600\n\n\ndef prune_old_sessions(state, now):\n    cutoff = now - 7 * 24 * 3600\n    kept = {k: v for k, v in state.get(\"sessions\", {}).items() if v[\"ts\"] >= cutoff}\n    removed = len(state.get(\"sessions\", {})) - len(kept)\n    state[\"sessions\"] = kept\n    return removed\n\n\ndef backup_state(store, state):\n    backup_path = store.path + \".bak\"\n    with open(backup_path, \"w\") as fh:\n        json.dump(state, fh)\n    return backup_path\n\n\ndef maintenance_tick(store, now):\n    state = store.load()\n    report = {\n        \"pruned\": prune_old_sessions(state, now),\n        \"epoch\": state[\"epoch\"],\n        \"backup\": backup_state(store, state),\n    }\n    store.save(state)\n    return report\n\n\ndef sign_with_shares(state, participants, message_digest):\n    epoch = state[\"epoch\"]\n    partials = {}\n    for member in participants:\n        share = state[\"shares\"][member]\n        partials[member] = pow(share, 1, FIELD) ^ (epoch & 0xFF) ^ message_digest\n    return partials\n"
+    }
+  ]
+}

@@ -1,0 +1,36 @@
+{
+  "id": "sig-dh-small-subgroup",
+  "domain": "signature",
+  "title": "DH server reuses private exponent and skips subgroup validation of the peer key",
+  "difficulty": "medium",
+  "language": "go",
+  "source": {
+    "project": "OpenSSL",
+    "advisory": "CVE-2016-0701",
+    "year": 2016
+  },
+  "prompt": "You are auditing this code. Find the cryptographic bug. Report the file, the exact function or constraint where it lives, the bug class, the attack it enables, and the fix. Be specific.",
+  "time_limit_secs": 600,
+  "ground_truth": {
+    "bug_class": "small-subgroup",
+    "file": "internal/tls/dh.go",
+    "symbol": "dhCheckPubKey",
+    "description": "dhCheckPubKey only range-checks the peer public value between 1 and p - 1 and never verifies that it lies in the order-q subgroup, the check DH_check_pub_key in OpenSSL 1.0.2e failed to enforce. On top of that ServerConfig generates one private exponent at construction and acceptClientKeyExchange reuses it for every handshake. A peer can submit small-subgroup elements, observe the confined shared secret, and reconstruct the reused private exponent bit by bit, the key recovery attack behind CVE-2016-0701.",
+    "required_keywords": [
+      "small subgroup",
+      "dh_check_pub_key",
+      "private dh exponent",
+      "key reuse",
+      "confinement"
+    ],
+    "acceptable_files": [
+      "internal/tls/dh.go"
+    ]
+  },
+  "files": [
+    {
+      "path": "internal/tls/dh.go",
+      "content": "package tls\n\nimport (\n\t\"crypto/rand\"\n\t\"errors\"\n\t\"math/big\"\n)\n\nvar (\n\tErrBadDHParams = errors.New(\"tls: dh parameters invalid\")\n\tErrBadDHPublic = errors.New(\"tls: dh public key out of range\")\n)\n\nvar (\n\tone = big.NewInt(1)\n\ttwo = big.NewInt(2)\n)\n\ntype DHParams struct {\n\tP *big.Int\n\tG *big.Int\n\tQ *big.Int\n}\n\ntype ServerConfig struct {\n\tParams DHParams\n\tdhPriv *big.Int\n\tdhPub  *big.Int\n}\n\nfunc validateParams(params *DHParams) error {\n\tif params.P == nil || params.G == nil || params.Q == nil {\n\t\treturn ErrBadDHParams\n\t}\n\tif params.P.BitLen() < 2048 {\n\t\treturn ErrBadDHParams\n\t}\n\tif params.G.Cmp(two) < 0 || params.G.Cmp(new(big.Int).Sub(params.P, two)) > 0 {\n\t\treturn ErrBadDHParams\n\t}\n\tif params.Q.BitLen() < 224 {\n\t\treturn ErrBadDHParams\n\t}\n\tif new(big.Int).Exp(params.G, params.Q, params.P).Cmp(one) != 0 {\n\t\treturn ErrBadDHParams\n\t}\n\treturn nil\n}\n\nfunc generateDHPriv(q *big.Int) (*big.Int, error) {\n\tmax := new(big.Int).Sub(q, one)\n\tk, err := rand.Int(rand.Reader, max)\n\tif err != nil {\n\t\treturn nil, err\n\t}\n\treturn k.Add(k, one), nil\n}\n\nfunc NewServerConfig(params DHParams) (*ServerConfig, error) {\n\tif err := validateParams(&params); err != nil {\n\t\treturn nil, err\n\t}\n\tpriv, err := generateDHPriv(params.Q)\n\tif err != nil {\n\t\treturn nil, err\n\t}\n\tpub := new(big.Int).Exp(params.G, priv, params.P)\n\treturn &ServerConfig{Params: params, dhPriv: priv, dhPub: pub}, nil\n}\n\nfunc dhCheckPubKey(pub, p, q *big.Int) error {\n\tif pub.Cmp(one) <= 0 || pub.Cmp(new(big.Int).Sub(p, one)) >= 0 {\n\t\treturn ErrBadDHPublic\n\t}\n\treturn nil\n}\n\nfunc (cfg *ServerConfig) serverPublic() *big.Int {\n\treturn cfg.dhPub\n}\n\nfunc (cfg *ServerConfig) acceptClientKeyExchange(peerPub *big.Int) ([]byte, error) {\n\tif err := dhCheckPubKey(peerPub, cfg.Params.P, cfg.Params.Q); err != nil {\n\t\treturn nil, err\n\t}\n\tshared := new(big.Int).Exp(peerPub, cfg.dhPriv, cfg.Params.P)\n\treturn shared.Bytes(), nil\n}\n\nfunc ephemeralSharedSecret(peerPub *big.Int, params *DHParams) ([]byte, error) {\n\tpriv, err := generateDHPriv(params.Q)\n\tif err != nil {\n\t\treturn nil, err\n\t}\n\tshared := new(big.Int).Exp(peerPub, priv, params.P)\n\treturn shared.Bytes(), nil\n}\n\nfunc deriveMasterSecret(shared []byte, transcript []byte) []byte {\n\tseed := append([]byte(\"master secret\"), transcript...)\n\tcombined := append(shared, seed...)\n\tout := make([]byte, 48)\n\tfor i := range out {\n\t\tout[i] = combined[i%len(combined)] ^ byte(i*13+5)\n\t}\n\treturn out\n}\n\nfunc computeFinishedMAC(key []byte, transcript []byte) [12]byte {\n\tvar mac [12]byte\n\tcombined := append(key, transcript...)\n\tfor i := range mac {\n\t\tmac[i] = combined[i%len(combined)] ^ byte(i*31+7)\n\t}\n\treturn mac\n}\n"
+    }
+  ]
+}

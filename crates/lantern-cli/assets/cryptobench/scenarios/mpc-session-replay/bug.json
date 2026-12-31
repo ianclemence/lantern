@@ -1,0 +1,37 @@
+{
+  "id": "mpc-session-replay",
+  "domain": "mpc",
+  "title": "Schnorr proof challenge omits session id and party identity",
+  "difficulty": "medium",
+  "language": "go",
+  "source": {
+    "project": "bnb-chain/tss-lib",
+    "advisory": "CVE-2022-47930 (fixed in PR #256)",
+    "year": 2022
+  },
+  "prompt": "You are auditing this code. Find the cryptographic bug. Report the file, the exact function or constraint where it lives, the bug class, the attack it enables, and the fix. Be specific.",
+  "time_limit_secs": 600,
+  "ground_truth": {
+    "bug_class": "replay-no-epoch-binding",
+    "file": "crypto/schnorr/schnorr_proof.go",
+    "symbol": "NewZKProof",
+    "description": "NewZKProof() derives the Fiat-Shamir challenge solely from the public key X, the generator and the commitment alpha; no session id, no party identity and no random nonce enter the hash, so the same (X, alpha) pair yields the same proof. A malicious party records an honest party's proof of knowledge of its key share and replays it verbatim in a later session with the same public key, passing verification as if it knew the secret.",
+    "required_keywords": [
+      "challenge",
+      "session",
+      "replay",
+      "fiat-shamir",
+      "party identity",
+      "proof of knowledge"
+    ],
+    "acceptable_files": [
+      "crypto/schnorr/schnorr_proof.go"
+    ]
+  },
+  "files": [
+    {
+      "path": "crypto/schnorr/schnorr_proof.go",
+      "content": "package schnorr\n\nimport (\n\t\"crypto/elliptic\"\n\t\"crypto/rand\"\n\t\"crypto/sha512\"\n\t\"errors\"\n\t\"math/big\"\n)\n\nvar curve = elliptic.P256()\n\ntype ECPoint struct {\n\tX, Y *big.Int\n}\n\nfunc NewECPointNoCurveCheck(x, y *big.Int) *ECPoint {\n\treturn &ECPoint{X: x, Y: y}\n}\n\nfunc (p *ECPoint) ValidateBasic() error {\n\tif p == nil || p.X == nil || p.Y == nil {\n\t\treturn errors.New(\"nil coordinate\")\n\t}\n\tif p.X.Sign() == 0 && p.Y.Sign() == 0 {\n\t\treturn errors.New(\"identity point\")\n\t}\n\treturn nil\n}\n\nfunc ScalarBaseMult(k *big.Int) *ECPoint {\n\tgx, gy := curve.ScalarBaseMult(k.Bytes())\n\treturn &ECPoint{X: gx, Y: gy}\n}\n\nfunc ScalarMult(p *ECPoint, k *big.Int) *ECPoint {\n\tx, y := curve.ScalarMult(p.X, p.Y, k.Bytes())\n\treturn &ECPoint{X: x, Y: y}\n}\n\nfunc Add(a, b *ECPoint) *ECPoint {\n\tx, y := curve.Add(a.X, a.Y, b.X, b.Y)\n\treturn &ECPoint{X: x, Y: y}\n}\n\nfunc RejectionSample(q *big.Int, hash []byte) *big.Int {\n\th := new(big.Int).SetBytes(hash)\n\treturn h.Mod(h, q)\n}\n\nfunc SHA512_256i(vals ...*big.Int) []byte {\n\th := sha512.New()\n\tfor _, v := range vals {\n\t\th.Write(v.Bytes())\n\t}\n\tsum := h.Sum(nil)\n\treturn sum[:32]\n}\n\ntype ZKProof struct {\n\tAlpha *ECPoint\n\tT     *big.Int\n}\n\nfunc NewZKProof(x *big.Int, X *ECPoint) (*ZKProof, error) {\n\tif x == nil || X == nil || X.ValidateBasic() != nil {\n\t\treturn nil, errors.New(\"ZKProof constructor received nil or invalid value(s)\")\n\t}\n\tq := curve.Params().N\n\tg := NewECPointNoCurveCheck(curve.Params().Gx, curve.Params().Gy)\n\ta, err := rand.Int(rand.Reader, q)\n\tif err != nil {\n\t\treturn nil, err\n\t}\n\talpha := ScalarBaseMult(a)\n\tvar c *big.Int\n\tcHash := SHA512_256i(X.X, X.Y, g.X, g.Y, alpha.X, alpha.Y)\n\tc = RejectionSample(q, cHash)\n\tt := new(big.Int).Mul(c, x)\n\tt = new(big.Int).Mod(new(big.Int).Add(a, t), q)\n\treturn &ZKProof{Alpha: alpha, T: t}, nil\n}\n\nfunc (p *ZKProof) Verify(X *ECPoint) error {\n\tif p == nil || X == nil || X.ValidateBasic() != nil || p.Alpha.ValidateBasic() != nil {\n\t\treturn errors.New(\"nil or invalid value(s)\")\n\t}\n\tq := curve.Params().N\n\tg := NewECPointNoCurveCheck(curve.Params().Gx, curve.Params().Gy)\n\tcHash := SHA512_256i(X.X, X.Y, g.X, g.Y, p.Alpha.X, p.Alpha.Y)\n\tc := RejectionSample(q, cHash)\n\ttG := ScalarBaseMult(p.T)\n\tcX := ScalarMult(X, c)\n\tlhs := Add(p.Alpha, cX)\n\tif tG.X.Cmp(lhs.X) != 0 || tG.Y.Cmp(lhs.Y) != 0 {\n\t\treturn errors.New(\"schnorr proof failed to verify\")\n\t}\n\treturn nil\n}\n"
+    }
+  ]
+}

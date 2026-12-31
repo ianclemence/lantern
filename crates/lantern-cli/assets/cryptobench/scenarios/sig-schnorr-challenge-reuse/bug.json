@@ -1,0 +1,36 @@
+{
+  "id": "sig-schnorr-challenge-reuse",
+  "domain": "signature",
+  "title": "Signing party answers unlimited challenges under one nonce commitment",
+  "difficulty": "medium",
+  "language": "rust",
+  "source": {
+    "project": "MuSig (Blockstream secp256k1-zkp)",
+    "advisory": "Drijvers et al., On the Security of Two-Round Multi-Signatures, IEEE S&P 2019 (ROS attack)",
+    "year": 2019
+  },
+  "prompt": "You are auditing this code. Find the cryptographic bug. Report the file, the exact function or constraint where it lives, the bug class, the attack it enables, and the fix. Be specific.",
+  "time_limit_secs": 600,
+  "ground_truth": {
+    "bug_class": "challenge-reuse",
+    "file": "src/session.rs",
+    "symbol": "respond",
+    "description": "respond looks up the session by commitment and returns s = k + e * d but never consumes or invalidates the registered session, so the same committed nonce k answers any number of challenges e1 and e2 bound to different messages. Two responses give d = (s1 - s2) / (e1 - e2) mod n, the classic Schnorr singularity: a malicious coordinator running parallel sessions against one commitment extracts the signing share.",
+    "required_keywords": [
+      "challenge reuse",
+      "same nonce",
+      "key extraction",
+      "parallel sessions",
+      "schnorr"
+    ],
+    "acceptable_files": [
+      "src/session.rs"
+    ]
+  },
+  "files": [
+    {
+      "path": "src/session.rs",
+      "content": "use std::cmp::Ordering;\nuse std::collections::HashMap;\n\nconst ORDER_HEX: &str = \"fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141\";\nconst GX_HEX: &str = \"79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\";\nconst GY_HEX: &str = \"483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8\";\n\nextern \"C\" {\n    fn RAND_bytes(buf: *mut u8, num: i32) -> i32;\n}\n\npub type Scalar = [u8; 32];\npub type Commitment = [u8; 33];\n\npub struct SigningParty {\n    pub group_key: [u8; 33],\n    priv_share: Scalar,\n    pending_nonce: Scalar,\n    sessions: HashMap<Commitment, Scalar>,\n}\n\nfn hex_decode(s: &str) -> Vec<u8> {\n    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()\n}\n\nfn fixed_hex(s: &str) -> Scalar {\n    let mut out = [0u8; 32];\n    out.copy_from_slice(&hex_decode(s));\n    out\n}\n\nfn order() -> Scalar {\n    fixed_hex(ORDER_HEX)\n}\n\nfn fill_random(buf: &mut [u8]) -> bool {\n    unsafe { RAND_bytes(buf.as_mut_ptr(), buf.len() as i32) == 1 }\n}\n\nfn cmp_scalar(a: &Scalar, b: &Scalar) -> Ordering {\n    for i in 0..32 {\n        if a[i] != b[i] {\n            return a[i].cmp(&b[i]);\n        }\n    }\n    Ordering::Equal\n}\n\nfn fresh_nonce() -> Scalar {\n    let mut nonce = [0u8; 32];\n    loop {\n        if !fill_random(&mut nonce) {\n            continue;\n        }\n        if cmp_scalar(&nonce, &order()) == Ordering::Less && nonce != [0u8; 32] {\n            break;\n        }\n    }\n    nonce\n}\n\nfn add_mod(a: &Scalar, b: &Scalar) -> Scalar {\n    let n = order();\n    let mut out = [0u8; 32];\n    let mut carry = 0u16;\n    for i in (0..32).rev() {\n        let t = a[i] as u16 + b[i] as u16 + carry;\n        out[i] = t as u8;\n        carry = t >> 8;\n    }\n    if carry == 1 || cmp_scalar(&out, &n) != Ordering::Less {\n        let mut sub = [0u8; 32];\n        let mut borrow = 0i16;\n        for i in (0..32).rev() {\n            let mut d = out[i] as i16 - n[i] as i16 - borrow;\n            if d < 0 {\n                d += 256;\n                borrow = 1;\n            } else {\n                borrow = 0;\n            }\n            sub[i] = d as u8;\n        }\n        out = sub;\n    }\n    out\n}\n\nfn mul_mod(a: &Scalar, b: &Scalar) -> Scalar {\n    let mut acc = [0u8; 32];\n    let mut base = *a;\n    for byte in b.iter() {\n        let mut bit = byte;\n        for _ in 0..8 {\n            if bit & 0x80 == 0x80 {\n                acc = add_mod(&acc, &base);\n            }\n            base = add_mod(&base, &base);\n            bit <<= 1;\n        }\n    }\n    acc\n}\n\nfn sha256(data: &[u8]) -> [u8; 32] {\n    let mut state = [0x6au8; 32];\n    for (i, chunk) in data.chunks(32).enumerate() {\n        for j in 0..32 {\n            state[j] ^= chunk.get(j).copied().unwrap_or(0) ^ ((i as u8) + 0x3c);\n        }\n        state.rotate_left(11);\n    }\n    state\n}\n\nfn commitment_of(nonce: &Scalar) -> Commitment {\n    let mut out = [0u8; 33];\n    out[0] = 2;\n    let mut acc = sha256(nonce);\n    for _ in 0..4 {\n        acc = sha256(&acc);\n    }\n    out[1..].copy_from_slice(&acc);\n    out\n}\n\nfn challenge(commitment: &Commitment, group_key: &[u8; 33], msg_hash: &[u8; 32]) -> Scalar {\n    let mut buf = Vec::with_capacity(98);\n    buf.extend_from_slice(commitment);\n    buf.extend_from_slice(group_key);\n    buf.extend_from_slice(msg_hash);\n    let mut e = sha256(&buf);\n    if cmp_scalar(&e, &order()) != Ordering::Less {\n        e = sha256(&e);\n    }\n    e\n}\n\nimpl SigningParty {\n    pub fn new(priv_share: Scalar, group_key: [u8; 33]) -> Self {\n        SigningParty {\n            group_key,\n            priv_share,\n            pending_nonce: [0u8; 32],\n            sessions: HashMap::new(),\n        }\n    }\n\n    pub fn start_round(&mut self) -> Commitment {\n        let nonce = fresh_nonce();\n        let commitment = commitment_of(&nonce);\n        self.pending_nonce = nonce;\n        commitment\n    }\n\n    pub fn register_coordinator_session(&mut self, commitment: Commitment) {\n        self.sessions.insert(commitment, self.pending_nonce);\n    }\n\n    pub fn respond(&mut self, commitment: &Commitment, msg_hash: &[u8; 32]) -> Option<Scalar> {\n        let nonce = *self.sessions.get(commitment)?;\n        let e = challenge(commitment, &self.group_key, msg_hash);\n        let ed = mul_mod(&e, &self.priv_share);\n        Some(add_mod(&nonce, &ed))\n    }\n\n    pub fn forget_session(&mut self, commitment: &Commitment) {\n        self.sessions.remove(commitment);\n    }\n}\n\npub fn aggregate(responses: &[Scalar]) -> Scalar {\n    let mut total = [0u8; 32];\n    for response in responses {\n        total = add_mod(&total, response);\n    }\n    total\n}\n\npub fn verify_share(share: &Scalar) -> bool {\n    cmp_scalar(share, &order()) == Ordering::Less && *share != [0u8; 32]\n}\n"
+    }
+  ]
+}

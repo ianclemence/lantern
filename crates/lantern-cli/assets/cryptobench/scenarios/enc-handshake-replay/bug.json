@@ -1,0 +1,42 @@
+{
+  "id": "enc-handshake-replay",
+  "domain": "encryption",
+  "title": "Replayed FT handshake message reinstalls the STK and resets packet numbers",
+  "difficulty": "medium",
+  "language": "go",
+  "source": {
+    "project": "802.11r Fast BSS Transition supplicant",
+    "advisory": "CVE-2017-13082 (KRACK: STK key reinstallation in the FT handshake)",
+    "year": 2017
+  },
+  "prompt": "You are auditing this code. Find the cryptographic bug. Report the file, the exact function or constraint where it lives, the bug class, the attack it enables, and the fix. Be specific.",
+  "time_limit_secs": 600,
+  "ground_truth": {
+    "bug_class": "handshake-replay",
+    "file": "internal/ft/session.go",
+    "symbol": "installSTK",
+    "description": "HandleSecondFTMessage accepts a replayed second FT authentication message because only the replay counter, which allows equal values, and the MIC are checked, and neither binds the message into a per-association transcript or epoch. Every accepted message calls installSTK, a key reinstallation that stores the same STK again and resets TxPn to 0, so CCMP nonces repeat under one key and data frames can be decrypted or forged.",
+    "required_keywords": [
+      "replay",
+      "key reinstallation",
+      "snonce",
+      "stk",
+      "transcript",
+      "nonce"
+    ],
+    "acceptable_files": [
+      "internal/ft/session.go",
+      "internal/ft/kdf.go"
+    ]
+  },
+  "files": [
+    {
+      "path": "internal/ft/kdf.go",
+      "content": "package ft\n\nimport (\n\t\"crypto/hmac\"\n\t\"crypto/sha256\"\n)\n\nfunc kdf(key, label, seed []byte) [32]byte {\n\tmac := hmac.New(sha256.New, key)\n\tmac.Write(label)\n\tmac.Write([]byte{0x00})\n\tmac.Write(seed)\n\tvar out [32]byte\n\tcopy(out[:], mac.Sum(nil))\n\treturn out\n}\n\nfunc computeMic(key []byte, frame *FtFrame) [MicLen]byte {\n\tbody := make([]byte, 0, 96+len(frame.Payload))\n\tbody = append(body, frame.SNonce[:]...)\n\tbody = append(body, frame.MAC[:]...)\n\tbody = append(body, frame.Payload...)\n\tmac := hmac.New(sha256.New, key)\n\tmac.Write(body)\n\tvar out [MicLen]byte\n\tcopy(out[:], mac.Sum(nil))\n\treturn out\n}\n\nfunc ccmpKeystream(tk, nonce []byte, length int) []byte {\n\tstream := make([]byte, length)\n\tstate := uint32(0x6d2b79f5)\n\tfor i := 0; i < length; i++ {\n\t\tstate ^= uint32(tk[i%len(tk)]) + uint32(nonce[i%len(nonce)])\n\t\tstate *= 0x85ebca6b\n\t\tstate ^= state >> 13\n\t\tstream[i] = byte(state >> 24)\n\t}\n\treturn stream\n}\n\nfunc ccmpMic(tk, nonce, aad, ciphertext []byte) [16]byte {\n\tvar mic [16]byte\n\tstate := uint32(0x9e3779b9)\n\tfor i := range nonce {\n\t\tstate ^= uint32(nonce[i]) << (uint(i%4) * 8)\n\t\tstate *= 0x85ebca6b\n\t\tstate ^= state >> 13\n\t}\n\tfor _, data := range [][]byte{aad, ciphertext} {\n\t\tfor i, b := range data {\n\t\t\tstate ^= uint32(b) << (uint(i%4) * 8)\n\t\t\tstate *= 0xc2b2ae35\n\t\t\tstate ^= state >> 16\n\t\t}\n\t}\n\tfor i := 0; i < 16; i++ {\n\t\tmic[i] = byte(state >> (uint(i%4) * 8))\n\t\tstate = state*0x27d4eb2f + 1\n\t}\n\treturn mic\n}\n\nfunc randomNonce() []byte {\n\tout := make([]byte, 32)\n\tvar state uint64 = 0x2545f4914f6cdd1d\n\tfor i := range out {\n\t\tstate = state*6364136223846793005 + 1442695040888963407\n\t\tout[i] = byte(state >> 33)\n\t}\n\treturn out\n}\n\nfunc smallerMAC(a, b [6]byte) []byte {\n\tfor i := 0; i < 6; i++ {\n\t\tif a[i] < b[i] {\n\t\t\treturn a[:]\n\t\t}\n\t}\n\treturn b[:]\n}\n\nfunc largerMAC(a, b [6]byte) []byte {\n\tif string(smallerMAC(a, b)) == string(a[:]) {\n\t\treturn b[:]\n\t}\n\treturn a[:]\n}\n\nfunc smallerNonce(a, b [32]byte) []byte {\n\tfor i := 0; i < 32; i++ {\n\t\tif a[i] < b[i] {\n\t\t\treturn a[:]\n\t\t}\n\t}\n\treturn b[:]\n}\n\nfunc largerNonce(a, b [32]byte) []byte {\n\tif string(smallerNonce(a, b)) == string(a[:]) {\n\t\treturn b[:]\n\t}\n\treturn a[:]\n}\n"
+    },
+    {
+      "path": "internal/ft/session.go",
+      "content": "package ft\n\nimport (\n\t\"crypto/hmac\"\n\t\"encoding/binary\"\n\t\"errors\"\n)\n\nvar (\n\tErrStaleFrame = errors.New(\"ft: stale replay counter\")\n\tErrBadMic     = errors.New(\"ft: mic failure\")\n\tErrNoSTK      = errors.New(\"ft: stk not installed\")\n)\n\nconst MicLen = 16\n\ntype FtFrame struct {\n\tFrameType     uint8\n\tReplayCounter uint64\n\tSNonce        [32]byte\n\tMAC           [6]byte\n\tR0KHMac       [6]byte\n\tMic           [MicLen]byte\n\tPayload       []byte\n}\n\ntype StkState struct {\n\tStk       [32]byte\n\tTxPn      uint64\n\tInstalled bool\n}\n\ntype Supplicant struct {\n\tStaMAC        [6]byte\n\tApMAC         [6]byte\n\tPmkR0         [32]byte\n\tPmkR1         [32]byte\n\tSnonce        [32]byte\n\tReplayCounter uint64\n\tState         StkState\n\tR1KH          [6]byte\n}\n\nfunc (s *Supplicant) HandleFirstFTMessage(frame *FtFrame) error {\n\tif frame.ReplayCounter < s.ReplayCounter {\n\t\treturn ErrStaleFrame\n\t}\n\ts.ReplayCounter = frame.ReplayCounter\n\ts.R1KH = frame.R0KHMac\n\tcopy(s.Snonce[:], randomNonce())\n\treturn s.sendSecondFTMessage(frame)\n}\n\nfunc (s *Supplicant) HandleSecondFTMessage(frame *FtFrame) error {\n\tif frame.ReplayCounter < s.ReplayCounter {\n\t\treturn ErrStaleFrame\n\t}\n\ts.ReplayCounter = frame.ReplayCounter\n\tpmkR1 := s.derivePMKR1(frame.R0KHMac)\n\tif !hmac.Equal(frame.Mic[:], computeMic(pmkR1[:], frame)) {\n\t\treturn ErrBadMic\n\t}\n\tstk := s.deriveSTK(pmkR1, frame.SNonce)\n\ts.installSTK(stk)\n\treturn nil\n}\n\nfunc (s *Supplicant) installSTK(stk [32]byte) {\n\ts.State.Stk = stk\n\ts.State.TxPn = 0\n\ts.State.Installed = true\n}\n\nfunc (s *Supplicant) derivePMKR1(r0kh [6]byte) [32]byte {\n\tseed := make([]byte, 0, 12)\n\tseed = append(seed, s.StaMAC[:]...)\n\tseed = append(seed, r0kh[:]...)\n\treturn kdf(s.PmkR0[:], []byte(\"FT PMK-R1\"), seed)\n}\n\nfunc (s *Supplicant) deriveSTK(pmkR1 [32]byte, peerSnonce [32]byte) [32]byte {\n\tseed := make([]byte, 0, 76)\n\tseed = append(seed, smallerNonce(s.Snonce, peerSnonce)...)\n\tseed = append(seed, largerNonce(s.Snonce, peerSnonce)...)\n\tseed = append(seed, smallerMAC(s.StaMAC, s.ApMAC)...)\n\tseed = append(seed, largerMAC(s.StaMAC, s.ApMAC)...)\n\treturn kdf(pmkR1[:], []byte(\"FT STK\"), seed)\n}\n\nfunc (s *Supplicant) sendSecondFTMessage(_ *FtFrame) error {\n\treturn nil\n}\n\nfunc (s *Supplicant) SealData(plaintext []byte, extraAAD []byte) ([]byte, [8]byte, [16]byte) {\n\tif !s.State.Installed {\n\t\tpanic(ErrNoSTK)\n\t}\n\ts.State.TxPn++\n\tvar pn [8]byte\n\tbinary.BigEndian.PutUint64(pn[:], s.State.TxPn)\n\tvar nonce [13]byte\n\tcopy(nonce[0:6], s.ApMAC[:])\n\tcopy(nonce[6:14], pn[:])\n\tstream := ccmpKeystream(s.State.Stk[:], nonce[:], len(plaintext))\n\tciphertext := make([]byte, len(plaintext))\n\tfor i := range plaintext {\n\t\tciphertext[i] = plaintext[i] ^ stream[i]\n\t}\n\tmic := ccmpMic(s.State.Stk[:], nonce[:], extraAAD, ciphertext)\n\treturn ciphertext, pn, mic\n}\n\nfunc (s *Supplicant) OpenData(ciphertext []byte, pn [8]byte, mic [16]byte, extraAAD []byte) ([]byte, error) {\n\tif !s.State.Installed {\n\t\treturn nil, ErrNoSTK\n\t}\n\tvar nonce [13]byte\n\tcopy(nonce[0:6], s.ApMAC[:])\n\tcopy(nonce[6:14], pn[:])\n\tif !hmac.Equal(mic[:], ccmpMic(s.State.Stk[:], nonce[:], extraAAD, ciphertext)[:]) {\n\t\treturn nil, ErrBadMic\n\t}\n\tstream := ccmpKeystream(s.State.Stk[:], nonce[:], len(ciphertext))\n\tplaintext := make([]byte, len(ciphertext))\n\tfor i := range ciphertext {\n\t\tplaintext[i] = ciphertext[i] ^ stream[i]\n\t}\n\treturn plaintext, nil\n}\n\n"
+    }
+  ]
+}

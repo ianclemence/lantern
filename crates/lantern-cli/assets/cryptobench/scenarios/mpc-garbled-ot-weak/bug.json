@@ -1,0 +1,37 @@
+{
+  "id": "mpc-garbled-ot-weak",
+  "domain": "mpc",
+  "title": "OT-extension consistency check's pass/fail outcome depends on the secret choice bits",
+  "difficulty": "hard",
+  "language": "rust",
+  "source": {
+    "project": "DKLS 2-party ECDSA (Doerner et al.) implementations",
+    "advisory": "Trail of Bits, 'Don't overextend your Oblivious Transfer' (2023) - selective-abort leakage through the OT-extension consistency check",
+    "year": 2023
+  },
+  "prompt": "You are auditing this code. Find the cryptographic bug. Report the file, the exact function or constraint where it lives, the bug class, the attack it enables, and the fix. Be specific.",
+  "time_limit_secs": 600,
+  "ground_truth": {
+    "bug_class": "mac-check-skipped",
+    "file": "src/ot/extension.rs",
+    "symbol": "sender_check",
+    "description": "sender_check() accepts receiver rows by comparing hash(row xor choice*MASK) to a receiver-chosen tag, so a cheating receiver sets tag = hash(row xor MASK) and the check passes exactly when the sender's secret choice bit delta_i is 1. extend() turns each failure into a distinguishable ConsistencyFailed(index) abort, and because reuse_base_ot keeps the same base OT delta across runs, repeating the exchange recovers every choice bit; in the DKLS signing flow those bits mask the ECDSA nonce, so the leakage ends in key extraction.",
+    "required_keywords": [
+      "ot extension",
+      "consistency check",
+      "choice bits",
+      "selective abort",
+      "base ot reuse",
+      "key extraction"
+    ],
+    "acceptable_files": [
+      "src/ot/extension.rs"
+    ]
+  },
+  "files": [
+    {
+      "path": "src/ot/extension.rs",
+      "content": "pub const BLOCK: usize = 16;\n\npub type Block = [u8; BLOCK];\n\npub const MASK: Block = [0x5a; BLOCK];\n\n#[derive(Debug)]\npub enum OtError {\n    BadLength,\n    ConsistencyFailed(usize),\n}\n\npub fn xor_block(a: &Block, b: &Block) -> Block {\n    let mut out = [0u8; BLOCK];\n    for i in 0..BLOCK {\n        out[i] = a[i] ^ b[i];\n    }\n    out\n}\n\npub fn hash_block(b: &Block, tag: u64) -> Block {\n    let mut out = [0u8; BLOCK];\n    let mut state: u64 = 0xcbf29ce484222325 ^ tag;\n    for i in 0..BLOCK {\n        state ^= b[i] as u64;\n        state = state.wrapping_mul(0x100000001b3);\n        out[i] = (state >> 24) as u8;\n    }\n    out\n}\n\npub struct BaseOt {\n    pub delta: Vec<u8>,\n    pub seeds: Vec<Block>,\n}\n\npub struct OtExtensionSession {\n    pub base: BaseOt,\n    pub base_ot_runs: u64,\n    pub reuse_base_ot: bool,\n}\n\npub fn setup_base_ot(kappa: usize, seed: u64, delta: u8) -> BaseOt {\n    let mut state = seed ^ 0x9e3779b97f4a7c15;\n    let mut seeds = Vec::with_capacity(kappa);\n    for _ in 0..kappa {\n        let mut block = [0u8; BLOCK];\n        for cell in block.iter_mut() {\n            state = state\n                .wrapping_mul(6364136223846793005)\n                .wrapping_add(1442695040888963407);\n            *cell = (state >> 33) as u8;\n        }\n        seeds.push(block);\n    }\n    BaseOt {\n        delta: vec![delta; kappa],\n        seeds,\n    }\n}\n\npub fn receiver_prepare_rows(count: usize, seed: u64) -> (Vec<Block>, Vec<Block>) {\n    let mut state = seed;\n    let mut rows = Vec::with_capacity(count);\n    let mut tags = Vec::with_capacity(count);\n    for i in 0..count {\n        let mut row = [0u8; BLOCK];\n        for cell in row.iter_mut() {\n            state = state\n                .wrapping_mul(6364136223846793005)\n                .wrapping_add(1442695040888963407);\n            *cell = (state >> 33) as u8;\n        }\n        let tag = hash_block(&xor_block(&row, &MASK), i as u64);\n        rows.push(row);\n        tags.push(tag);\n    }\n    (rows, tags)\n}\n\npub fn sender_check(delta: &[u8], rows: &[Block], tags: &[Block]) -> Result<(), usize> {\n    if rows.len() != tags.len() {\n        return Err(rows.len());\n    }\n    for i in 0..rows.len() {\n        let choice = delta[i % delta.len()];\n        let mut adjusted = rows[i];\n        if choice == 1 {\n            adjusted = xor_block(&adjusted, &MASK);\n        }\n        if hash_block(&adjusted, i as u64) != tags[i] {\n            return Err(i);\n        }\n    }\n    Ok(())\n}\n\npub fn extend(\n    session: &mut OtExtensionSession,\n    count: usize,\n    rows: &[Block],\n    tags: &[Block],\n) -> Result<Vec<Block>, OtError> {\n    if rows.len() != count || tags.len() != count {\n        return Err(OtError::BadLength);\n    }\n    if let Err(index) = sender_check(&session.base.delta, rows, tags) {\n        return Err(OtError::ConsistencyFailed(index));\n    }\n    if !session.reuse_base_ot {\n        session.base = setup_base_ot(session.base.seeds.len(), session.base_ot_runs, 0);\n    }\n    session.base_ot_runs += 1;\n    let mut out = Vec::with_capacity(count);\n    for row in rows.iter() {\n        out.push(hash_block(row, session.base_ot_runs));\n    }\n    Ok(out)\n}\n\npub fn transfer_messages(out: &[Block], m0: &[u8], m1: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {\n    out.iter()\n        .zip(m0.chunks(BLOCK))\n        .zip(m1.chunks(BLOCK))\n        .map(|((key, a), b)| {\n            (\n                a.iter().zip(key.iter()).map(|(x, k)| x ^ k).collect(),\n                b.iter().zip(key.iter()).map(|(x, k)| x ^ k).collect(),\n            )\n        })\n        .collect()\n}\n"
+    }
+  ]
+}

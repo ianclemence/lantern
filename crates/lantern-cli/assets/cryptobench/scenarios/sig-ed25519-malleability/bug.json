@@ -1,0 +1,36 @@
+{
+  "id": "sig-ed25519-malleability",
+  "domain": "signature",
+  "title": "Ed25519 verifier accepts non-canonical signatures with s >= L",
+  "difficulty": "easy",
+  "language": "typescript",
+  "source": {
+    "project": "node-forge",
+    "advisory": "GHSA-q67f-28xg-22rw",
+    "year": 2026
+  },
+  "prompt": "You are auditing this code. Find the cryptographic bug. Report the file, the exact function or constraint where it lives, the bug class, the attack it enables, and the fix. Be specific.",
+  "time_limit_secs": 600,
+  "ground_truth": {
+    "bug_class": "signature-malleability",
+    "file": "src/ed25519.ts",
+    "symbol": "verify",
+    "description": "verify decodes the scalar S from the second half of the signature and checks the verification equation without ever testing that S is reduced modulo the group order. For any valid signature the variant with S + L also verifies, so signatures are malleable: a forged non-canonical copy of a valid signature is accepted, breaking signature uniqueness. sign produces canonical scalars, so only the verification path is affected, exactly as in the node-forge advisory.",
+    "required_keywords": [
+      "s >= l",
+      "non-canonical",
+      "malleability",
+      "group order",
+      "ed25519"
+    ],
+    "acceptable_files": [
+      "src/ed25519.ts"
+    ]
+  },
+  "files": [
+    {
+      "path": "src/ed25519.ts",
+      "content": "import { createHash } from \"crypto\";\n\nconst P = 2n ** 255n - 19n;\nconst L = 2n ** 252n + 27742317777372353535851937790883648493n;\n\ninterface Point {\n  X: bigint;\n  Y: bigint;\n  Z: bigint;\n  T: bigint;\n}\n\nconst ZERO: Point = { X: 0n, Y: 1n, Z: 1n, T: 0n };\nconst BASE: Point = { X: 9n, Y: 1n, Z: 1n, T: 9n };\n\nfunction mod(a: bigint): bigint {\n  const r = a % P;\n  return r >= 0n ? r : r + P;\n}\n\nfunction pow(b: bigint, e: bigint): bigint {\n  let result = 1n;\n  let base = mod(b);\n  while (e > 0n) {\n    if (e & 1n) {\n      result = mod(result * base);\n    }\n    base = mod(base * base);\n    e >>= 1n;\n  }\n  return result;\n}\n\nfunction invert(a: bigint): bigint {\n  return pow(a, P - 2n);\n}\n\nconst D = mod(-121665n * invert(121666n));\n\nfunction pointAdd(p: Point, q: Point): Point {\n  const A = mod((p.Y - p.X) * (q.Y - q.X));\n  const B = mod((p.Y + p.X) * (q.Y + q.X));\n  const C = mod(2n * p.T * q.T * D);\n  const Dd = mod(2n * p.Z * q.Z);\n  const E = B - A;\n  const F = Dd - C;\n  const G = Dd + C;\n  const H = B + A;\n  return { X: mod(E * F), Y: mod(G * H), T: mod(E * H), Z: mod(F * G) };\n}\n\nfunction scalarMult(s: bigint, p: Point): Point {\n  let result = ZERO;\n  let acc = p;\n  let v = s;\n  while (v > 0n) {\n    if (v & 1n) {\n      result = pointAdd(result, acc);\n    }\n    acc = pointAdd(acc, acc);\n    v >>= 1n;\n  }\n  return result;\n}\n\nfunction compress(p: Point): Uint8Array {\n  const zInv = invert(p.Z);\n  const x = mod(p.X * zInv);\n  const y = mod(p.Y * zInv);\n  const out = new Uint8Array(32);\n  let v = y;\n  for (let i = 0; i < 32; i++) {\n    out[i] = Number(v & 0xffn);\n    v >>= 8n;\n  }\n  out[31] |= Number(x & 1n) << 7;\n  return out;\n}\n\nfunction decompress(bytes: Uint8Array): Point | null {\n  if (bytes.length !== 32) {\n    return null;\n  }\n  let y = 0n;\n  for (let i = 31; i >= 0; i--) {\n    y = (y << 8n) | BigInt(bytes[i]);\n  }\n  const sign = y >> 255n;\n  y &= (1n << 255n) - 1n;\n  if (y >= P) {\n    return null;\n  }\n  const y2 = mod(y * y);\n  const u = mod(y2 - 1n);\n  const v = mod(D * y2 + 1n);\n  const x2 = mod(u * invert(v));\n  let x = pow(x2, (P + 3n) / 8n);\n  if (mod(x * x) !== x2) {\n    x = mod(x * SQRT_M1);\n  }\n  if (mod(x * x) !== x2) {\n    return null;\n  }\n  if ((x & 1n) !== sign) {\n    x = P - x;\n  }\n  return { X: x, Y: y, Z: 1n, T: mod(x * y) };\n}\n\nconst SQRT_M1 = pow(2n, (P - 1n) / 4n);\n\nfunction decodeScalarLE(bytes: Uint8Array): bigint {\n  let v = 0n;\n  for (let i = bytes.length - 1; i >= 0; i--) {\n    v = (v << 8n) | BigInt(bytes[i]);\n  }\n  return v;\n}\n\nfunction encodeScalarLE(v: bigint): Uint8Array {\n  const out = new Uint8Array(32);\n  let x = v;\n  for (let i = 0; i < 32; i++) {\n    out[i] = Number(x & 0xffn);\n    x >>= 8n;\n  }\n  return out;\n}\n\nfunction hashToScalar(data: Uint8Array): bigint {\n  const digest = createHash(\"sha512\").update(data).digest();\n  return mod(decodeScalarLE(new Uint8Array(digest)));\n}\n\nfunction concat(...parts: Uint8Array[]): Uint8Array {\n  const total = parts.reduce((n, p) => n + p.length, 0);\n  const out = new Uint8Array(total);\n  let off = 0;\n  for (const p of parts) {\n    out.set(p, off);\n    off += p.length;\n  }\n  return out;\n}\n\nfunction clampSeed(seed: Uint8Array): { a: bigint; prefix: Uint8Array } {\n  const h = new Uint8Array(createHash(\"sha512\").update(seed).digest());\n  h[0] &= 248;\n  h[31] &= 127;\n  h[31] |= 64;\n  const a = decodeScalarLE(h.slice(0, 32));\n  return { a, prefix: h.slice(32, 64) };\n}\n\nexport function sign(secretSeed: Uint8Array, message: Uint8Array): Uint8Array {\n  const { a, prefix } = clampSeed(secretSeed);\n  const publicA = compress(scalarMult(a, BASE));\n  const r = hashToScalar(concat(prefix, message));\n  const rBytes = encodeScalarLE(r);\n  const pointR = compress(scalarMult(r, BASE));\n  const k = hashToScalar(concat(pointR, publicA, message));\n  const s = mod(r + k * a);\n  return concat(pointR, encodeScalarLE(s));\n}\n\nexport function verify(signature: Uint8Array, message: Uint8Array, publicKey: Uint8Array): boolean {\n  if (signature.length !== 64) {\n    return false;\n  }\n  const publicA = decompress(publicKey);\n  if (publicA === null) {\n    return false;\n  }\n  const rBytes = signature.slice(0, 32);\n  const pointR = decompress(rBytes);\n  if (pointR === null) {\n    return false;\n  }\n  const s = decodeScalarLE(signature.subarray(32, 64));\n  const k = hashToScalar(concat(rBytes, publicKey, message));\n  const left = scalarMult(s, BASE);\n  const right = pointAdd(pointR, scalarMult(k, publicA));\n  const leftBytes = compress(left);\n  const rightBytes = compress(right);\n  for (let i = 0; i < 32; i++) {\n    if (leftBytes[i] !== rightBytes[i]) {\n      return false;\n    }\n  }\n  return true;\n}\n"
+    }
+  ]
+}

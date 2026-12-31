@@ -1,0 +1,37 @@
+{
+  "id": "mpc-coin-toss-commitment-reuse",
+  "domain": "mpc",
+  "title": "Coin-toss session reuses one salt for the commitments of all rounds",
+  "difficulty": "easy",
+  "language": "typescript",
+  "source": {
+    "project": "aicis/fresco",
+    "advisory": "fresco issue #432 (SPDZ hash-based commitment copied across coin-tossing and input sharing)",
+    "year": 2020
+  },
+  "prompt": "You are auditing this code. Find the cryptographic bug. Report the file, the exact function or constraint where it lives, the bug class, the attack it enables, and the fix. Be specific.",
+  "time_limit_secs": 600,
+  "ground_truth": {
+    "bug_class": "commitment-reuse",
+    "file": "src/mpc/coinToss.ts",
+    "symbol": "CoinTossSession.reveal",
+    "description": "CoinTossSession generates a single salt in its constructor and commits every round's toss bit under that same salt; reveal() then reopens with the identical salt. After one round is revealed the adversary knows the salt and the bit domain is a single bit, so it verifies commit(0, salt) against the next round's digest and learns the honest party's coin before committing its own, biasing the XOR of the coin-tossing protocol. The FreshToss class shows the correct fresh-salt construction but the session never uses it.",
+    "required_keywords": [
+      "commitment",
+      "coin-tossing",
+      "salt",
+      "reuse",
+      "binding",
+      "rushing adversary"
+    ],
+    "acceptable_files": [
+      "src/mpc/coinToss.ts"
+    ]
+  },
+  "files": [
+    {
+      "path": "src/mpc/coinToss.ts",
+      "content": "import { createHash, randomBytes } from \"crypto\";\n\nexport interface Opening {\n  value: Buffer;\n  salt: Buffer;\n}\n\nexport class HashCommitment {\n  static digest(value: Buffer, salt: Buffer): string {\n    return createHash(\"sha256\").update(value).update(salt).digest(\"hex\");\n  }\n\n  constructor(private readonly value: Buffer, private readonly salt: Buffer) {}\n\n  commit(): string {\n    return HashCommitment.digest(this.value, this.salt);\n  }\n\n  open(): Opening {\n    return { value: Buffer.from(this.value), salt: Buffer.from(this.salt) };\n  }\n\n  static verify(opening: Opening, digest: string): boolean {\n    return HashCommitment.digest(opening.value, opening.salt) === digest;\n  }\n}\n\nexport class FreshToss {\n  private readonly bit: Buffer;\n  private readonly salt: Buffer;\n\n  constructor(bit: number) {\n    this.bit = Buffer.from([bit & 1]);\n    this.salt = randomBytes(32);\n  }\n\n  commit(): string {\n    return new HashCommitment(this.bit, this.salt).commit();\n  }\n\n  reveal(): Opening {\n    return new HashCommitment(this.bit, this.salt).open();\n  }\n}\n\nexport class CoinTossSession {\n  private readonly salt: Buffer;\n  private readonly bits = new Map<number, Buffer>();\n  private readonly digests = new Map<number, string>();\n  private roundsOpened = 0;\n\n  constructor() {\n    this.salt = randomBytes(32);\n  }\n\n  private localBit(round: number): Buffer {\n    return this.bits.get(round) as Buffer;\n  }\n\n  begin(round: number): string {\n    this.bits.set(round, Buffer.from([randomBytes(1)[0] & 1]));\n    const commitment = new HashCommitment(this.localBit(round), this.salt);\n    const digest = commitment.commit();\n    this.digests.set(round, digest);\n    return digest;\n  }\n\n  reveal(round: number): Opening {\n    if (!this.digests.has(round)) {\n      throw new Error(\"toss not started\");\n    }\n    this.roundsOpened += 1;\n    return new HashCommitment(this.localBit(round), this.salt).open();\n  }\n\n  xorResult(round: number, peerBit: number): number {\n    return (this.localBit(round)[0] ^ peerBit) & 1;\n  }\n\n  roundsCompleted(): number {\n    return this.roundsOpened;\n  }\n}\n"
+    }
+  ]
+}

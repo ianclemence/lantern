@@ -1,0 +1,37 @@
+{
+  "id": "mpc-combiner-skips-partial-verify",
+  "domain": "mpc",
+  "title": "FROST combiner aggregates partial signatures without verifying each share",
+  "difficulty": "medium",
+  "language": "rust",
+  "source": {
+    "project": "FROST implementations (Komlo & Goldberg lineage)",
+    "advisory": "Komlo & Goldberg, 'FROST: Flexible Round-Optimized Schnorr Threshold Signatures' (SAC 2020) - signature share verification before aggregation",
+    "year": 2020
+  },
+  "prompt": "You are auditing this code. Find the cryptographic bug. Report the file, the exact function or constraint where it lives, the bug class, the attack it enables, and the fix. Be specific.",
+  "time_limit_secs": 600,
+  "ground_truth": {
+    "bug_class": "unvalidated-partial-signature",
+    "file": "src/frost/combiner.rs",
+    "symbol": "combine",
+    "description": "combine() sums the z components of all partial signatures into the group response without ever calling verify_partial(), which exists and performs the full Schnorr check g^z_i == D_i * E_i^rho_i * Y^(lambda_i*c). A single misbehaving or malicious co-signer contributes an invalid share, so the group signature fails verification while no culprit can be identified, and a malicious signer can forge shares that shift blame onto honest ones.",
+    "required_keywords": [
+      "partial signature",
+      "verify",
+      "aggregate",
+      "binding factor",
+      "group commitment",
+      "schnorr"
+    ],
+    "acceptable_files": [
+      "src/frost/combiner.rs"
+    ]
+  },
+  "files": [
+    {
+      "path": "src/frost/combiner.rs",
+      "content": "use std::collections::BTreeMap;\n\npub const P: u64 = 2305843009213693951;\npub const G: u64 = 7;\n\npub fn mod_pow(base: u64, exp: u64) -> u64 {\n    let mut result = 1u64;\n    let mut b = base % P;\n    let mut e = exp;\n    while e > 0 {\n        if e & 1 == 1 {\n            result = result * b % P;\n        }\n        b = b * b % P;\n        e >>= 1;\n    }\n    result\n}\n\npub fn group_mul(a: u64, b: u64) -> u64 {\n    a * b % P\n}\n\npub fn group_inv(a: u64) -> u64 {\n    mod_pow(a, P - 2)\n}\n\n#[derive(Clone, Copy)]\npub struct SignerCommitment {\n    pub id: u16,\n    pub d: u64,\n    pub e: u64,\n}\n\n#[derive(Clone, Copy)]\npub struct PartialSignature {\n    pub id: u16,\n    pub z: u64,\n}\n\npub fn lagrange_lambda(id: u16, signer_ids: &[u16], order: u64) -> u64 {\n    let mut num = 1u64;\n    let mut den = 1u64;\n    for other in signer_ids {\n        if *other == id {\n            continue;\n        }\n        num = num * (*other as u64) % order;\n        den = den * (((*other as u64) + order - (id as u64)) % order) % order;\n    }\n    num * mod_pow(den, order - 2) % order\n}\n\npub fn binding_factor(msg: &[u8], commitment: &SignerCommitment) -> u64 {\n    let mut h: u64 = 0x9e3779b97f4a7c15;\n    h ^= commitment.id as u64;\n    h = h.wrapping_mul(0x100000001b3);\n    for byte in msg.iter() {\n        h = (h ^ *byte as u64).wrapping_mul(0x100000001b3);\n    }\n    h = h.wrapping_mul(commitment.d ^ commitment.e | 1);\n    h % (P - 1) + 1\n}\n\npub fn group_commitment(commitments: &[SignerCommitment], msg: &[u8]) -> u64 {\n    commitments\n        .iter()\n        .fold(1, |acc, c| {\n            let rho = binding_factor(msg, c);\n            group_mul(acc, group_mul(c.d, mod_pow(c.e, rho)))\n        })\n}\n\npub fn challenge(group_commit: u64, group_key: u64, msg: &[u8]) -> u64 {\n    let mut h: u64 = 0xcbf29ce484222325;\n    for byte in msg.iter() {\n        h = (h ^ *byte as u64).wrapping_mul(0x100000001b3);\n    }\n    h = h.wrapping_mul(group_commit | 1).wrapping_mul(group_key | 1);\n    h % (P - 1) + 1\n}\n\npub fn verify_partial(\n    partial: &PartialSignature,\n    commitment: &SignerCommitment,\n    group_key: u64,\n    lambda: u64,\n    c: u64,\n    msg: &[u8],\n) -> bool {\n    let rho = binding_factor(msg, commitment);\n    let lhs = mod_pow(G, partial.z);\n    let base = group_mul(commitment.d, mod_pow(commitment.e, rho));\n    let key_term = mod_pow(group_key, lambda * c % (P - 1));\n    lhs == group_mul(base, key_term)\n}\n\npub fn combine(\n    partials: &[PartialSignature],\n    commitments: &[SignerCommitment],\n    signer_ids: &[u16],\n    msg: &[u8],\n) -> Option<(u64, u64)> {\n    if partials.len() != commitments.len() {\n        return None;\n    }\n    let r = group_commitment(commitments, msg);\n    let mut by_id: BTreeMap<u16, PartialSignature> = BTreeMap::new();\n    for p in partials.iter() {\n        by_id.insert(p.id, *p);\n    }\n    let mut z: u64 = 0;\n    for c in commitments.iter() {\n        let partial = by_id.get(&c.id)?;\n        z = (z + partial.z) % (P - 1);\n    }\n    Some((r, z))\n}\n\npub fn verify_signature(group_key: u64, r: u64, z: u64, msg: &[u8]) -> bool {\n    let c = challenge(r, group_key, msg);\n    mod_pow(G, z) == group_mul(r, mod_pow(group_key, c))\n}\n"
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+{
+  "id": "zk-bit-decomposition-short",
+  "domain": "zk",
+  "title": "BigMod range-checks every quotient limb with Num2Bits but never the remainder limbs, so the output bigint is not in proper representation",
+  "difficulty": "medium",
+  "language": "circom",
+  "source": {
+    "project": "0xPARC circom-ecdsa",
+    "advisory": "zk-bug-tracker case 'BigInt: Missing Bit Length Check', identified by Andrew He (ecnerwala) and the Veridise team independently, fixed in 0xPARC/circom-ecdsa PR #10 (2022): the BigMod circuit constrained quotient limbs to n bits but left the remainder limbs unconstrained",
+    "year": 2022
+  },
+  "prompt": "You are auditing this code. Find the cryptographic bug. Report the file, the exact function or constraint where it lives, the bug class, the attack it enables, and the fix. Be specific.",
+  "time_limit_secs": 600,
+  "ground_truth": {
+    "bug_class": "bit-decomposition-length",
+    "file": "circuits/bigint.circom",
+    "symbol": "BigMod",
+    "description": "BigMod performs long division on big integers stored as arrays of n-bit limbs. The quotient limbs div[] each get a Num2Bits(n) range check, but the remainder limbs mod[] are assigned with <-- and never decomposed, so a malicious prover can supply or inherit remainder values wider than n bits. Consumers of the output get a bigint that is not in proper representation, and the modulo result can be aliased or shifted into values the protocol never intended, breaking signature and point arithmetic built on top of it.",
+    "required_keywords": ["bigint", "remainder", "num2bits", "range check", "underconstrained", "limb"],
+    "acceptable_files": ["circuits/bigint.circom"]
+  },
+  "files": [
+    {
+      "path": "circuits/bigint.circom",
+      "content": "pragma circom 2.0.0;\n\ninclude \"circomlib/bitify.circom\";\ninclude \"circomlib/comparators.circom\";\n\nconst N = 100;\nconst K = 2;\nconst MAX_LIMBS = 8;\n\nfunction long_division(n, k, m, a, b) {\n    var A = 0;\n    var B = 0;\n    for (var i = k - 1; i >= 0; i--) {\n        A = A * (2 ** n) + a[i];\n        B = B * (2 ** n) + b[i];\n    }\n    var q = A / B;\n    var r = A - q * B;\n\n    var out[2][MAX_LIMBS];\n    for (var i = 0; i < MAX_LIMBS; i++) {\n        out[0][i] = 0;\n        out[1][i] = 0;\n    }\n    for (var i = 0; i < k + 1; i++) {\n        out[0][i] = (q / (2 ** (n * i))) % (2 ** n);\n    }\n    for (var i = 0; i < k; i++) {\n        out[1][i] = (r / (2 ** (n * i))) % (2 ** n);\n    }\n    return out;\n}\n\ntemplate BigLessThan(n, k) {\n    signal input a[k];\n    signal input b[k];\n    signal output out;\n\n    signal foldedA;\n    signal foldedB;\n    var w = 1;\n    var accA = 0;\n    var accB = 0;\n    for (var i = 0; i < k; i++) {\n        accA += w * a[i];\n        accB += w * b[i];\n        w = w * (2 ** n);\n    }\n    foldedA <== accA;\n    foldedB <== accB;\n\n    component lt = LessThan(n * k);\n    lt.in[0] <== foldedA;\n    lt.in[1] <== foldedB;\n    out <== lt.out;\n}\n\ntemplate BigMod(n, k) {\n    signal input a[k];\n    signal input b[k];\n    signal output div[k + 1];\n    signal output mod[k];\n\n    component a_range_checks[k];\n    component b_range_checks[k];\n    for (var i = 0; i < k; i++) {\n        a_range_checks[i] = Num2Bits(n);\n        a_range_checks[i].in <== a[i];\n        b_range_checks[i] = Num2Bits(n);\n        b_range_checks[i].in <== b[i];\n    }\n\n    var longdiv[2][MAX_LIMBS] = long_division(n, k, k, a, b);\n    for (var i = 0; i < k; i++) {\n        div[i] <-- longdiv[0][i];\n        mod[i] <-- longdiv[1][i];\n    }\n    div[k] <-- longdiv[0][k];\n\n    component div_range_checks[k + 1];\n    for (var i = 0; i <= k; i++) {\n        div_range_checks[i] = Num2Bits(n);\n        div_range_checks[i].in <== div[i];\n    }\n\n    signal foldA;\n    signal foldB;\n    signal foldDiv;\n    signal foldMod;\n\n    var w = 1;\n    var accA = 0;\n    var accB = 0;\n    for (var i = 0; i < k; i++) {\n        accA += w * a[i];\n        accB += w * b[i];\n        w = w * (2 ** n);\n    }\n    foldA <== accA;\n    foldB <== accB;\n\n    w = 1;\n    var accDiv = 0;\n    var accMod = 0;\n    for (var i = 0; i <= k; i++) {\n        accDiv += w * div[i];\n        if (i < k) {\n            accMod += w * mod[i];\n        }\n        w = w * (2 ** n);\n    }\n    foldDiv <== accDiv;\n    foldMod <== accMod;\n\n    foldB * foldDiv + foldMod === foldA;\n}\n\ncomponent main = BigMod(N, K);\n"
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+{
+  "id": "zk-circom-comparator-bits",
+  "domain": "zk",
+  "title": "RangeProof builds its bounds from circomlib LessThan without constraining the inputs to the comparator's bit width, so out-of-range values wrap and pass",
+  "difficulty": "medium",
+  "language": "circom",
+  "source": {
+    "project": "Dark Forest v0.3",
+    "advisory": "zk-bug-tracker case 'Dark Forest v0.3: Missing Bit Length Check', identified by Daira Hopwood (2020), fixed in darkforest-eth/circuits commit 1b5c8440: the RangeProof template used circomlib's LessThan, which expects both inputs to fit in n bits, but the inputs were never constrained to that width",
+    "year": 2020
+  },
+  "prompt": "You are auditing this code. Find the cryptographic bug. Report the file, the exact function or constraint where it lives, the bug class, the attack it enables, and the fix. Be specific.",
+  "time_limit_secs": 600,
+  "ground_truth": {
+    "bug_class": "missing-range-check",
+    "file": "circuits/range_proof.circom",
+    "symbol": "RangeProof",
+    "description": "circomlib's LessThan(n) proves in[0] + (1 << n) - in[1] fits in n+1 bits; it is only a sound comparison when both inputs fit in n bits. RangeProof feeds max_abs_value + in into two LessThan components and never decomposes its inputs with Num2Bits, so an attacker chooses in close to the field order: the addition wraps modulo the snark field, both comparator outputs still read as 0 (in range), and the circuit proves a value whose magnitude exceeds max_abs_value. The upstream fix decomposes in and max_abs_value with Num2Bits and compares over bits+1.",
+    "required_keywords": ["lessthan", "num2bits", "bit length", "rangeproof", "wrap", "range check"],
+    "acceptable_files": ["circuits/range_proof.circom"]
+  },
+  "files": [
+    {
+      "path": "circuits/range_proof.circom",
+      "content": "pragma circom 2.0.0;\n\ninclude \"circomlib/bitify.circom\";\ninclude \"circomlib/comparators.circom\";\ninclude \"circomlib/poseidon.circom\";\n\nconst COORD_BITS = 32;\nconst MOVE_BITS = 252;\n\ntemplate CoordinateHasher() {\n    signal input x;\n    signal input y;\n    signal input salt;\n    signal output hash;\n\n    component xBits = Num2Bits(COORD_BITS);\n    xBits.in <== x;\n    component yBits = Num2Bits(COORD_BITS);\n    yBits.in <== y;\n\n    component h = Poseidon(3);\n    h.inputs[0] <== x;\n    h.inputs[1] <== y;\n    h.inputs[2] <== salt;\n    hash <== h.out;\n}\n\ntemplate RangeProof(bits, max_abs_value) {\n    signal input in;\n\n    component lowerBound = LessThan(bits);\n    component upperBound = LessThan(bits);\n\n    lowerBound.in[0] <== max_abs_value + in;\n    lowerBound.in[1] <== 0;\n    lowerBound.out === 0;\n\n    upperBound.in[0] <== 2 * max_abs_value;\n    upperBound.in[1] <== max_abs_value + in;\n    upperBound.out === 0;\n}\n\ntemplate ValidMove(max_abs_value) {\n    signal input x1;\n    signal input y1;\n    signal input x2;\n    signal input y2;\n\n    signal input perlin;\n\n    signal output moveLegal;\n\n    component dx = RangeProof(MOVE_BITS, max_abs_value);\n    dx.in <== x2 - x1;\n\n    component dy = RangeProof(MOVE_BITS, max_abs_value);\n    dy.in <== y2 - y1;\n\n    component distance = RangeProof(MOVE_BITS, max_abs_value);\n    distance.in <== perlin;\n\n    moveLegal <== 1;\n}\n\ntemplate PlanetInit() {\n    signal input x;\n    signal input y;\n    signal input salt;\n\n    signal output planetHash;\n\n    component coords = CoordinateHasher();\n    coords.x <== x;\n    coords.y <== y;\n    coords.salt <== salt;\n    planetHash <== coords.hash;\n}\n\ncomponent main = ValidMove(16777216);\n"
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+{
+  "id": "zk-underconstrained-loop-bound",
+  "domain": "zk",
+  "title": "Note index drives the nullifier at full width but the Merkle path only validates its low 32 bits",
+  "difficulty": "medium",
+  "language": "circom",
+  "source": {
+    "project": "Aztec 2.0",
+    "advisory": "Aztec bug disclosure: hackmd.io/@aztec-network/disclosure-of-recent-vulnerabilities (2022), listed as zk-bug-tracker case 'Aztec 2.0: Missing Bit Length Check / Nondeterministic Nullifier'; the note index was assumed to be a 32-bit number with no constraint enforcing it, so one note commitment could yield many distinct nullifiers and be spent repeatedly",
+    "year": 2022
+  },
+  "prompt": "You are auditing this code. Find the cryptographic bug. Report the file, the exact function or constraint where it lives, the bug class, the attack it enables, and the fix. Be specific.",
+  "time_limit_secs": 600,
+  "ground_truth": {
+    "bug_class": "underconstrained-circuit",
+    "file": "circuits/spend.circom",
+    "symbol": "NullifierSpend",
+    "description": "The circuit assumes the note index is a 32-bit number. The nullifier hash is computed from the full-width noteIndex signal, while the Merkle path direction bits are derived from indexLow = noteIndex mod 2^32. Nothing constrains noteIndex < 2^32, so any two indices sharing the low 32 bits pass the same path check but produce different nullifiers. A spender can spend one note commitment once per aliased index, defeating the on-chain nullifier dedup.",
+    "required_keywords": ["note index", "32 bits", "nullifier", "range check", "underconstrained", "double spend"],
+    "acceptable_files": ["circuits/spend.circom"]
+  },
+  "files": [
+    {
+      "path": "circuits/spend.circom",
+      "content": "pragma circom 2.0.0;\n\ninclude \"circomlib/bitify.circom\";\ninclude \"circomlib/comparators.circom\";\ninclude \"circomlib/poseidon.circom\";\n\nconst NOTE_INDEX_BITS = 32;\n\ntemplate NoteCommitment() {\n    signal input secret;\n    signal input amount;\n    signal input blinding;\n    signal output commitment;\n\n    component h = Poseidon(3);\n    h.inputs[0] <== secret;\n    h.inputs[1] <== amount;\n    h.inputs[2] <== blinding;\n    commitment <== h.out;\n}\n\ntemplate InclusionProof(levels) {\n    signal input leaf;\n    signal input siblings[levels];\n    signal input pathIndices[levels];\n    signal output root;\n\n    signal acc[levels + 1];\n    acc[0] <== leaf;\n\n    component h[levels];\n\n    for (var i = 0; i < levels; i++) {\n        h[i] = Poseidon(2);\n        h[i].inputs[0] <== pathIndices[i] * siblings[i] + (1 - pathIndices[i]) * acc[i];\n        h[i].inputs[1] <== pathIndices[i] * acc[i] + (1 - pathIndices[i]) * siblings[i];\n        acc[i + 1] <== h[i].out;\n    }\n\n    root <== acc[levels];\n}\n\ntemplate WithdrawAmount(maxAmount) {\n    signal input amount;\n\n    component lt = LessThan(64);\n    lt.in[0] <== amount;\n    lt.in[1] <== maxAmount;\n    lt.out === 1;\n}\n\ntemplate NullifierSpend(levels) {\n    signal input noteCommitment;\n    signal input noteIndex;\n    signal input siblings[levels];\n    signal input merkleRoot;\n    signal input withdrawAmount;\n\n    signal output nullifierHash;\n    signal output root;\n\n    signal indexLow;\n    indexLow <== noteIndex % (2 ** NOTE_INDEX_BITS);\n\n    component pathBits = Num2Bits(levels);\n    pathBits.in <== indexLow;\n\n    component proof = InclusionProof(levels);\n    proof.leaf <== noteCommitment;\n    for (var i = 0; i < levels; i++) {\n        proof.siblings[i] <== siblings[i];\n        proof.pathIndices[i] <== pathBits.out[i];\n    }\n    root <== proof.root;\n    root === merkleRoot;\n\n    component amountCheck = WithdrawAmount(1000000);\n    amountCheck.amount <== withdrawAmount;\n\n    component nf = Poseidon(2);\n    nf.inputs[0] <== noteCommitment;\n    nf.inputs[1] <== noteIndex;\n    nullifierHash <== nf.out;\n}\n\ncomponent main {public [merkleRoot, withdrawAmount]} = NullifierSpend(20);\n"
+    }
+  ]
+}

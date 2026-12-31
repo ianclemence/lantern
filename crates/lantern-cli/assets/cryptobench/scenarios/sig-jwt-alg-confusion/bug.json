@@ -1,0 +1,37 @@
+{
+  "id": "sig-jwt-alg-confusion",
+  "domain": "signature",
+  "title": "JWT verifier takes the algorithm from the token and feeds the RSA public key to HMAC",
+  "difficulty": "medium",
+  "language": "typescript",
+  "source": {
+    "project": "jsonwebtoken (Node.js)",
+    "advisory": "CVE-2015-9235",
+    "year": 2015
+  },
+  "prompt": "You are auditing this code. Find the cryptographic bug. Report the file, the exact function or constraint where it lives, the bug class, the attack it enables, and the fix. Be specific.",
+  "time_limit_secs": 600,
+  "ground_truth": {
+    "bug_class": "alg-confusion",
+    "file": "src/verify.ts",
+    "symbol": "checkSignature",
+    "description": "verify reads the alg field from the token header and passes the caller's key material untyped into checkSignature. A token switched from RS256 to HS256 is therefore verified as an HMAC whose secret is the RSA public key, which every client can read, so anyone can forge tokens without the private key. jsonwebtoken fixed this in 4.2.2 by binding the key type to the expected algorithm, the CVE-2015-9235 algorithm-confusion family.",
+    "required_keywords": [
+      "algorithm confusion",
+      "rs256",
+      "hs256",
+      "public key",
+      "hmac",
+      "verification bypass"
+    ],
+    "acceptable_files": [
+      "src/verify.ts"
+    ]
+  },
+  "files": [
+    {
+      "path": "src/verify.ts",
+      "content": "import * as crypto from \"crypto\";\n\nexport interface JwtParts {\n  header: Record<string, unknown>;\n  payload: Record<string, unknown>;\n  signature: string;\n  signingInput: string;\n}\n\nconst HS_ALGS: Record<string, string> = {\n  HS256: \"sha256\",\n  HS384: \"sha384\",\n  HS512: \"sha512\",\n};\n\nconst RS_ALGS: Record<string, string> = {\n  RS256: \"RSA-SHA256\",\n  RS384: \"RSA-SHA384\",\n  RS512: \"RSA-SHA512\",\n};\n\nexport function base64UrlDecode(input: string): Buffer {\n  const padded = input.replace(/-/g, \"+\").replace(/_/g, \"/\");\n  return Buffer.from(padded, \"base64\");\n}\n\nexport function decode(token: string): JwtParts {\n  const segments = token.split(\".\");\n  if (segments.length !== 3) {\n    throw new Error(\"jwt must have three segments\");\n  }\n  const header = JSON.parse(base64UrlDecode(segments[0]).toString(\"utf8\"));\n  const payload = JSON.parse(base64UrlDecode(segments[1]).toString(\"utf8\"));\n  return {\n    header,\n    payload,\n    signature: segments[2],\n    signingInput: segments[0] + \".\" + segments[1],\n  };\n}\n\nfunction checkSignature(\n  alg: string,\n  signingInput: string,\n  signature: string,\n  key: string | Buffer\n): boolean {\n  const signatureBuffer = base64UrlDecode(signature);\n  if (HS_ALGS[alg]) {\n    const expected = crypto\n      .createHmac(HS_ALGS[alg], key)\n      .update(signingInput)\n      .digest();\n    return expected.equals(signatureBuffer);\n  }\n  if (RS_ALGS[alg]) {\n    const verifier = crypto.createVerify(RS_ALGS[alg]);\n    verifier.update(signingInput);\n    return verifier.verify(key, signatureBuffer);\n  }\n  throw new Error(\"unsupported algorithm \" + alg);\n}\n\nfunction checkClaims(payload: Record<string, unknown>): void {\n  const now = Math.floor(Date.now() / 1000);\n  if (typeof payload.exp === \"number\" && now >= payload.exp) {\n    throw new Error(\"token expired\");\n  }\n  if (typeof payload.nbf === \"number\" && now < payload.nbf) {\n    throw new Error(\"token not yet valid\");\n  }\n  if (\n    typeof payload.iss === \"string\" &&\n    process.env.EXPECTED_ISSUER &&\n    payload.iss !== process.env.EXPECTED_ISSUER\n  ) {\n    throw new Error(\"issuer mismatch\");\n  }\n  if (\n    typeof payload.aud === \"string\" &&\n    process.env.EXPECTED_AUDIENCE &&\n    payload.aud !== process.env.EXPECTED_AUDIENCE\n  ) {\n    throw new Error(\"audience mismatch\");\n  }\n}\n\nexport function verify(\n  token: string,\n  key: string | Buffer,\n  algorithms?: string[]\n): Record<string, unknown> {\n  const parts = decode(token);\n  const alg = parts.header.alg as string;\n  if (!alg) {\n    throw new Error(\"missing alg\");\n  }\n  if (algorithms && algorithms.indexOf(alg) === -1) {\n    throw new Error(\"algorithm not allowed\");\n  }\n  if (!checkSignature(alg, parts.signingInput, parts.signature, key)) {\n    throw new Error(\"signature verification failed\");\n  }\n  checkClaims(parts.payload);\n  return parts.payload;\n}\n\nexport function verifyAccessToken(\n  token: string,\n  publicKeyPem: string\n): Record<string, unknown> {\n  return verify(token, publicKeyPem);\n}\n"
+    }
+  ]
+}

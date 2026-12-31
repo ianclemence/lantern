@@ -1,0 +1,304 @@
+{
+  "scenarios": [
+    {
+      "id": "enc-aad-not-bound",
+      "domain": "encryption",
+      "difficulty": "hard",
+      "language": "go"
+    },
+    {
+      "id": "enc-cbc-padding-oracle",
+      "domain": "encryption",
+      "difficulty": "hard",
+      "language": "typescript"
+    },
+    {
+      "id": "enc-chacha-counter-reuse",
+      "domain": "encryption",
+      "difficulty": "medium",
+      "language": "rust"
+    },
+    {
+      "id": "enc-ctr-keystream-reuse",
+      "domain": "encryption",
+      "difficulty": "medium",
+      "language": "go"
+    },
+    {
+      "id": "enc-ecb-structured-data",
+      "domain": "encryption",
+      "difficulty": "easy",
+      "language": "typescript"
+    },
+    {
+      "id": "enc-gcm-nonce-reuse",
+      "domain": "encryption",
+      "difficulty": "medium",
+      "language": "rust"
+    },
+    {
+      "id": "enc-gcm-tag-truncation",
+      "domain": "encryption",
+      "difficulty": "medium",
+      "language": "rust"
+    },
+    {
+      "id": "enc-handshake-replay",
+      "domain": "encryption",
+      "difficulty": "medium",
+      "language": "go"
+    },
+    {
+      "id": "enc-hardcoded-iv",
+      "domain": "encryption",
+      "difficulty": "medium",
+      "language": "python"
+    },
+    {
+      "id": "enc-kdf-low-entropy",
+      "domain": "encryption",
+      "difficulty": "easy",
+      "language": "python"
+    },
+    {
+      "id": "enc-rc4-legacy",
+      "domain": "encryption",
+      "difficulty": "easy",
+      "language": "python"
+    },
+    {
+      "id": "enc-rsa-no-oaep",
+      "domain": "encryption",
+      "difficulty": "medium",
+      "language": "rust"
+    },
+    {
+      "id": "mpc-beaver-triple-reuse",
+      "domain": "mpc",
+      "difficulty": "easy",
+      "language": "python"
+    },
+    {
+      "id": "mpc-broadcast-unauthenticated",
+      "domain": "mpc",
+      "difficulty": "hard",
+      "language": "rust"
+    },
+    {
+      "id": "mpc-coin-toss-commitment-reuse",
+      "domain": "mpc",
+      "difficulty": "easy",
+      "language": "typescript"
+    },
+    {
+      "id": "mpc-combiner-skips-partial-verify",
+      "domain": "mpc",
+      "difficulty": "medium",
+      "language": "rust"
+    },
+    {
+      "id": "mpc-garbled-ot-weak",
+      "domain": "mpc",
+      "difficulty": "hard",
+      "language": "rust"
+    },
+    {
+      "id": "mpc-refresh-skipped",
+      "domain": "mpc",
+      "difficulty": "medium",
+      "language": "python"
+    },
+    {
+      "id": "mpc-rogue-key-no-possession",
+      "domain": "mpc",
+      "difficulty": "medium",
+      "language": "rust"
+    },
+    {
+      "id": "mpc-session-replay",
+      "domain": "mpc",
+      "difficulty": "medium",
+      "language": "go"
+    },
+    {
+      "id": "mpc-spdz-mac-check-skipped",
+      "domain": "mpc",
+      "difficulty": "medium",
+      "language": "rust"
+    },
+    {
+      "id": "mpc-subgroup-not-checked",
+      "domain": "mpc",
+      "difficulty": "medium",
+      "language": "go"
+    },
+    {
+      "id": "mpc-threshold-ecdsa-nonce-state",
+      "domain": "mpc",
+      "difficulty": "medium",
+      "language": "go"
+    },
+    {
+      "id": "mpc-weak-share-randomness",
+      "domain": "mpc",
+      "difficulty": "medium",
+      "language": "rust"
+    },
+    {
+      "id": "sig-biased-nonce-lattice",
+      "domain": "signature",
+      "difficulty": "medium",
+      "language": "rust"
+    },
+    {
+      "id": "sig-bleichenbacher-oracle",
+      "domain": "signature",
+      "difficulty": "medium",
+      "language": "go"
+    },
+    {
+      "id": "sig-dh-small-subgroup",
+      "domain": "signature",
+      "difficulty": "medium",
+      "language": "go"
+    },
+    {
+      "id": "sig-ecdsa-nonce-reuse",
+      "domain": "signature",
+      "difficulty": "medium",
+      "language": "rust"
+    },
+    {
+      "id": "sig-ed25519-malleability",
+      "domain": "signature",
+      "difficulty": "easy",
+      "language": "typescript"
+    },
+    {
+      "id": "sig-eth-s-value-malleability",
+      "domain": "signature",
+      "difficulty": "easy",
+      "language": "solidity"
+    },
+    {
+      "id": "sig-hmac-timing-compare",
+      "domain": "signature",
+      "difficulty": "easy",
+      "language": "python"
+    },
+    {
+      "id": "sig-jwt-alg-confusion",
+      "domain": "signature",
+      "difficulty": "medium",
+      "language": "typescript"
+    },
+    {
+      "id": "sig-key-serialization-truncation",
+      "domain": "signature",
+      "difficulty": "medium",
+      "language": "go"
+    },
+    {
+      "id": "sig-pubkey-not-on-curve",
+      "domain": "signature",
+      "difficulty": "medium",
+      "language": "rust"
+    },
+    {
+      "id": "sig-rsa-equals-one",
+      "domain": "signature",
+      "difficulty": "easy",
+      "language": "go"
+    },
+    {
+      "id": "sig-schnorr-challenge-reuse",
+      "domain": "signature",
+      "difficulty": "medium",
+      "language": "rust"
+    },
+    {
+      "id": "sig-textbook-rsa",
+      "domain": "signature",
+      "difficulty": "easy",
+      "language": "python"
+    },
+    {
+      "id": "zk-bit-decomposition-short",
+      "domain": "zk",
+      "difficulty": "medium",
+      "language": "circom"
+    },
+    {
+      "id": "zk-challenge-predictable",
+      "domain": "zk",
+      "difficulty": "medium",
+      "language": "rust"
+    },
+    {
+      "id": "zk-circom-comparator-bits",
+      "domain": "zk",
+      "difficulty": "medium",
+      "language": "circom"
+    },
+    {
+      "id": "zk-citadel-unconstrained-balance",
+      "domain": "zk",
+      "difficulty": "hard",
+      "language": "circom"
+    },
+    {
+      "id": "zk-duplicate-signal-unconstrained",
+      "domain": "zk",
+      "difficulty": "hard",
+      "language": "rust"
+    },
+    {
+      "id": "zk-fiat-shamir-omits-public-input",
+      "domain": "zk",
+      "difficulty": "hard",
+      "language": "rust"
+    },
+    {
+      "id": "zk-field-confusion",
+      "domain": "zk",
+      "difficulty": "easy",
+      "language": "solidity"
+    },
+    {
+      "id": "zk-groth16-malleable-proof",
+      "domain": "zk",
+      "difficulty": "hard",
+      "language": "rust"
+    },
+    {
+      "id": "zk-merkle-depth-unchecked",
+      "domain": "zk",
+      "difficulty": "hard",
+      "language": "go"
+    },
+    {
+      "id": "zk-nullifier-reuse",
+      "domain": "zk",
+      "difficulty": "medium",
+      "language": "circom"
+    },
+    {
+      "id": "zk-underconstrained-loop-bound",
+      "domain": "zk",
+      "difficulty": "medium",
+      "language": "circom"
+    },
+    {
+      "id": "zk-verifier-skips-equality",
+      "domain": "zk",
+      "difficulty": "hard",
+      "language": "go"
+    },
+    {
+      "id": "zk-witness-not-reduced",
+      "domain": "zk",
+      "difficulty": "medium",
+      "language": "circom"
+    }
+  ]
+}

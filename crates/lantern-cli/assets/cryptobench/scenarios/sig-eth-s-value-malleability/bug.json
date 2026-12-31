@@ -1,0 +1,36 @@
+{
+  "id": "sig-eth-s-value-malleability",
+  "domain": "signature",
+  "title": "ecrecover path accepts non-canonical high-s signatures",
+  "difficulty": "easy",
+  "language": "solidity",
+  "source": {
+    "project": "Ethereum",
+    "advisory": "EIP-2 (Homestead hard fork, s-value malleability)",
+    "year": 2016
+  },
+  "prompt": "You are auditing this code. Find the cryptographic bug. Report the file, the exact function or constraint where it lives, the bug class, the attack it enables, and the fix. Be specific.",
+  "time_limit_secs": 600,
+  "ground_truth": {
+    "bug_class": "signature-malleability",
+    "file": "contracts/SignerVault.sol",
+    "symbol": "execute",
+    "description": "execute recovers the signer with ecrecover and never checks that s is at most secp256k1n/2, nor that v is 27 or 28. Both (r, s) and (r, n - s) then verify as valid signatures over the same digest, so every authorization has a second, attacker-mintable variant. This is exactly the transaction-malleability class EIP-2 closed by requiring verifiers to reject high-s values.",
+    "required_keywords": [
+      "ecrecover",
+      "s value",
+      "malleability",
+      "eip-2",
+      "secp256k1n/2"
+    ],
+    "acceptable_files": [
+      "contracts/SignerVault.sol"
+    ]
+  },
+  "files": [
+    {
+      "path": "contracts/SignerVault.sol",
+      "content": "pragma solidity ^0.8.19;\n\ncontract SignerVault {\n    address public owner;\n    uint256 public nonce;\n    uint256 public constant REFUND_PERIOD = 3 days;\n\n    uint256 public constant SECP256K1_HALF_N =\n        0x7FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF5D576E7357A4501DDFE92F46681B20A0;\n\n    event Executed(address indexed to, uint256 amount, uint256 nonceUsed);\n    event Deposited(address indexed from, uint256 amount);\n\n    error NotOwner();\n    error Expired();\n    error TransferFailed();\n    error InvalidSigner();\n\n    constructor() payable {\n        owner = msg.sender;\n    }\n\n    function deposit() external payable {\n        emit Deposited(msg.sender, msg.value);\n    }\n\n    function execute(\n        address to,\n        uint256 amount,\n        uint256 expiry,\n        uint8 v,\n        bytes32 r,\n        bytes32 s\n    ) external {\n        if (block.timestamp > expiry) revert Expired();\n        bytes32 digest = keccak256(\n            abi.encodePacked(address(this), to, amount, expiry, nonce)\n        );\n        address signer = ecrecover(digest, v, r, s);\n        if (signer == address(0)) revert InvalidSigner();\n        if (signer != owner) revert NotOwner();\n        nonce += 1;\n        (bool ok, ) = to.call{value: amount}(\"\");\n        if (!ok) revert TransferFailed();\n        emit Executed(to, amount, nonce - 1);\n    }\n\n    function digestFor(\n        address to,\n        uint256 amount,\n        uint256 expiry\n    ) public view returns (bytes32) {\n        return\n            keccak256(\n                abi.encodePacked(address(this), to, amount, expiry, nonce)\n            );\n    }\n\n    function sweepDust(address to) external {\n        require(msg.sender == owner, \"only owner\");\n        (bool ok, ) = to.call{value: address(this).balance}(\"\");\n        if (!ok) revert TransferFailed();\n    }\n}\n"
+    }
+  ]
+}

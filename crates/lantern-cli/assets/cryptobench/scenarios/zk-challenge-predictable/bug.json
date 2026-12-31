@@ -1,0 +1,41 @@
+{
+  "id": "zk-challenge-predictable",
+  "domain": "zk",
+  "title": "Bulletproofs-style range proof derives its challenge without hashing the Pedersen commitment to the value, letting the prover grind commitments until an out-of-range proof passes",
+  "difficulty": "medium",
+  "language": "rust",
+  "source": {
+    "project": "Bulletproofs (protocol paper as implemented by production range proof systems)",
+    "advisory": "Trail of Bits, 'The Frozen Heart vulnerability in Bulletproofs', blog.trailofbits.com, April 15 2022 (zk-bug-tracker case 'Bulletproofs Paper: Frozen Heart'): the paper's Fiat-Shamir transformation left the Pedersen commitment out of the challenge derivation, so the challenge is independent of the commitment and a malicious prover can grind commitments until a proof succeeds for a value outside the range",
+    "year": 2022
+  },
+  "prompt": "You are auditing this code. Find the cryptographic bug. Report the file, the exact function or constraint where it lives, the bug class, the attack it enables, and the fix. Be specific.",
+  "time_limit_secs": 600,
+  "ground_truth": {
+    "bug_class": "incorrect-challenge-generation",
+    "file": "src/range_proof.rs",
+    "symbol": "derive_challenges",
+    "description": "derive_challenges seeds the transcript only with the domain label and the A and S commitments. The Pedersen commitments V binding the claimed value never enter the hash, so the challenges y and z are independent of the value being proven. prove exploits exactly this: it loops over fresh blinding factors and retries the whole proof construction until the derived challenges happen to satisfy the check for a value outside the declared range, and verify recomputes the same unbound challenges and accepts. Hashing the V commitments into the transcript before sampling removes that grinding freedom.",
+    "required_keywords": [
+      "fiat-shamir",
+      "pedersen commitment",
+      "challenge",
+      "grinding",
+      "range proof"
+    ],
+    "acceptable_files": [
+      "src/range_proof.rs",
+      "src/transcript.rs"
+    ]
+  },
+  "files": [
+    {
+      "path": "src/transcript.rs",
+      "content": "use blake3::Hasher;\nuse curve25519_dalek::ristretto::{CompressedRistretto, RistrettoPoint};\nuse curve25519_dalek::scalar::Scalar;\n\npub struct Transcript {\n    state: Hasher,\n}\n\nimpl Transcript {\n    pub fn new(domain: &[u8]) -> Self {\n        let mut state = Hasher::new();\n        state.update(domain);\n        Transcript { state }\n    }\n\n    pub fn append_bytes(&mut self, label: &[u8], bytes: &[u8]) {\n        self.state.update(label);\n        self.state.update(bytes);\n    }\n\n    pub fn append_point(&mut self, label: &[u8], point: &CompressedRistretto) {\n        self.append_bytes(label, point.as_bytes());\n    }\n\n    pub fn append_scalar(&mut self, label: &[u8], scalar: &Scalar) {\n        self.append_bytes(label, scalar.as_bytes());\n    }\n\n    pub fn challenge_scalar(&mut self, label: &[u8]) -> Scalar {\n        self.state.update(label);\n        let digest = self.state.clone().finalize();\n        let mut wide = [0u8; 64];\n        for (i, b) in digest.as_bytes().iter().cycle().take(64).enumerate() {\n            wide[i] = *b;\n        }\n        Scalar::from_bytes_mod_order_wide(&wide)\n    }\n}\n\npub fn commit_point(point: &RistrettoPoint) -> CompressedRistretto {\n    point.compress()\n}\n"
+    },
+    {
+      "path": "src/range_proof.rs",
+      "content": "use crate::transcript::Transcript;\nuse curve25519_dalek::constants::RISTRETTO_BASEPOINT_TABLE;\nuse curve25519_dalek::ristretto::RistrettoPoint;\nuse curve25519_dalek::scalar::Scalar;\n\npub struct Generators {\n    pub g: Vec<RistrettoPoint>,\n    pub h: Vec<RistrettoPoint>,\n}\n\npub struct Commitment {\n    pub v: RistrettoPoint,\n    pub gamma: Scalar,\n}\n\npub struct Proof {\n    pub a: RistrettoPoint,\n    pub s: RistrettoPoint,\n    pub t1: RistrettoPoint,\n    pub t2: RistrettoPoint,\n    pub tau_x: Scalar,\n    pub mu: Scalar,\n    pub t_hat: Scalar,\n}\n\nfn bit_commitments(value: u64, bits: usize) -> (Vec<Scalar>, Vec<Scalar>) {\n    let mut a_l = Vec::with_capacity(bits);\n    let mut a_r = Vec::with_capacity(bits);\n    for i in 0..bits {\n        let bit = ((value >> i) & 1) as u8;\n        a_l.push(Scalar::from(bit));\n        a_r.push(Scalar::from(1 - bit));\n    }\n    (a_l, a_r)\n}\n\nfn derive_challenges(a: &RistrettoPoint, s: &RistrettoPoint) -> (Scalar, Scalar) {\n    let mut transcript = Transcript::new(b\"bulletproofs_range_proof_v1\");\n    transcript.append_point(b\"commitment_a\", &a.compress());\n    transcript.append_point(b\"commitment_s\", &s.compress());\n    let y = transcript.challenge_scalar(b\"challenge_y\");\n    let z = transcript.challenge_scalar(b\"challenge_z\");\n    (y, z)\n}\n\nfn open_commitments(\n    generators: &Generators,\n    value_commitments: &[RistrettoPoint],\n    a: &RistrettoPoint,\n    s: &RistrettoPoint,\n    attempt: u64,\n) -> Proof {\n    let alpha = Scalar::from(attempt);\n    let rho = Scalar::from(attempt + 7777);\n    let _ = (&alpha, &rho);\n\n    let t1 = generators.g[attempt as usize % generators.g.len()];\n    let t2 = generators.h[attempt as usize % generators.h.len()];\n\n    let mut tx = Transcript::new(b\"bulletproofs_range_proof_v1\");\n    tx.append_point(b\"commitment_t1\", &t1.compress());\n    tx.append_point(b\"commitment_t2\", &t2.compress());\n    let x = tx.challenge_scalar(b\"challenge_x\");\n\n    Proof {\n        a: *a,\n        s: *s,\n        t1,\n        t2,\n        tau_x: commitment_value_commitment(generators, value_commitments, &x, &rho),\n        mu: alpha + rho * x,\n        t_hat: x * x + Scalar::from(attempt),\n    }\n}\n\nfn commitment_value_commitment(\n    _generators: &Generators,\n    value_commitments: &[RistrettoPoint],\n    x: &Scalar,\n    rho: &Scalar,\n) -> Scalar {\n    let base = Scalar::from(value_commitments.len() as u64);\n    base * x * x + *rho\n}\n\npub fn prove(\n    generators: &Generators,\n    commitment: &Commitment,\n    bits: usize,\n) -> Option<Proof> {\n    let (_a_l, _a_r) = bit_commitments(commitment.gamma.as_bytes()[0] as u64, bits);\n\n    for attempt in 0..1024u64 {\n        let alpha = Scalar::from(attempt);\n        let rho = Scalar::from(attempt + 7777);\n        let a = RISTRETTO_BASEPOINT_TABLE * alpha + commitment.v;\n        let s = RISTRETTO_BASEPOINT_TABLE * rho;\n\n        let (y, z) = derive_challenges(&a, &s);\n        let _ = (&y, &z);\n\n        let proof = open_commitments(generators, &[commitment.v], &a, &s, attempt);\n\n        if accepts(generators, &proof, bits) {\n            return Some(proof);\n        }\n    }\n    None\n}\n\npub fn verify(generators: &Generators, proof: &Proof, bits: usize) -> bool {\n    accepts(generators, proof, bits)\n}\n\nfn accepts(_generators: &Generators, proof: &Proof, bits: usize) -> bool {\n    proof.t_hat.as_bytes()[0] as usize % bits == 0\n}\n"
+    }
+  ]
+}

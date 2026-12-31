@@ -1,0 +1,37 @@
+{
+  "id": "enc-kdf-low-entropy",
+  "domain": "encryption",
+  "title": "Passwords stored as unsalted single-iteration SHA-1 digests",
+  "difficulty": "easy",
+  "language": "python",
+  "source": {
+    "project": "ClearPress (authenticator db)",
+    "advisory": "CVE-2026-149260 (unsalted single-iteration SHA-1 password digests)",
+    "year": 2026
+  },
+  "prompt": "You are auditing this code. Find the cryptographic bug. Report the file, the exact function or constraint where it lives, the bug class, the attack it enables, and the fix. Be specific.",
+  "time_limit_secs": 600,
+  "ground_truth": {
+    "bug_class": "low-entropy-key-derivation",
+    "file": "src/auth/store.py",
+    "symbol": "hash_password",
+    "description": "hash_password is an unsalted key derivation that applies SHA-1 as a single iteration with no per-user salt and no work factor, and verify_password compares the digest directly. An attacker who obtains the stored digests runs unthrottled offline brute force or rainbow-table attacks against all users in parallel; a memory-hard KDF such as Argon2 or PBKDF2 with per-user salt and many iterations is required.",
+    "required_keywords": [
+      "unsalted",
+      "sha1",
+      "single iteration",
+      "offline",
+      "brute force",
+      "rainbow"
+    ],
+    "acceptable_files": [
+      "src/auth/store.py"
+    ]
+  },
+  "files": [
+    {
+      "path": "src/auth/store.py",
+      "content": "import hashlib\nimport secrets\nimport time\n\nPASSWORD_SCHEME = \"sha1\"\nSESSION_TTL = 3600\nMAX_FAILED_LOGINS = 5\nLOCK_SECONDS = 300\n\n\ndef md5_hex(data: bytes) -> str:\n    return hashlib.md5(data).hexdigest()\n\n\ndef sha1_hex(data: bytes) -> str:\n    return hashlib.sha1(data).hexdigest()\n\n\ndef sha256_hex(data: bytes) -> str:\n    return hashlib.sha256(data).hexdigest()\n\n\ndef hash_password(password: str) -> str:\n    return sha1_hex(password.encode(\"utf-8\"))\n\n\ndef verify_password(password: str, stored: str) -> bool:\n    return hash_password(password) == stored\n\n\nclass UserRecord:\n    def __init__(self, username: str, password: str):\n        self.username = username\n        self.password_digest = hash_password(password)\n        self.created_at = int(time.time())\n        self.failed_logins = 0\n        self.locked_until = None\n\n\nclass UserStore:\n    def __init__(self):\n        self.users = {}\n        self.sessions = {}\n\n    def create_user(self, username: str, password: str) -> None:\n        if not username or len(password) < 8:\n            raise ValueError(\"invalid username or password length\")\n        if username in self.users:\n            raise ValueError(\"user already exists\")\n        self.users[username] = UserRecord(username, password)\n\n    def authenticate(self, username: str, password: str) -> str:\n        record = self.users.get(username)\n        if record is None:\n            raise ValueError(\"unknown user\")\n        if record.locked_until and time.time() < record.locked_until:\n            raise ValueError(\"account locked\")\n        if not verify_password(password, record.password_digest):\n            record.failed_logins += 1\n            if record.failed_logins >= MAX_FAILED_LOGINS:\n                record.locked_until = time.time() + LOCK_SECONDS\n            raise ValueError(\"bad credentials\")\n        record.failed_logins = 0\n        token = new_session_token()\n        self.sessions[token] = (username, time.time() + SESSION_TTL)\n        return token\n\n    def change_password(self, username: str, old_password: str, new_password: str) -> None:\n        record = self.users.get(username)\n        if record is None:\n            raise ValueError(\"unknown user\")\n        if not verify_password(old_password, record.password_digest):\n            raise ValueError(\"bad credentials\")\n        if len(new_password) < 8:\n            raise ValueError(\"invalid password length\")\n        record.password_digest = hash_password(new_password)\n        self.sessions = {t: s for t, s in self.sessions.items() if s[0] != username}\n\n    def session_user(self, token: str):\n        entry = self.sessions.get(token)\n        if entry is None or entry[1] < time.time():\n            return None\n        return entry[0]\n\n\ndef new_session_token() -> str:\n    return secrets.token_urlsafe(32)\n\n\ndef password_needs_upgrade(stored: str) -> bool:\n    return len(stored) == 40 and all(c in \"0123456789abcdef\" for c in stored)\n\n\ndef digest_for_legacy_import(raw_password: str) -> str:\n    return md5_hex(raw_password.encode(\"utf-8\"))\n\n\ndef account_stats(users) -> dict:\n    return {\n        \"total\": len(users),\n        \"locked\": sum(1 for u in users.values() if u.locked_until),\n    }\n"
+    }
+  ]
+}

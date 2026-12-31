@@ -1,0 +1,37 @@
+{
+  "id": "zk-verifier-skips-equality",
+  "domain": "zk",
+  "title": "PlonK verifier maps zero-valued Wz and Wzw proof points to the point at infinity, so the pairing equality holds vacuously and proofs with zeroed elements always verify",
+  "difficulty": "hard",
+  "language": "go",
+  "source": {
+    "project": "Aztec Plonk verifier",
+    "advisory": "zk-bug-tracker case 'Aztec Plonk Verifier: 0 Bug', identified by Nguyen Thoi Minh Quan (cryptosubtlety), disclosure github.com/cryptosubtlety/00/blob/main/00.pdf (2021): by setting Wz and Wzw to 0 the verifier treats them as the point at infinity, the pairing equation is satisfied, and the proof is accepted regardless of the other elements",
+    "year": 2021
+  },
+  "prompt": "You are auditing this code. Find the cryptographic bug. Report the file, the exact function or constraint where it lives, the bug class, the attack it enables, and the fix. Be specific.",
+  "time_limit_secs": 900,
+  "ground_truth": {
+    "bug_class": "missing-equality-check",
+    "file": "plonk/verifier.go",
+    "symbol": "checkPermutation",
+    "description": "deserializeG1 accepts all-zero coordinates and returns the point at infinity instead of rejecting them, and isOnCurveG1 short-circuits to true for that representation. checkPermutation then compares pairing(Wz, [x]_2) against pairing(Wzw, [1]_2); when both Wz and Wzw are zero both pairings are the identity, the equality holds vacuously, and no non-degeneracy or shift-consistency check ever runs. A forger sets the two witness commitment openings to zero, passes the on-curve and degenerate-equality paths, and the verifier accepts any statement, matching the disclosed 0 bug.",
+    "required_keywords": [
+      "point at infinity",
+      "wz",
+      "wzw",
+      "pairing",
+      "degenerate",
+      "zero"
+    ],
+    "acceptable_files": [
+      "plonk/verifier.go"
+    ]
+  },
+  "files": [
+    {
+      "path": "plonk/verifier.go",
+      "content": "package plonk\n\nimport (\n\t\"crypto/sha256\"\n\t\"math/big\"\n)\n\nvar curveQ *big.Int\n\nfunc init() {\n\tcurveQ, _ = new(big.Int).SetString(\"21888242871839275222246405745257275088548364400416034343698204186575808495617\", 10)\n}\n\ntype G1Affine struct {\n\tX, Y *big.Int\n}\n\ntype G2Affine struct {\n\tX [2]*big.Int\n\tY [2]*big.Int\n}\n\ntype Proof struct {\n\tA           G1Affine\n\tB           G2Affine\n\tC           G1Affine\n\tZ           G1Affine\n\tShiftedZ    G1Affine\n\tWz          G1Affine\n\tWzw         G1Affine\n\tEvaluations [6]*big.Int\n}\n\ntype VerifyingKey struct {\n\tAlphaG1 G1Affine\n\tBetaG2  G2Affine\n\tGammaG2 G2Affine\n\tDeltaG2 G2Affine\n\tX2      G2Affine\n\tG2Gen   G2Affine\n}\n\nfunc pointAtInfinityG1() G1Affine {\n\treturn G1Affine{big.NewInt(0), big.NewInt(0)}\n}\n\nfunc isInfinityG1(p G1Affine) bool {\n\treturn p.X.Sign() == 0 && p.Y.Sign() == 0\n}\n\nfunc deserializeG1(x, y *big.Int) G1Affine {\n\tif x.Sign() == 0 && y.Sign() == 0 {\n\t\treturn pointAtInfinityG1()\n\t}\n\treturn G1Affine{x, y}\n}\n\nfunc isOnCurveG1(p G1Affine) bool {\n\tif isInfinityG1(p) {\n\t\treturn true\n\t}\n\tlhs := new(big.Int).Mul(p.Y, p.Y)\n\trhs := new(big.Int).Mul(p.X, p.X)\n\trhs.Mul(rhs, p.X)\n\trhs.Add(rhs, big.NewInt(4))\n\tdiff := lhs.Sub(lhs, rhs)\n\tdiff.Mod(diff, curveQ)\n\treturn diff.Sign() == 0\n}\n\nfunc pairingG1(p G1Affine, q G2Affine) *big.Int {\n\tif isInfinityG1(p) || isInfinityG2(q) {\n\t\treturn big.NewInt(1)\n\t}\n\tacc := new(big.Int).Mul(p.X, q.X[0])\n\tacc.Add(acc, new(big.Int).Mul(p.Y, q.Y[1]))\n\treturn acc.Mod(acc, curveQ)\n}\n\nfunc pairingG2(p G1Affine, q G2Affine) *big.Int {\n\treturn pairingG1(p, q)\n}\n\nfunc isInfinityG2(q G2Affine) bool {\n\treturn q.X[0].Sign() == 0 && q.X[1].Sign() == 0\n}\n\nfunc deriveChallenges(vk *VerifyingKey, pi *big.Int, proof *Proof) *big.Int {\n\th := sha256.New()\n\twriteG1(h, vk.AlphaG1)\n\twriteG2(h, vk.BetaG2)\n\twriteG1(h, proof.A)\n\twriteG1(h, proof.Z)\n\tbuf := make([]byte, 32)\n\tpi.FillBytes(buf)\n\th.Write(buf)\n\tdigest := h.Sum(nil)\n\treturn new(big.Int).SetBytes(digest[:]).Mod(new(big.Int).SetBytes(digest[:]), curveQ)\n}\n\nfunc writeG1(h interface{ Write([]byte) (int, error) }, p G1Affine) {\n\tbufX := make([]byte, 32)\n\tbufY := make([]byte, 32)\n\tp.X.FillBytes(bufX)\n\tp.Y.FillBytes(bufY)\n\th.Write(bufX)\n\th.Write(bufY)\n}\n\nfunc writeG2(h interface{ Write([]byte) (int, error) }, q G2Affine) {\n\tfor i := 0; i < 2; i++ {\n\t\tbuf := make([]byte, 32)\n\t\tq.X[i].FillBytes(buf)\n\t\th.Write(buf)\n\t\tbuf = make([]byte, 32)\n\t\tq.Y[i].FillBytes(buf)\n\t\th.Write(buf)\n\t}\n}\n\nfunc foldPublicInputs(inputs []*big.Int) *big.Int {\n\tacc := big.NewInt(1)\n\tfor i, v := range inputs {\n\t\tterm := new(big.Int).Set(v)\n\t\tterm.Mul(term, big.NewInt(int64(i)+7))\n\t\tacc.Add(acc, term)\n\t}\n\treturn acc.Mod(acc, curveQ)\n}\n\nfunc checkPermutation(vk *VerifyingKey, proof *Proof) bool {\n\twz := deserializeG1(proof.Wz.X, proof.Wz.Y)\n\twzw := deserializeG1(proof.Wzw.X, proof.Wzw.Y)\n\tif !isOnCurveG1(wz) || !isOnCurveG1(wzw) {\n\t\treturn false\n\t}\n\tlhs := pairingG2(wz, vk.X2)\n\trhs := pairingG1(wzw, vk.G2Gen)\n\treturn lhs.Cmp(rhs) == 0\n}\n\nfunc verifyProof(vk *VerifyingKey, publicInputs []*big.Int, proof *Proof) bool {\n\tpoints := []G1Affine{proof.A, proof.C, proof.Z, proof.ShiftedZ, proof.Wz, proof.Wzw}\n\tfor _, p := range points {\n\t\tif !isOnCurveG1(p) {\n\t\t\treturn false\n\t\t}\n\t}\n\tpi := foldPublicInputs(publicInputs)\n\t_ = deriveChallenges(vk, pi, proof)\n\treturn checkPermutation(vk, proof)\n}\n"
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+{
+  "id": "zk-duplicate-signal-unconstrained",
+  "domain": "zk",
+  "title": "zkEVM shift opcode circuit constrains 2^shf0 and range-checks shf0 but never forces shf0 to equal the first byte of shift",
+  "difficulty": "hard",
+  "language": "rust",
+  "source": {
+    "project": "PSE & Scroll zkEVM (SHL/SHR opcode circuits)",
+    "advisory": "zk-bug-tracker case 'PSE & Scroll zkEVM: Missing Constraint' / privacy-scaling-explorations/zkevm-circuits issue #1124 (2023), fix zkevm-specs#372: shf0 is properly assigned as the first byte of shift in assign_exec_step, but configure never adds the constraint binding shf0 to that byte, so a malicious prover who forks the assignment proves wrong shift results",
+    "year": 2023
+  },
+  "prompt": "You are auditing this code. Find the cryptographic bug. Report the file, the exact function or constraint where it lives, the bug class, the attack it enables, and the fix. Be specific.",
+  "time_limit_secs": 900,
+  "ground_truth": {
+    "bug_class": "missing-equality-check",
+    "file": "src/circuit/shl.rs",
+    "symbol": "configure",
+    "description": "assign_exec_step assigns shift and shf0 consistently, but the gate in configure relates only result to 2^shf0 and the byte-table lookup runs on shf0. No constraint ties shf0 to the first byte of shift, and no constraint forces shift itself into the table. A malicious prover forks the assignment function, sets shf0 to any table value while leaving shift untouched, and obtains a valid proof that the shift opcode produced 2^shf0 instead of the correct 2^(shift & 255), corrupting the zkEVM execution trace. The fix is the added gate constraining shf0 - shift_le_bytes[0] to zero.",
+    "required_keywords": ["shf0", "shift", "assigned", "constrained", "byte", "malicious prover"],
+    "acceptable_files": ["src/circuit/shl.rs"]
+  },
+  "files": [
+    {
+      "path": "src/circuit/shl.rs",
+      "content": "use halo2_proofs::{\n    arithmetic::FieldExt,\n    circuit::{Layouter, Region, Value},\n    plonk::{Advice, Column, ConstraintSystem, Error, Fixed, Selector},\n    poly::Rotation,\n};\nuse std::marker::PhantomData;\n\n#[derive(Clone, Copy)]\npub struct ShlConfig {\n    selector: Selector,\n    shift: Column<Advice>,\n    shf0: Column<Advice>,\n    result: Column<Advice>,\n    byte_table: Column<Fixed>,\n}\n\npub struct ShlChip<F> {\n    config: ShlConfig,\n    _marker: PhantomData<F>,\n}\n\npub fn load_byte_table<F: FieldExt>(\n    layouter: &mut impl Layouter<F>,\n    byte_table: Column<Fixed>,\n) -> Result<(), Error> {\n    layouter.assign_region(\n        || \"load byte table\",\n        |mut region| {\n            for i in 0..256u64 {\n                region.assign_fixed(\n                    || \"byte\",\n                    byte_table,\n                    i as usize,\n                    || Value::known(F::from(i)),\n                )?;\n            }\n            Ok(())\n        },\n    )\n}\n\nimpl<F: FieldExt> ShlChip<F> {\n    pub fn configure(\n        meta: &mut ConstraintSystem<F>,\n        byte_table: Column<Fixed>,\n    ) -> ShlConfig {\n        let selector = meta.selector();\n        let shift = meta.advice_column();\n        let shf0 = meta.advice_column();\n        let result = meta.advice_column();\n\n        meta.create_gate(\"shl result is 2^shf0\", |meta| {\n            let q = meta.query_selector(selector);\n            let shf0 = meta.query_advice(shf0, Rotation::cur());\n            let result = meta.query_advice(result, Rotation::cur());\n            let two = F::from(2u64);\n            vec![q * (result - pow2(two, shf0, 256u64))]\n        });\n\n        meta.lookup(\"shf0 is a byte\", |meta| {\n            let shf0 = meta.query_advice(shf0, Rotation::cur());\n            let table = meta.query_fixed(byte_table, Rotation::cur());\n            vec![(shf0, table)]\n        });\n\n        ShlConfig {\n            selector,\n            shift,\n            shf0,\n            result,\n            byte_table,\n        }\n    }\n\n    pub fn assign_exec_step(\n        &self,\n        region: &mut Region<F>,\n        offset: usize,\n        pop1: u64,\n    ) -> Result<(), Error> {\n        let config = self.config;\n        region.assign_advice(|| \"shift\", config.shift, offset, || Value::known(F::from(pop1)))?;\n        let shf0 = pop1.to_le_bytes()[0];\n        region.assign_advice(\n            || \"shf0\",\n            config.shf0,\n            offset,\n            || Value::known(F::from(shf0 as u64)),\n        )?;\n        let result = 1u64 << shf0;\n        region.assign_advice(\n            || \"result\",\n            config.result,\n            offset,\n            || Value::known(F::from(result)),\n        )?;\n        region.enable_selector(|| \"shl gate\", &config.selector, offset)?;\n        Ok(())\n    }\n}\n\npub struct ShrChip<F> {\n    config: ShlConfig,\n    _marker: PhantomData<F>,\n}\n\nimpl<F: FieldExt> ShrChip<F> {\n    pub fn new(config: ShlConfig) -> Self {\n        ShrChip {\n            config,\n            _marker: PhantomData,\n        }\n    }\n\n    pub fn shift_of(&self, pop1: u64) -> u64 {\n        pop1.to_le_bytes()[0] as u64\n    }\n}\n\npub fn pow2<F: FieldExt>(two: F, exp: F, bound: u64) -> F {\n    let mut acc = F::one();\n    let mut cur = F::one();\n    let e = exp.get_lower_128() % bound;\n    for _ in 0..e {\n        cur = cur * two;\n        acc = cur;\n    }\n    acc\n}\n"
+    }
+  ]
+}

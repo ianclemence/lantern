@@ -1,0 +1,37 @@
+{
+  "id": "mpc-weak-share-randomness",
+  "domain": "mpc",
+  "title": "Input masks under-randomized for 1-bit share types in randomize_blocks",
+  "difficulty": "medium",
+  "language": "rust",
+  "source": {
+    "project": "data61/MP-SPDZ",
+    "advisory": "MP-SPDZ commit 99c5efc - BitVector::randomize_blocks insufficient entropy for 1-bit share types (FKOS15)",
+    "year": 2021
+  },
+  "prompt": "You are auditing this code. Find the cryptographic bug. Report the file, the exact function or constraint where it lives, the bug class, the attack it enables, and the fix. Be specific.",
+  "time_limit_secs": 600,
+  "ground_truth": {
+    "bug_class": "weak-share-randomness",
+    "file": "src/utils/bitvec.rs",
+    "symbol": "BitVector::randomize_blocks",
+    "description": "randomize_blocks::<BitShare> randomizes one block per byte, but BitShare::randomize only sets a single fresh bit (g.next_byte() & 1) in each byte, while sample_input_mask reads all 8 bits of every byte back as mask entropy. Seven of every eight mask bits are constant zero, so the party's authenticated random inputs and sacrifice values carry far below the intended statistical security parameter and an adversary predicts most mask bits.",
+    "required_keywords": [
+      "randomize_blocks",
+      "entropy",
+      "statistical security parameter",
+      "1-bit",
+      "biased",
+      "mask"
+    ],
+    "acceptable_files": [
+      "src/utils/bitvec.rs"
+    ]
+  },
+  "files": [
+    {
+      "path": "src/utils/bitvec.rs",
+      "content": "pub struct Prng {\n    seed: u64,\n}\n\nimpl Prng {\n    pub fn new(seed: u64) -> Prng {\n        Prng { seed }\n    }\n\n    pub fn next_byte(&mut self) -> u8 {\n        self.seed = self\n            .seed\n            .wrapping_mul(6364136223846793005)\n            .wrapping_add(1442695040888963407);\n        (self.seed >> 33) as u8\n    }\n\n    pub fn fill(&mut self, buf: &mut [u8]) {\n        for b in buf.iter_mut() {\n            *b = self.next_byte();\n        }\n    }\n}\n\npub trait ShareType {\n    const SIZE: usize;\n    fn randomize(&mut self, g: &mut Prng);\n    fn to_bytes(&self) -> Vec<u8>;\n}\n\npub struct BytesShare {\n    pub data: [u8; 16],\n}\n\nimpl ShareType for BytesShare {\n    const SIZE: usize = 16;\n\n    fn randomize(&mut self, g: &mut Prng) {\n        g.fill(&mut self.data);\n    }\n\n    fn to_bytes(&self) -> Vec<u8> {\n        self.data.to_vec()\n    }\n}\n\npub struct BitShare {\n    pub byte: u8,\n}\n\nimpl ShareType for BitShare {\n    const SIZE: usize = 1;\n\n    fn randomize(&mut self, g: &mut Prng) {\n        self.byte = g.next_byte() & 1;\n    }\n\n    fn to_bytes(&self) -> Vec<u8> {\n        vec![self.byte]\n    }\n}\n\npub struct BitVector {\n    pub bytes: Vec<u8>,\n}\n\nimpl BitVector {\n    pub fn new(num_bytes: usize) -> BitVector {\n        BitVector {\n            bytes: vec![0u8; num_bytes],\n        }\n    }\n\n    pub fn randomize(&mut self, g: &mut Prng) {\n        g.fill(&mut self.bytes);\n    }\n\n    pub fn randomize_blocks<T: ShareType + Default>(&mut self, g: &mut Prng) {\n        let size = T::SIZE;\n        if size == 0 || self.bytes.len() < size {\n            return;\n        }\n        let count = self.bytes.len() / size;\n        for i in 0..count {\n            let mut tmp = T::default();\n            tmp.randomize(g);\n            let raw = tmp.to_bytes();\n            self.bytes[i * size..(i + 1) * size].copy_from_slice(&raw[..size]);\n        }\n    }\n\n    pub fn get(&self, index: usize) -> bool {\n        (self.bytes[index / 8] >> (index % 8)) & 1 == 1\n    }\n\n    pub fn set(&mut self, index: usize, value: bool) {\n        if value {\n            self.bytes[index / 8] |= 1 << (index % 8);\n        } else {\n            self.bytes[index / 8] &= !(1 << (index % 8));\n        }\n    }\n}\n\npub fn sample_input_mask<T: ShareType + Default>(g: &mut Prng, num_bytes: usize) -> Vec<bool> {\n    let mut blocks = BitVector::new(num_bytes);\n    blocks.randomize_blocks::<T>(g);\n    let mut bits = Vec::with_capacity(num_bytes * 8);\n    for i in 0..num_bytes * 8 {\n        bits.push(blocks.get(i));\n    }\n    bits\n}\n"
+    }
+  ]
+}

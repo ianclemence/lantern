@@ -1,0 +1,37 @@
+{
+  "id": "enc-chacha-counter-reuse",
+  "domain": "encryption",
+  "title": "ChaCha20 block counter wraps silently, reusing keystream on overlong messages",
+  "difficulty": "medium",
+  "language": "rust",
+  "source": {
+    "project": "Mbed TLS",
+    "advisory": "Mbed TLS security advisory 2026-07 (ChaCha20 counter overflow, keystream reuse)",
+    "year": 2026
+  },
+  "prompt": "You are auditing this code. Find the cryptographic bug. Report the file, the exact function or constraint where it lives, the bug class, the attack it enables, and the fix. Be specific.",
+  "time_limit_secs": 600,
+  "ground_truth": {
+    "bug_class": "counter-reuse",
+    "file": "src/chacha20.rs",
+    "symbol": "next_block",
+    "description": "ChaCha20Stream::next_block increments the 32-bit block counter with wrapping_add, so a counter overflow after 2^32 blocks under one key and nonce lets the counter pass through its starting value again and the keystream repeats. This keystream reuse exposes plaintext XORs and breaks the Poly1305 construction; the fixed library fails when an operation would wrap the counter.",
+    "required_keywords": [
+      "counter overflow",
+      "keystream reuse",
+      "block counter",
+      "chacha20",
+      "wrap",
+      "poly1305"
+    ],
+    "acceptable_files": [
+      "src/chacha20.rs"
+    ]
+  },
+  "files": [
+    {
+      "path": "src/chacha20.rs",
+      "content": "use std::time::{SystemTime, UNIX_EPOCH};\n\npub const BLOCK_LEN: usize = 64;\npub const KEY_LEN: usize = 32;\npub const NONCE_LEN: usize = 12;\npub const TAG_LEN: usize = 16;\n\npub struct ChaCha20Stream {\n    key: [u32; 8],\n    nonce: [u32; 3],\n    counter: u32,\n}\n\nimpl ChaCha20Stream {\n    pub fn new(key: &[u8; KEY_LEN], counter: u32, nonce: &[u8; NONCE_LEN]) -> Self {\n        let mut key_words = [0u32; 8];\n        for (i, word) in key_words.iter_mut().enumerate() {\n            *word = u32::from_le_bytes([\n                key[i * 4],\n                key[i * 4 + 1],\n                key[i * 4 + 2],\n                key[i * 4 + 3],\n            ]);\n        }\n        let mut nonce_words = [0u32; 3];\n        for (i, word) in nonce_words.iter_mut().enumerate() {\n            *word = u32::from_le_bytes([\n                nonce[i * 4],\n                nonce[i * 4 + 1],\n                nonce[i * 4 + 2],\n                nonce[i * 4 + 3],\n            ]);\n        }\n        ChaCha20Stream { key: key_words, nonce: nonce_words, counter }\n    }\n\n    fn block(&self) -> [u8; BLOCK_LEN] {\n        let mut state = [0u32; 16];\n        state[0..4].copy_from_slice(&[0x61707865, 0x3320646e, 0x79622d32, 0x6b206574]);\n        state[4..12].copy_from_slice(&self.key);\n        state[12] = self.counter;\n        state[13..16].copy_from_slice(&self.nonce);\n        let mut working = state;\n        for _ in 0..10 {\n            quarter_round(&mut working, 0, 4, 8, 12);\n            quarter_round(&mut working, 1, 5, 9, 13);\n            quarter_round(&mut working, 2, 6, 10, 14);\n            quarter_round(&mut working, 3, 7, 11, 15);\n            quarter_round(&mut working, 0, 5, 10, 15);\n            quarter_round(&mut working, 1, 6, 11, 12);\n            quarter_round(&mut working, 2, 7, 8, 13);\n            quarter_round(&mut working, 3, 4, 9, 14);\n        }\n        let mut out = [0u8; BLOCK_LEN];\n        for i in 0..16 {\n            let mixed = working[i].wrapping_add(state[i]);\n            out[i * 4..i * 4 + 4].copy_from_slice(&mixed.to_le_bytes());\n        }\n        out\n    }\n\n    fn next_block(&mut self) -> [u8; BLOCK_LEN] {\n        let out = self.block();\n        self.counter = self.counter.wrapping_add(1);\n        out\n    }\n\n    pub fn apply_keystream(&mut self, data: &mut [u8]) {\n        for chunk in data.chunks_mut(BLOCK_LEN) {\n            let keystream = self.next_block();\n            for (byte, k) in chunk.iter_mut().zip(keystream.iter()) {\n                *byte ^= *k;\n            }\n        }\n    }\n}\n\nfn quarter_round(state: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize) {\n    state[a] = state[a].wrapping_add(state[b]);\n    state[d] ^= state[a];\n    state[d] = state[d].rotate_left(16);\n    state[c] = state[c].wrapping_add(state[d]);\n    state[b] ^= state[c];\n    state[b] = state[b].rotate_left(12);\n    state[a] = state[a].wrapping_add(state[b]);\n    state[d] ^= state[a];\n    state[d] = state[d].rotate_left(8);\n    state[c] = state[c].wrapping_add(state[d]);\n    state[b] ^= state[c];\n    state[b] = state[b].rotate_left(7);\n}\n\npub struct AeadStream;\n\nimpl AeadStream {\n    pub fn seal(key: &[u8; KEY_LEN], nonce: &[u8; NONCE_LEN], aad: &[u8], plaintext: &[u8]) -> (Vec<u8>, [u8; TAG_LEN]) {\n        let mut stream = ChaCha20Stream::new(key, 1, nonce);\n        let poly_key_block = stream.next_block();\n        let mut ciphertext = plaintext.to_vec();\n        stream.apply_keystream(&mut ciphertext);\n        let tag = poly1305_tag(&poly_key_block[..32], aad, &ciphertext);\n        (ciphertext, tag)\n    }\n\n    pub fn open(key: &[u8; KEY_LEN], nonce: &[u8; NONCE_LEN], aad: &[u8], ciphertext: &[u8], tag: &[u8; TAG_LEN]) -> Option<Vec<u8>> {\n        let mut stream = ChaCha20Stream::new(key, 1, nonce);\n        let poly_key_block = stream.next_block();\n        let expected = poly1305_tag(&poly_key_block[..32], aad, ciphertext);\n        if !constant_time_eq(&expected, tag) {\n            return None;\n        }\n        let mut plaintext = ciphertext.to_vec();\n        stream.apply_keystream(&mut plaintext);\n        Some(plaintext)\n    }\n}\n\nfn poly1305_tag(key: &[u8], aad: &[u8], ciphertext: &[u8]) -> [u8; TAG_LEN] {\n    let r = clamp_r(u128::from_le_bytes(pad16(&key[0..16])));\n    let s = u128::from_le_bytes(pad16(&key[16..32]));\n    let p = (u128::from(1u64) << 130) - 5;\n    let mut acc: u128 = 0;\n    for data in [aad, ciphertext] {\n        for chunk in data.chunks(16) {\n            let mut block = [0u8; 16];\n            block[..chunk.len()].copy_from_slice(chunk);\n            block[chunk.len()] = 1;\n            acc = ((acc + u128::from_le_bytes(block)) * r) % p;\n        }\n    }\n    acc = acc.wrapping_add(s);\n    let mut tag = [0u8; TAG_LEN];\n    tag.copy_from_slice(&acc.to_le_bytes());\n    tag\n}\n\nfn pad16(data: &[u8]) -> [u8; 16] {\n    let mut block = [0u8; 16];\n    block[..data.len()].copy_from_slice(data);\n    block\n}\n\nfn clamp_r(r: u128) -> u128 {\n    r & 0x0ffffffc0ffffffc0ffffffc0fffffff\n}\n\nfn constant_time_eq(a: &[u8; TAG_LEN], b: &[u8; TAG_LEN]) -> bool {\n    let mut diff = 0u8;\n    for i in 0..TAG_LEN {\n        diff |= a[i] ^ b[i];\n    }\n    diff == 0\n}\n\npub fn unix_timestamp() -> u64 {\n    SystemTime::now()\n        .duration_since(UNIX_EPOCH)\n        .map(|d| d.as_secs())\n        .unwrap_or(0)\n}\n"
+    }
+  ]
+}

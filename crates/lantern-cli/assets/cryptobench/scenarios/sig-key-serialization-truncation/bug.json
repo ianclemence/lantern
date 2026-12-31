@@ -1,0 +1,37 @@
+{
+  "id": "sig-key-serialization-truncation",
+  "domain": "signature",
+  "title": "DER long-form length truncated to 32 bits when parsing keys",
+  "difficulty": "medium",
+  "language": "go",
+  "source": {
+    "project": "OpenSSL",
+    "advisory": "CVE-2012-2110",
+    "year": 2012
+  },
+  "prompt": "You are auditing this code. Find the cryptographic bug. Report the file, the exact function or constraint where it lives, the bug class, the attack it enables, and the fix. Be specific.",
+  "time_limit_secs": 600,
+  "ground_truth": {
+    "bug_class": "key-serialization-truncation",
+    "file": "internal/asn1/der.go",
+    "symbol": "readLength",
+    "description": "readLength accumulates up to eight length bytes into a uint64 and then silently truncates the value to 32 bits before returning it, so a crafted DER header with a length above 2^32 parses as a small one. Element boundaries computed from the truncated length mis-slice the buffer and leftover point or signature bytes are reinterpreted as further ASN.1 structures, the integer-misinterpretation flaw in asn1_d2i_read_bio reported as CVE-2012-2110.",
+    "required_keywords": [
+      "der",
+      "length",
+      "integer truncation",
+      "asn.1",
+      "buffer overflow",
+      "crafted"
+    ],
+    "acceptable_files": [
+      "internal/asn1/der.go"
+    ]
+  },
+  "files": [
+    {
+      "path": "internal/asn1/der.go",
+      "content": "package asn1\n\nimport (\n\t\"errors\"\n\t\"fmt\"\n\t\"math/big\"\n)\n\nvar (\n\tErrTruncated         = errors.New(\"asn1: truncated data\")\n\tErrLongLength        = errors.New(\"asn1: long-form length too large\")\n\tErrUnexpectedTag     = errors.New(\"asn1: unexpected tag\")\n\tErrBadBitString      = errors.New(\"asn1: bit string has unused bits\")\n\tErrBadPoint          = errors.New(\"asn1: malformed ec point\")\n\tErrUnknownOID        = errors.New(\"asn1: unknown algorithm oid\")\n\tErrUnsupportedFormat = errors.New(\"asn1: unsupported point format\")\n)\n\nconst (\n\ttagSequence = 0x30\n\ttagBitString = 0x03\n\ttagOID      = 0x06\n)\n\ntype Element struct {\n\tTag     byte\n\tContent []byte\n}\n\nfunc readLength(data []byte, off int) (int, int, error) {\n\tif off >= len(data) {\n\t\treturn 0, 0, ErrTruncated\n\t}\n\tb := data[off]\n\toff++\n\tif b < 0x80 {\n\t\treturn int(b), off, nil\n\t}\n\tn := int(b & 0x7f)\n\tif n == 0 || n > 8 {\n\t\treturn 0, 0, ErrLongLength\n\t}\n\tif off+n > len(data) {\n\t\treturn 0, 0, ErrTruncated\n\t}\n\tvar raw uint64\n\tfor i := 0; i < n; i++ {\n\t\traw = raw<<8 | uint64(data[off+i])\n\t}\n\toff += n\n\treturn int(uint32(raw)), off, nil\n}\n\nfunc readElement(data []byte, off int, want byte) (Element, int, error) {\n\tif off >= len(data) {\n\t\treturn Element{}, 0, ErrTruncated\n\t}\n\ttag := data[off]\n\tlength, next, err := readLength(data, off+1)\n\tif err != nil {\n\t\treturn Element{}, 0, err\n\t}\n\tif next+length > len(data) {\n\t\treturn Element{}, 0, ErrTruncated\n\t}\n\tif tag != want {\n\t\treturn Element{}, 0, ErrUnexpectedTag\n\t}\n\tcontent := data[next : next+length]\n\treturn Element{Tag: tag, Content: content}, next + length, nil\n}\n\nfunc parseSubjectPublicKeyInfo(data []byte) ([]byte, string, error) {\n\tspk, _, err := readElement(data, 0, tagSequence)\n\tif err != nil {\n\t\treturn nil, \"\", err\n\t}\n\talg, algEnd, err := readElement(spk.Content, 0, tagSequence)\n\tif err != nil {\n\t\treturn nil, \"\", err\n\t}\n\toidName, err := parseAlgorithmIdentifier(alg)\n\tif err != nil {\n\t\treturn nil, \"\", err\n\t}\n\tkeyBits, _, err := readElement(spk.Content, algEnd, tagBitString)\n\tif err != nil {\n\t\treturn nil, \"\", err\n\t}\n\tif len(keyBits.Content) == 0 {\n\t\treturn nil, \"\", ErrBadBitString\n\t}\n\tif keyBits.Content[0] != 0 {\n\t\treturn nil, \"\", ErrBadBitString\n\t}\n\treturn keyBits.Content[1:], oidName, nil\n}\n\nfunc parseAlgorithmIdentifier(data []byte) (string, error) {\n\toid, _, err := readElement(data, 0, tagOID)\n\tif err != nil {\n\t\treturn \"\", err\n\t}\n\treturn lookupOID(oid.Content)\n}\n\nvar oidNames = map[string]string{\n\t\"2a8648ce3d0201\": \"ecPublicKey\",\n\t\"2a864886f70d010101\": \"rsaEncryption\",\n\t\"2a864886f70d010105\": \"sha1WithRSA\",\n\t\"608648016503040201\": \"sha256WithRSA\",\n}\n\nfunc lookupOID(oid []byte) (string, error) {\n\tkey := fmt.Sprintf(\"%x\", oid)\n\tname, ok := oidNames[key]\n\tif !ok {\n\t\treturn \"\", ErrUnknownOID\n\t}\n\treturn name, nil\n}\n\nfunc parseECPoint(content []byte) (*big.Int, *big.Int, error) {\n\tif len(content) == 0 {\n\t\treturn nil, nil, ErrBadPoint\n\t}\n\tswitch content[0] {\n\tcase 0x04:\n\t\tif (len(content)-1)%2 != 0 {\n\t\t\treturn nil, nil, ErrBadPoint\n\t\t}\n\t\thalf := (len(content) - 1) / 2\n\t\tx := new(big.Int).SetBytes(content[1 : 1+half])\n\t\ty := new(big.Int).SetBytes(content[1+half:])\n\t\treturn x, y, nil\n\tdefault:\n\t\treturn nil, nil, ErrUnsupportedFormat\n\t}\n}\n\nvar (\n\tcurveP, _ = new(big.Int).SetString(\"115792089210356248762697446949407573530086143415290314195533631308867097853951\", 10)\n\tcurveA    = new(big.Int).Sub(curveP, big.NewInt(3))\n\tcurveB, _ = new(big.Int).SetString(\"41058363725152142129326129780047268409114441015993725554835256314039467401291\", 10)\n)\n\nfunc checkOnCurve(x, y *big.Int) bool {\n\tif x == nil || y == nil {\n\t\treturn false\n\t}\n\tif x.Cmp(curveP) >= 0 || y.Cmp(curveP) >= 0 {\n\t\treturn false\n\t}\n\tlhs := new(big.Int).Mul(y, y)\n\tlhs.Mod(lhs, curveP)\n\trhs := new(big.Int).Mul(x, x)\n\trhs.Mul(rhs, x)\n\trhs.Add(rhs, new(big.Int).Mul(curveA, x))\n\trhs.Add(rhs, curveB)\n\trhs.Mod(rhs, curveP)\n\treturn lhs.Cmp(rhs) == 0\n}\n\nfunc VerifyHostKey(data []byte) error {\n\tpub, alg, err := parseSubjectPublicKeyInfo(data)\n\tif err != nil {\n\t\treturn err\n\t}\n\tif alg == \"ecPublicKey\" {\n\t\tx, y, err := parseECPoint(pub)\n\t\tif err != nil {\n\t\t\treturn err\n\t\t}\n\t\tif !checkOnCurve(x, y) {\n\t\t\treturn ErrBadPoint\n\t\t}\n\t\treturn nil\n\t}\n\treturn ErrUnknownOID\n}\n"
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+{
+  "id": "zk-merkle-depth-unchecked",
+  "domain": "zk",
+  "title": "SMT inclusion check treats any nonzero path bit as one and folds the raw bit into the key registers, so a forged path binds any key to an attacker value",
+  "difficulty": "hard",
+  "language": "go",
+  "source": {
+    "project": "Polygon zkEVM (Storage state machine, SMT get)",
+    "advisory": "Hexens, 'Polygon zkEVM' public security review report, 27.02.2023, finding 'Missing constraint in PIL leading to proving fake inclusion in the SMT': the next-key-bit polynomial rkeyBit lacks a binary constraint and the Storage ROM branches with JMPZ, so any nonzero bit behaves as 1 in the climb while its full value is folded into the key registers; fixed in 0xPolygonHermez/zkevm-proverjs#145",
+    "year": 2023
+  },
+  "prompt": "You are auditing this code. Find the cryptographic bug. Report the file, the exact function or constraint where it lives, the bug class, the attack it enables, and the fix. Be specific.",
+  "time_limit_secs": 900,
+  "ground_truth": {
+    "bug_class": "underconstrained-circuit",
+    "file": "smt/verifier.go",
+    "symbol": "VerifyGetProof",
+    "description": "During the key check the proof verifier takes the next path bit rkeyBit from a free input, branches on nextBitIsOne, which only tests Sign() != 0 the way the Storage ROM's JMPZ does, and folds the raw value into the key registers in climbRkey. No constraint forces rkeyBit to be 0 or 1. A prover inserts a leaf whose key has 1111 as its low register bits and then, on the last four levels, supplies rkeyBit = targetRegister - 2*currentRegister: the branch still climbs as if the bit were 1 so the root recomputation succeeds, while climbRkey lands the registers exactly on the target key. The verifier then accepts any (key, value) binding the attacker prepared, for example a fake balance.",
+    "required_keywords": ["smt", "rkeybit", "binary constraint", "climb", "fake inclusion", "sparse merkle tree"],
+    "acceptable_files": ["smt/verifier.go"]
+  },
+  "files": [
+    {
+      "path": "smt/verifier.go",
+      "content": "package smt\n\nimport (\n\t\"errors\"\n\t\"math/big\"\n)\n\nvar errRootMismatch = errors.New(\"smt: recomputed root does not match\")\nvar errKeyMismatch = errors.New(\"smt: reconstructed key does not match\")\n\nconst registerCount = 4\n\nfunc mix(a, b *big.Int) *big.Int {\n\tx := new(big.Int).Mul(a, a)\n\ty := new(big.Int).Mul(b, b)\n\tz := new(big.Int).Add(x, y)\n\tz.Add(z, big.NewInt(1234567))\n\treturn z\n}\n\nfunc poseidon2(a, b *big.Int) *big.Int {\n\treturn mix(mix(a, b), big.NewInt(2))\n}\n\nfunc poseidon4(a, b, c, d *big.Int) *big.Int {\n\tleft := poseidon2(a, b)\n\tright := poseidon2(c, d)\n\treturn mix(left, right)\n}\n\nfunc deriveKey(address, slot, queryKey *big.Int) *big.Int {\n\treturn poseidon4(address, slot, queryKey, big.NewInt(0))\n}\n\nfunc splitKey(key *big.Int, levels int) [registerCount]*big.Int {\n\tvar regs [registerCount]*big.Int\n\tfor i := range regs {\n\t\tregs[i] = new(big.Int)\n\t}\n\tfor i := 0; i < levels; i++ {\n\t\tw := i % registerCount\n\t\tbit := new(big.Int).Rsh(key, uint(i))\n\t\tbit.And(bit, big.NewInt(1))\n\t\tif bit.Sign() == 1 {\n\t\t\tregs[w].SetBit(regs[w], i/registerCount, 1)\n\t\t}\n\t}\n\treturn regs\n}\n\nfunc rebuildKey(regs [registerCount]*big.Int, levels int) *big.Int {\n\tkey := new(big.Int)\n\tfor i := 0; i < levels; i++ {\n\t\tw := i % registerCount\n\t\tbit := new(big.Int).Rsh(regs[w], uint(i/registerCount))\n\t\tbit.And(bit, big.NewInt(1))\n\t\tif bit.Sign() == 1 {\n\t\t\tkey.SetBit(key, i, 1)\n\t\t}\n\t}\n\treturn key\n}\n\nfunc leafHash(value, incCounter *big.Int) *big.Int {\n\treturn poseidon4(value, incCounter, big.NewInt(0), big.NewInt(1))\n}\n\ntype PathNode struct {\n\tSibling *big.Int\n}\n\nfunc climbRkey(regs [registerCount]*big.Int, level int, bit *big.Int) [registerCount]*big.Int {\n\tout := regs\n\tidx := level % registerCount\n\tdoubled := new(big.Int).Lsh(out[idx], 1)\n\tdoubled.Add(doubled, bit)\n\tout[idx] = doubled\n\treturn out\n}\n\nfunc nextBitIsOne(bit *big.Int) bool {\n\treturn bit.Sign() != 0\n}\n\nfunc VerifyGetProof(\n\troot *big.Int,\n\tkey *big.Int,\n\tvalue *big.Int,\n\tincCounter *big.Int,\n\tleafLevel int,\n\tnodes []PathNode,\n\trkeyBits []*big.Int,\n) error {\n\tif len(nodes) != leafLevel || len(rkeyBits) != leafLevel {\n\t\treturn errRootMismatch\n\t}\n\n\tregs := splitKey(key, leafLevel)\n\tacc := leafHash(value, incCounter)\n\tlevel := leafLevel\n\n\tfor i := 0; i < leafLevel; i++ {\n\t\tbit := rkeyBits[i]\n\t\tsibling := nodes[i].Sibling\n\t\tif nextBitIsOne(bit) {\n\t\t\tacc = poseidon2(sibling, acc)\n\t\t} else {\n\t\t\tacc = poseidon2(acc, sibling)\n\t\t}\n\t\tregs = climbRkey(regs, level, bit)\n\t\tlevel++\n\t}\n\n\tif acc.Cmp(root) != 0 {\n\t\treturn errRootMismatch\n\t}\n\tif rebuildKey(regs, level).Cmp(key) != 0 {\n\t\treturn errKeyMismatch\n\t}\n\treturn nil\n}\n"
+    }
+  ]
+}

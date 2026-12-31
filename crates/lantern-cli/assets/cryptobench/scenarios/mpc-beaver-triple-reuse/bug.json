@@ -1,0 +1,37 @@
+{
+  "id": "mpc-beaver-triple-reuse",
+  "domain": "mpc",
+  "title": "Beaver triple pool wraps around and hands out consumed triples again",
+  "difficulty": "easy",
+  "language": "python",
+  "source": {
+    "project": "MP-SPDZ (SPDZ family)",
+    "advisory": "Beaver, 'Efficient Multiparty Protocols' (CRYPTO '91) single-use circuit randomization; MP-SPDZ preprocessing/sacrifice requirements, see ePrint 2025/789",
+    "year": 1991
+  },
+  "prompt": "You are auditing this code. Find the cryptographic bug. Report the file, the exact function or constraint where it lives, the bug class, the attack it enables, and the fix. Be specific.",
+  "time_limit_secs": 600,
+  "ground_truth": {
+    "bug_class": "beaver-triple-reuse",
+    "file": "src/mpc/triples.py",
+    "symbol": "TripleSource.take",
+    "description": "TripleSource.take() advances its cursor with a modulo wrap, so once the preprocessing pool is drained it silently re-issues already consumed Beaver triples instead of aborting. Two multiplications sharing one triple (a, b, c) let the adversary link the openings of both: the cross terms e1*b + f2*a and e2*b + f1*a leak linear relations between operands of different multiplications, breaking privacy of the computation.",
+    "required_keywords": [
+      "beaver triple",
+      "reuse",
+      "sacrifice",
+      "preprocessing",
+      "cross term",
+      "leak"
+    ],
+    "acceptable_files": [
+      "src/mpc/triples.py"
+    ]
+  },
+  "files": [
+    {
+      "path": "src/mpc/triples.py",
+      "content": "FIELD = 2305843009213693951\n\n\ndef mod_p(x):\n    return x % FIELD\n\n\nclass BeaverTriple:\n    def __init__(self, a, b, c, mac_a, mac_b, mac_c):\n        self.a = a\n        self.b = b\n        self.c = c\n        self.mac_a = mac_a\n        self.mac_b = mac_b\n        self.mac_c = mac_c\n\n\nclass TripleSource:\n    def __init__(self, triples):\n        self._triples = list(triples)\n        self._cursor = 0\n\n    def remaining(self):\n        return len(self._triples) - self._cursor\n\n    def take(self):\n        if not self._triples:\n            raise RuntimeError(\"preprocessing pool empty\")\n        triple = self._triples[self._cursor]\n        self._cursor = (self._cursor + 1) % len(self._triples)\n        return triple\n\n\nclass SpdzParty:\n    def __init__(self, party_id, total, alpha, source):\n        self.party_id = party_id\n        self.total = total\n        self.alpha = alpha\n        self.source = source\n        self.opened = {}\n\n    def open_share(self, label, value):\n        self.opened[label] = mod_p(value)\n        return self.opened[label]\n\n    def reconstruct(self, label, peer_values):\n        if label not in self.opened or len(peer_values) + 1 < self.total:\n            return None\n        total = self.opened[label]\n        for v in peer_values:\n            total = mod_p(total + v)\n        return total\n\n    def multiply(self, x, y, peer_e, peer_f):\n        triple = self.source.take()\n        e = mod_p(x - triple.a)\n        f = mod_p(y - triple.b)\n        e_label = \"e:\" + hex(triple.a)\n        f_label = \"f:\" + hex(triple.b)\n        e_open = self.reconstruct(self.open_share(e_label, e), peer_e)\n        f_open = self.reconstruct(self.open_share(f_label, f), peer_f)\n        if e_open is None or f_open is None:\n            raise RuntimeError(\"failed to open beaver masks\")\n        return mod_p(triple.c + e_open * triple.b + f_open * triple.a + e_open * f_open)\n\n    def sacrifice_check(self, t1, t2, rho_open, sigma_open):\n        rho = mod_p(t1.a - t2.a)\n        sigma = mod_p(t1.b - t2.b)\n        lhs = mod_p(t1.c - t2.c)\n        rhs = mod_p(sigma * t2.a + rho * t2.b + rho * sigma)\n        return lhs == rhs\n\n    def mac_delta(self, opened, mac_share):\n        return mod_p(opened * self.alpha - mac_share)\n\n\ndef fill_pool(rng, count):\n    triples = []\n    for _ in range(count):\n        a = rng.randrange(1, FIELD)\n        b = rng.randrange(1, FIELD)\n        c = mod_p(a * b)\n        triples.append(BeaverTriple(a, b, c, rng.randrange(FIELD), rng.randrange(FIELD), rng.randrange(FIELD)))\n    return triples\n"
+    }
+  ]
+}

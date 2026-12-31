@@ -1,0 +1,37 @@
+{
+  "id": "enc-rc4-legacy",
+  "domain": "encryption",
+  "title": "Protocol bulk encryption uses the raw RC4 keystream without bias mitigation",
+  "difficulty": "easy",
+  "language": "python",
+  "source": {
+    "project": "TLS 1.0-era RC4 cipher suites",
+    "advisory": "CVE-2015-2808 (Bar Mitzvah: biased RC4 keystream bytes in TLS/SSL)",
+    "year": 2015
+  },
+  "prompt": "You are auditing this code. Find the cryptographic bug. Report the file, the exact function or constraint where it lives, the bug class, the attack it enables, and the fix. Be specific.",
+  "time_limit_secs": 600,
+  "ground_truth": {
+    "bug_class": "weak-algorithm",
+    "file": "src/rc4session.py",
+    "symbol": "RC4",
+    "description": "The session negotiates RC4 cipher suites and XORs records with the raw RC4 PRGA output, keeping the keystream biases intact. Across many sessions an observer accumulates statistics from the Fluhrer-McGrew repeated-byte biases and the first-byte bias to reach plaintext recovery of record bytes such as cookies and passwords; RC4 in a TLS protocol role is prohibited by RFC 7465.",
+    "required_keywords": [
+      "rc4",
+      "keystream",
+      "bias",
+      "fluhrer",
+      "tls",
+      "plaintext recovery"
+    ],
+    "acceptable_files": [
+      "src/rc4session.py"
+    ]
+  },
+  "files": [
+    {
+      "path": "src/rc4session.py",
+      "content": "import hashlib\nimport hmac\nimport os\nimport struct\n\nCIPHER_SUITE_RC4_128_SHA = 0x002F\nCIPHER_SUITE_RC4_128_MD5 = 0x0004\n\nCONTENT_TYPE_APPLICATION_DATA = 23\nPROTOCOL_VERSION = bytes([3, 1])\nMAC_LEN = 20\nKEY_MATERIAL_LEN = 40\n\n\ndef tls_prf(secret: bytes, label: bytes, seed: bytes, length: int) -> bytes:\n    out = b\"\"\n    a = hmac.new(secret, label + seed, hashlib.sha1).digest()\n    while len(out) < length:\n        out += hmac.new(secret, a + label + seed, hashlib.sha1).digest()\n        a = hmac.new(secret, a, hashlib.sha1).digest()\n    return out[:length]\n\n\nclass RC4:\n    def __init__(self, key: bytes):\n        self.state = list(range(256))\n        j = 0\n        for i in range(256):\n            j = (j + self.state[i] + key[i % len(key)]) % 256\n            self.state[i], self.state[j] = self.state[j], self.state[i]\n        self.i = 0\n        self.j = 0\n\n    def keystream(self, length: int) -> bytes:\n        out = bytearray()\n        for _ in range(length):\n            self.i = (self.i + 1) % 256\n            self.j = (self.j + self.state[self.i]) % 256\n            self.state[self.i], self.state[self.j] = self.state[self.j], self.state[self.i]\n            out.append(self.state[(self.state[self.i] + self.state[self.j]) % 256])\n        return bytes(out)\n\n    def apply(self, data: bytes) -> bytes:\n        return bytes(a ^ b for a, b in zip(data, self.keystream(len(data))))\n\n    def discard(self, count: int) -> None:\n        self.keystream(count)\n\n\nclass SessionCipher:\n    def __init__(self, master_secret: bytes, client_random: bytes, server_random: bytes):\n        key_block = tls_prf(\n            master_secret,\n            b\"key expansion\",\n            server_random + client_random,\n            KEY_MATERIAL_LEN * 2,\n        )\n        self.client_mac_key = key_block[:20]\n        self.server_mac_key = key_block[20:40]\n        self.client_write_key = key_block[40:56]\n        self.server_write_key = key_block[56:72]\n        self.client_rc4 = RC4(self.client_write_key)\n        self.server_rc4 = RC4(self.server_write_key)\n\n    def seal_client_record(self, seq: int, record_type: int, payload: bytes) -> bytes:\n        mac = self._record_mac(self.client_mac_key, seq, record_type, len(payload), payload)\n        return self.client_rc4.apply(payload + mac)\n\n    def open_server_record(self, seq: int, record_type: int, ciphertext: bytes) -> bytes:\n        if len(ciphertext) <= MAC_LEN:\n            raise ValueError(\"record too short\")\n        plaintext = self.server_rc4.apply(ciphertext)\n        body, mac = plaintext[:-MAC_LEN], plaintext[-MAC_LEN:]\n        expected = self._record_mac(self.server_mac_key, seq, record_type, len(body), body)\n        if not hmac.compare_digest(mac, expected):\n            raise ValueError(\"bad record mac\")\n        return body\n\n    def _record_mac(self, mac_key: bytes, seq: int, record_type: int, length: int, body: bytes) -> bytes:\n        header = struct.pack(\">QBHB\", seq, record_type, PROTOCOL_VERSION[0], PROTOCOL_VERSION[1], length)\n        return hmac.new(mac_key, header + body, hashlib.sha1).digest()\n\n\ndef negotiate_cipher_suite(client_suites, server_preference):\n    for suite in server_preference:\n        if suite in client_suites:\n            return suite\n    raise ValueError(\"no shared cipher suite\")\n\n\nSERVER_PREFERENCE = [CIPHER_SUITE_RC4_128_SHA, CIPHER_SUITE_RC4_128_MD5]\n\n\ndef master_secret(pre_master: bytes, client_random: bytes, server_random: bytes) -> bytes:\n    seed = client_random + server_random\n    return tls_prf(pre_master, b\"master secret\", seed, 48)\n\n\ndef build_key_block(master: bytes, client_random: bytes, server_random: bytes) -> SessionCipher:\n    return SessionCipher(master, client_random, server_random)\n\n\ndef random_nonce(length: int = 32) -> bytes:\n    return os.urandom(length)\n"
+    }
+  ]
+}

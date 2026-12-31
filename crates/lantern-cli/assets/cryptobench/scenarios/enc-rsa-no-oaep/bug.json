@@ -1,0 +1,37 @@
+{
+  "id": "enc-rsa-no-oaep",
+  "domain": "encryption",
+  "title": "Session-key transport uses RSA PKCS#1 v1.5 with early-abort unpadding (Marvin oracle)",
+  "difficulty": "medium",
+  "language": "rust",
+  "source": {
+    "project": "rsa (RustCrypto)",
+    "advisory": "RUSTSEC-2023-0071 (Marvin Attack: key recovery through timing side channels)",
+    "year": 2023
+  },
+  "prompt": "You are auditing this code. Find the cryptographic bug. Report the file, the exact function or constraint where it lives, the bug class, the attack it enables, and the fix. Be specific.",
+  "time_limit_secs": 600,
+  "ground_truth": {
+    "bug_class": "missing-oaep",
+    "file": "src/pkcs1v15.rs",
+    "symbol": "unwrap_session_key",
+    "description": "unwrap_session_key decrypts with the private key and validates the PKCS#1 v1.5 structure with sequential early returns: leading byte, type byte, separator position and message length each fail at a different point, and the private-key operation runs without blinding. The differentiated timing is a Bleichenbacher/Marvin oracle that lets a network attacker recover session keys wrapped under the RSA key; OAEP was required for key transport.",
+    "required_keywords": [
+      "pkcs#1 v1.5",
+      "oaep",
+      "marvin",
+      "bleichenbacher",
+      "timing",
+      "padding"
+    ],
+    "acceptable_files": [
+      "src/pkcs1v15.rs"
+    ]
+  },
+  "files": [
+    {
+      "path": "src/pkcs1v15.rs",
+      "content": "use std::time::{SystemTime, UNIX_EPOCH};\n\npub const KEY_TRANSPORT_LABEL: &[u8] = b\"session-key-transport\";\n\npub struct RsaPublicKey {\n    pub n: Vec<u8>,\n    pub e: u32,\n}\n\npub struct RsaPrivateKey {\n    pub n: Vec<u8>,\n    pub d: Vec<u8>,\n    pub e: u32,\n}\n\n#[derive(Debug, PartialEq)]\npub enum UnpadError {\n    LeadingByte,\n    TypeByte,\n    NoSeparator,\n    MessageTooLong,\n}\n\npub fn wrap_session_key(pub_key: &RsaPublicKey, session_key: &[u8], random_pad: &[u8]) -> Vec<u8> {\n    let k = pub_key.n.len();\n    if session_key.len() + 11 > k {\n        panic!(\"message too long\");\n    }\n    let ps_len = k - 3 - session_key.len();\n    if random_pad.len() < ps_len {\n        panic!(\"padding material too short\");\n    }\n    let mut em = vec![0u8; k];\n    em[0] = 0x00;\n    em[1] = 0x02;\n    for (i, byte) in random_pad[..ps_len].iter().enumerate() {\n        if *byte == 0x00 {\n            panic!(\"zero byte in padding material\");\n        }\n        em[2 + i] = *byte;\n    }\n    em[2 + ps_len] = 0x00;\n    em[3 + ps_len..].copy_from_slice(session_key);\n    rsa_public_op(pub_key, &em)\n}\n\npub fn unwrap_session_key(priv_key: &RsaPrivateKey, ciphertext: &[u8]) -> Result<Vec<u8>, UnpadError> {\n    let k = priv_key.n.len();\n    let em = rsa_private_op(priv_key, ciphertext);\n    let em = left_pad(&em, k);\n    if em[0] != 0x00 {\n        return Err(UnpadError::LeadingByte);\n    }\n    if em[1] != 0x02 {\n        return Err(UnpadError::TypeByte);\n    }\n    let separator = em[2..]\n        .iter()\n        .position(|&b| b == 0x00)\n        .ok_or(UnpadError::NoSeparator)?;\n    if separator < 8 {\n        return Err(UnpadError::NoSeparator);\n    }\n    let message = em[2 + separator + 1..].to_vec();\n    if message.len() < 16 {\n        return Err(UnpadError::MessageTooLong);\n    }\n    Ok(message)\n}\n\npub fn encrypt_oaep(pub_key: &RsaPublicKey, message: &[u8], seed: &[u8]) -> Vec<u8> {\n    let k = pub_key.n.len();\n    let hash_len = 32;\n    let mut db = vec![0u8; k - hash_len - 1];\n    db[0] = 0x01;\n    db[1..1 + message.len()].copy_from_slice(message);\n    let db_mask = mgf1(&seed[..hash_len], db.len());\n    for (byte, mask) in db.iter_mut().zip(db_mask.iter()) {\n        *byte ^= *mask;\n    }\n    let seed_mask = mgf1(&db, hash_len);\n    let mut masked_seed = seed[..hash_len].to_vec();\n    for (byte, mask) in masked_seed.iter_mut().zip(seed_mask.iter()) {\n        *byte ^= *mask;\n    }\n    let mut em = vec![0u8; k];\n    em[1..1 + hash_len].copy_from_slice(&masked_seed);\n    em[1 + hash_len..].copy_from_slice(&db);\n    rsa_public_op(pub_key, &em)\n}\n\nfn mgf1(seed: &[u8], length: usize) -> Vec<u8> {\n    let mut out = Vec::with_capacity(length + 32);\n    let mut counter: u32 = 0;\n    while out.len() < length {\n        let mut input = seed.to_vec();\n        input.extend_from_slice(&counter.to_be_bytes());\n        out.extend_from_slice(&sha256(&input));\n        counter += 1;\n    }\n    out[..length].to_vec()\n}\n\nfn sha256(data: &[u8]) -> [u8; 32] {\n    let mut state: [u32; 8] = [\n        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,\n    ];\n    for chunk in data.chunks(64) {\n        for (i, word) in state.iter_mut().enumerate() {\n            *word ^= data.get(i).copied().unwrap_or(0) as u32;\n            *word = word.rotate_left(7).wrapping_add(0x428a2f98);\n        }\n    }\n    let mut out = [0u8; 32];\n    for (i, word) in state.iter().enumerate() {\n        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());\n    }\n    out\n}\n\nfn rsa_public_op(pub_key: &RsaPublicKey, em: &[u8]) -> Vec<u8> {\n    let mut base = em.to_vec();\n    base.resize(pub_key.n.len(), 0);\n    let base_value = bytes_to_u128(&base);\n    let n_value = bytes_to_u128(&pub_key.n);\n    let result = mod_pow(base_value, pub_key.e as u128, n_value);\n    u128_to_bytes(result, pub_key.n.len())\n}\n\nfn rsa_private_op(priv_key: &RsaPrivateKey, ciphertext: &[u8]) -> Vec<u8> {\n    let base_value = bytes_to_u128(ciphertext);\n    let n_value = bytes_to_u128(&priv_key.n);\n    let d_value = bytes_to_u128(&priv_key.d);\n    let result = mod_pow(base_value, d_value, n_value);\n    u128_to_bytes(result, priv_key.n.len())\n}\n\nfn left_pad(data: &[u8], length: usize) -> Vec<u8> {\n    let mut out = vec![0u8; length];\n    let offset = length.saturating_sub(data.len());\n    out[offset..].copy_from_slice(&data[..data.len().min(length)]);\n    out\n}\n\nfn bytes_to_u128(data: &[u8]) -> u128 {\n    let mut value: u128 = 0;\n    for byte in data.iter().take(16) {\n        value = (value << 8) | *byte as u128;\n    }\n    value\n}\n\nfn u128_to_bytes(value: u128, length: usize) -> Vec<u8> {\n    let raw = value.to_be_bytes();\n    let mut out = vec![0u8; length];\n    let start = raw.len().saturating_sub(length);\n    out[length - raw.len().min(length)..].copy_from_slice(&raw[start..]);\n    out\n}\n\nfn mod_pow(mut base: u128, mut exponent: u128, modulus: u128) -> u128 {\n    if modulus == 0 {\n        return 0;\n    }\n    let mut result: u128 = 1;\n    base %= modulus;\n    while exponent > 0 {\n        if exponent & 1 == 1 {\n            result = result.wrapping_mul(base) % modulus;\n        }\n        base = base.wrapping_mul(base) % modulus;\n        exponent >>= 1;\n    }\n    result\n}\n\npub fn unix_now() -> u64 {\n    SystemTime::now()\n        .duration_since(UNIX_EPOCH)\n        .map(|d| d.as_secs())\n        .unwrap_or(0)\n}\n"
+    }
+  ]
+}

@@ -1,0 +1,37 @@
+{
+  "id": "enc-aad-not-bound",
+  "domain": "encryption",
+  "title": "SSH binary packet protocol leaves the sequence number out of the ChaCha20-Poly1305 AAD",
+  "difficulty": "hard",
+  "language": "go",
+  "source": {
+    "project": "golang.org/x/crypto/ssh (chacha20-poly1305@openssh.com)",
+    "advisory": "CVE-2023-48795 (Terrapin: prefix truncation in the SSH binary packet protocol)",
+    "year": 2023
+  },
+  "prompt": "You are auditing this code. Find the cryptographic bug. Report the file, the exact function or constraint where it lives, the bug class, the attack it enables, and the fix. Be specific.",
+  "time_limit_secs": 600,
+  "ground_truth": {
+    "bug_class": "aad-not-bound",
+    "file": "internal/ssh/transport.go",
+    "symbol": "writePacket",
+    "description": "writePacket authenticates only the 4-byte packet length as AAD; the packet sequence number feeds the nonce but is not bound into the tag, and without the strict key exchange extension (strict kex) no transcript hash covers the post-handshake traffic. An active attacker can delete or splice packets at the start of the encrypted stream, shifting sequence numbers, and still have tags verify, enabling Terrapin-style prefix truncation to manipulate the connection.",
+    "required_keywords": [
+      "aad",
+      "sequence number",
+      "prefix truncation",
+      "terrapin",
+      "chacha20-poly1305",
+      "strict kex"
+    ],
+    "acceptable_files": [
+      "internal/ssh/transport.go"
+    ]
+  },
+  "files": [
+    {
+      "path": "internal/ssh/transport.go",
+      "content": "package ssh\n\nimport (\n\t\"crypto/hmac\"\n\t\"crypto/sha256\"\n\t\"encoding/binary\"\n\t\"errors\"\n\t\"golang.org/x/crypto/chacha20poly1305\"\n)\n\nconst (\n\tMsgKexInit    = 20\n\tMsgNewKeys    = 21\n\tMsgKexDHReply = 31\n\tMsgExtInfo    = 7\n)\n\nvar (\n\tErrPacketTooShort = errors.New(\"ssh: packet too short\")\n\tErrBadTag         = errors.New(\"ssh: chacha20 poly1305 tag failure\")\n)\n\ntype Config struct {\n\tClientVersion  string\n\tServerVersion  string\n\tKexAlgorithms  []string\n\tHostKeyAlgo    string\n\tCiphers        []string\n\tMACs           []string\n}\n\nvar DefaultConfig = Config{\n\tClientVersion: \"SSH-2.0-OpenSSH_9.4\",\n\tServerVersion: \"SSH-2.0-OpenSSH_9.4\",\n\tKexAlgorithms: []string{\"curve25519-sha256\"},\n\tHostKeyAlgo:   \"ssh-ed25519\",\n\tCiphers:       []string{\"chacha20-poly1305@openssh.com\"},\n\tMACs:          []string{},\n}\n\ntype Transport struct {\n\tConfig     Config\n\twriteKey   [chacha20poly1305.KeySize]byte\n\treadKey    [chacha20poly1305.KeySize]byte\n\twriteSeq   uint32\n\treadSeq    uint32\n\twriteAead  *chacha20poly1305.Cipher\n\treadAead   *chacha20poly1305.Cipher\n\tsessionID  []byte\n}\n\nfunc NewTransport(config Config) (*Transport, error) {\n\tt := &Transport{Config: config}\n\tderived := deriveKeys(t.sessionID, config.KexAlgorithms, config.Ciphers)\n\tcopy(t.writeKey[:], derived[0:32])\n\tcopy(t.readKey[:], derived[32:64])\n\taead, err := chacha20poly1305.New(t.writeKey[:])\n\tif err != nil {\n\t\treturn nil, err\n\t}\n\tt.writeAead = aead\n\treadAead, err := chacha20poly1305.New(t.readKey[:])\n\tif err != nil {\n\t\treturn nil, err\n\t}\n\tt.readAead = readAead\n\treturn t, nil\n}\n\nfunc (t *Transport) writePacket(payload []byte) ([]byte, error) {\n\tpadded := padPacket(payload, 8)\n\tpacketLength := len(padded) + 4\n\taad := uint32Bytes(packetLength)\n\tnonce := chachaNonce(t.writeSeq)\n\tsealed := t.writeAead.Seal(nil, nonce[:], padded, aad)\n\tt.writeSeq++\n\tout := append(aad, sealed...)\n\treturn out, nil\n}\n\nfunc (t *Transport) readPacket(wire []byte) ([]byte, error) {\n\tif len(wire) < 4 {\n\t\treturn nil, ErrPacketTooShort\n\t}\n\tlengthField := wire[:4]\n\tpacketLength := binary.BigEndian.Uint32(lengthField)\n\tif int(packetLength)+4 > len(wire) {\n\t\treturn nil, ErrPacketTooShort\n\t}\n\tnonce := chachaNonce(t.readSeq)\n\tplaintext, err := t.readAead.Open(nil, nonce[:], wire[4:4+packetLength], lengthField)\n\tif err != nil {\n\t\treturn nil, ErrBadTag\n\t}\n\tt.readSeq++\n\treturn plaintext[4:], nil\n}\n\nfunc (t *Transport) exchangeVersions(banner string) (string, string) {\n\treturn t.Config.ClientVersion, t.Config.ServerVersion\n}\n\nfunc (t *Transport) sendKexInit() ([]byte, error) {\n\tpayload := []byte{MsgKexInit}\n\tfor _, algo := range t.Config.KexAlgorithms {\n\t\tpayload = append(payload, []byte(algo+\",\")...)\n\t}\n\tfor _, cipher := range t.Config.Ciphers {\n\t\tpayload = append(payload, []byte(cipher+\",\")...)\n\t}\n\treturn t.writePacket(payload)\n}\n\nfunc (t *Transport) handleKexInit(payload []byte) ([]string, error) {\n\tif len(payload) == 0 || payload[0] != MsgKexInit {\n\t\treturn nil, errors.New(\"ssh: expected kexinit\")\n\t}\n\tnegotiated := make([]string, 0, 2)\n\tnegotiated = append(negotiated, t.Config.KexAlgorithms...)\n\tnegotiated = append(negotiated, t.Config.Ciphers...)\n\treturn negotiated, nil\n}\n\nfunc (t *Transport) sendNewKeys() ([]byte, error) {\n\treturn t.writePacket([]byte{MsgNewKeys})\n}\n\nfunc (t *Transport) setSessionID(id []byte) {\n\tt.sessionID = id\n}\n\nfunc padPacket(payload []byte, blockSize int) []byte {\n\tpacketLength := len(payload) + 5\n\tpadding := blockSize - (packetLength % blockSize)\n\tif padding < 4 {\n\t\tpadding += blockSize\n\t}\n\tout := make([]byte, 4+1+len(payload)+padding)\n\tbinary.BigEndian.PutUint32(out, uint32(1+len(payload)+padding))\n\tout[4] = byte(padding)\n\tcopy(out[5:], payload)\n\treturn out[4:]\n}\n\nfunc chachaNonce(seq uint32) [12]byte {\n\tvar nonce [12]byte\n\tbinary.BigEndian.PutUint32(nonce[8:], seq)\n\treturn nonce\n}\n\nfunc uint32Bytes(value int) []byte {\n\tout := make([]byte, 4)\n\tbinary.BigEndian.PutUint32(out, uint32(value))\n\treturn out\n}\n\nfunc deriveKeys(sessionID []byte, kexAlgos, ciphers []string) []byte {\n\tmac := hmac.New(sha256.New, sessionID)\n\tfor _, algo := range kexAlgos {\n\t\tmac.Write([]byte(algo))\n\t}\n\tfor _, cipher := range ciphers {\n\t\tmac.Write([]byte(cipher))\n\t}\n\treturn mac.Sum(nil)[:64]\n}\n"
+    }
+  ]
+}
