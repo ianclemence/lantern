@@ -65,7 +65,7 @@ jobs:
           mkdir -p "$OUT"
           for bin in lantern lantern-beacon; do
             src="target/${TARGET}/release/${bin}${EXT}"
-            [ -f "$src" ] && cp "$src" "$OUT/" && chmod 755 "$OUT/${bin}${EXT}"
+            [ -f "$src" ] && cp "$src" "$OUT/${bin}-${TARGET}${EXT}" && chmod 755 "$OUT/${bin}-${TARGET}${EXT}"
           done
           find "$OUT" -type f | sort | xargs sha256sum > "sha256sums-${TARGET}.txt"
           cat "sha256sums-${TARGET}.txt"
