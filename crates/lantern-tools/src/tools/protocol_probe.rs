@@ -407,6 +407,7 @@ impl Tool for SmtpProbe {
                 "helo": {"type": "string", "description": "EHLO name, default lantern.invalid"},
                 "relay": {"type": "boolean", "description": "one MAIL FROM/RCPT TO check; requires --offensive, never sends DATA"},
                 "implicit_tls": {"type": "boolean", "description": "wrap the connection in TLS before the banner (port 465); default true on 465"},
+                "skip_starttls": {"type": "boolean", "description": "stay plaintext even when STARTTLS is advertised (some Exchange builds refuse the handshake to non-mail clients)"},
                 "mail_from": {"type": "string", "description": "sender for relay check"},
                 "rcpt_to": {"type": "string", "description": "recipient for relay check"},
                 "enum_users": {"type": "array", "items": {"type": "string"}, "description": "mailbox enumeration: RCPT-probe each local part (max 40, paced); requires --offensive; classifies 250/251=exists vs 550=unknown per probe", "default": null},
@@ -523,6 +524,7 @@ impl Tool for SmtpProbe {
             let mut capabilities = Vec::new();
             let mut starttls = false;
             let mut auth_mechanisms = Vec::new();
+            let skip_starttls = input.get("skip_starttls").and_then(|v| v.as_bool()).unwrap_or(false);
 
             req.push_str(&format!("EHLO {helo}\r\n"));
             stream
@@ -544,6 +546,11 @@ impl Tool for SmtpProbe {
             }
 
             let mut tls = false;
+            if starttls && skip_starttls {
+                starttls = false;
+                let _ = stream.write_all(b"NOOP\r\n").await;
+                let _ = read_smtp_reply(&mut stream, timeout).await;
+            }
             if starttls {
                 req.push_str("STARTTLS\r\n");
                 stream.write_all(b"STARTTLS\r\n").await?;
