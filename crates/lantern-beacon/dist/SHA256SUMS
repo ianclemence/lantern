@@ -1,3 +1,3 @@
-4c3c017b47b564777e2c58bec9796cfa39e7fb1e2701dc3c6115dd1cc470a5f8  crates/lantern-beacon/dist/lantern-beacon-aarch64-unknown-linux-gnu
-6c20b7d1e86414fc9e7cfb701c3c69fc6523c5b0478f799a5f365e1bad6ae514  crates/lantern-beacon/dist/lantern-beacon-x86_64-pc-windows-gnu.exe
-dc8f56a25cfbc3d0dd2a7c47236dd295b1e423a859bcb634f0697d7f87776582  crates/lantern-beacon/dist/lantern-beacon-x86_64-unknown-linux-gnu
+668b52bbbdce8908413a3cb0d6b686f92115ac0b465c0624069167620c12f545  crates/lantern-beacon/dist/lantern-beacon-aarch64-unknown-linux-gnu
+d32873946e883c443273136b8ee9dbc88dec8809ed91cc12d6cd8c6ba7f3c375  crates/lantern-beacon/dist/lantern-beacon-x86_64-pc-windows-gnu.exe
+f25b1318d045852c1bb04bdb14d313e86c57afda9cda80260ae76b1be190c870  crates/lantern-beacon/dist/lantern-beacon-x86_64-unknown-linux-gnu

@@ -400,7 +400,7 @@ fn killchain_length_extension_forge() {
     assert!(!pairs.is_empty(), "{forged}");
     let mut accepted = false;
     for cand in &pairs {
-        let (vs, vb) = http(
+        let (vs, _) = http(
             "POST",
             "/api/mac/verify",
             None,
