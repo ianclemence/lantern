@@ -32,9 +32,12 @@ libc.workspace = true
 thiserror.workspace = true
 sha2.workspace = true
 aes-gcm.workspace = true
+ml-kem = { version = "0.3", features = ["getrandom", "zeroize"] }
+getrandom = "0.2"
 hex.workspace = true
 wasmi = "0.46.0"
 ldap3 = "0.12"
+umber-finch-wasm = { path = "../umber-finch-wasm" }
 
 [dev-dependencies]
 proptest.workspace = true

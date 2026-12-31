@@ -4,8 +4,11 @@
 
 #![allow(static_mut_refs)]
 
-#[cfg(all(not(target_arch = "wasm32"), not(test)))]
+#[cfg(not(target_arch = "wasm32"))]
 extern crate std;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub mod collect;
 
 #[cfg(all(target_arch = "wasm32", not(test)))]
 #[panic_handler]

@@ -59,6 +59,15 @@ struct DiscoveredForm {
     csrf_field: Option<String>,
 }
 
+fn looks_like_joomla_token(name: &str, _value: &str) -> bool {
+    let hexish = |s: &str| {
+        s.len() == 32
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b.to_ascii_lowercase()))
+    };
+    hexish(name)
+}
+
 fn parse_login_form(html: &str) -> Option<DiscoveredForm> {
     use scraper::{Html, Selector};
     let doc = Html::parse_document(html);
@@ -108,7 +117,13 @@ fn parse_login_form(html: &str) -> Option<DiscoveredForm> {
         let csrf_field = hidden
             .iter()
             .map(|(n, _)| n.clone())
-            .find(|n| is_csrf_name(n));
+            .find(|n| is_csrf_name(n))
+            .or_else(|| {
+                hidden
+                    .iter()
+                    .find(|(n, v)| looks_like_joomla_token(n, v))
+                    .map(|(n, _)| n.clone())
+            });
         return Some(DiscoveredForm {
             action,
             user_field,
@@ -729,6 +744,24 @@ mod tests {
             }
         });
         (format!("http://{addr}"), shared, handle)
+    }
+
+        #[test]
+    fn joomla_random_named_csrf_token_is_detected_and_sent() {
+        let html = r#"<form action="/administrator/index.php" method="post" id="form-login">
+<input type="hidden" name="8f3a2b1c9d4e5f60718293a4b5c6d7e8" value="1">
+<input type="text" name="username" id="mod-login-username">
+<input type="password" name="passwd" id="mod-login-password">
+<input type="hidden" name="return" value="aW5kZXgucGhw">
+<input type="hidden" name="task" value="login">
+<button type="submit">Log in</button>
+</form>"#;
+        assert!(parse_login_form(html).is_some());
+        let f = parse_login_form(html).unwrap();
+        assert_eq!(f.user_field, "username");
+        assert_eq!(f.pass_field, "passwd");
+        assert!(f.csrf_field.is_some(), "the 32-hex Joomla token field must be detected");
+        assert_eq!(f.csrf_field.unwrap(), "8f3a2b1c9d4e5f60718293a4b5c6d7e8");
     }
 
     #[test]

@@ -9,8 +9,9 @@ use serde_json::json;
 const COLLECTOR: &str = include_str!("../../assets/umber-finch/collector-linux.py");
 const CORE_WASM: &[u8] = include_bytes!("../../assets/umber-finch/core.wasm");
 const DESCRIPTOR: &str = include_str!("../../assets/umber-finch/descriptor.json");
-const FIELD_TOTAL: usize = 136;
-const QUERY_COUNT: usize = 153;
+const FIELD_TOTAL: usize = umber_finch_wasm::collect::FIELD_COUNT;
+const QUERY_COUNT: usize = umber_finch_wasm::collect::QUERY_COUNT;
+const REPORT_CAP_BYTES: usize = umber_finch_wasm::collect::REPORT_CAP_BYTES;
 
 fn b64(data: &[u8]) -> String {
     const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -39,6 +40,26 @@ fn seal_chunk(key: &[u8; 32], plaintext: &[u8], rng: &mut impl FnMut() -> u8) ->
     out.extend_from_slice(&nonce_bytes);
     out.extend_from_slice(&ct);
     out
+}
+
+fn open_chunked(bin: &[u8], key: &[u8; 32]) -> Option<Vec<u8>> {
+    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key));
+    let mut off = 0usize;
+    while off + 4 <= bin.len() {
+        let l = u32::from_be_bytes(bin[off..off + 4].try_into().ok()?) as usize;
+        let body = bin.get(off + 4..off + 4 + l)?;
+        if body.len() >= 12 + 16 {
+            let (nonce, rest) = body.split_at(12);
+            if let Ok(pt) = cipher.decrypt(
+                Nonce::from_slice(nonce),
+                Payload { msg: rest, aad: &[] },
+            ) {
+                return Some(pt);
+            }
+        }
+        off += 4 + l;
+    }
+    None
 }
 
 fn build_plaintext() -> Vec<u8> {
@@ -106,13 +127,16 @@ impl Tool for UmberFinch {
     }
 
     fn description(&self) -> &'static str {
-        "Build or parse the Umber-Finch device-inspection package (offline). \
-         action=build: emit a self-contained loader script carrying an \
-         AES-256-GCM encrypted container (136-field descriptor + wasm core + \
+        "Build, collect or parse the Umber-Finch device-inspection package \
+         (offline). action=build: emit a self-contained loader script carrying \
+         an AES-256-GCM encrypted container (136-field descriptor + wasm core + \
          153-query Linux collector) and return the 32-byte operator key. \
-         action=parse: validate a returned id|value report through the wasm \
-         core and record it as flow facts. Never touches the network; \
-         planting the loader on a target is operator work."
+         action=collect: run the 153-query Rust collector on this host and seal \
+         the 9-section typed JSON report into the same AES-256-GCM chunked \
+         container. action=open: decrypt + validate a sealed report container \
+         with the operator key. action=parse: validate a returned id|value \
+         report through the wasm core and record it as flow facts. Never \
+         touches the network; planting the loader on a target is operator work."
     }
 
     fn parameters(&self) -> serde_json::Value {
@@ -121,12 +145,24 @@ impl Tool for UmberFinch {
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["build", "parse"],
-                    "description": "build the loader package, or parse+validate a returned report"
+                    "enum": ["build", "collect", "open", "parse"],
+                    "description": "build the loader package, collect a live report, open a sealed report container, or parse+validate a returned id|value report"
                 },
                 "report": {
                     "type": "string",
                     "description": "for action=parse: the raw id|value report text (one field per line)"
+                },
+                "container": {
+                    "type": "string",
+                    "description": "for action=open: path to the sealed report container"
+                },
+                "key": {
+                    "type": "string",
+                    "description": "for action=open: the 64-hex-char operator key"
+                },
+                "root": {
+                    "type": "string",
+                    "description": "for action=collect: filesystem root to probe (default /; fixtures allowed)"
                 }
             },
             "required": ["action"]
@@ -179,6 +215,101 @@ impl Tool for UmberFinch {
                         }),
                     ))
                 }
+                "collect" => {
+                    let root = input
+                        .get("root")
+                        .and_then(|v| v.as_str())
+                        .map(std::path::PathBuf::from)
+                        .unwrap_or_else(|| std::path::PathBuf::from("/"));
+                    let report = umber_finch_wasm::collect::collect_report(&root);
+                    let report_json = serde_json::to_string(&report)?;
+                    if report_json.len() > REPORT_CAP_BYTES {
+                        anyhow::bail!(
+                            "report {} bytes exceeds the {} byte cap",
+                            report_json.len(),
+                            REPORT_CAP_BYTES
+                        );
+                    }
+                    let sections = report["sections"].as_object().map(|m| m.len()).unwrap_or(0);
+                    let non_null = umber_finch_wasm::collect::non_null_count(&report);
+                    let key: [u8; 32] = std::array::from_fn(|_| rand_byte());
+                    let sealed = seal_chunk(&key, report_json.as_bytes(), &mut rand_byte);
+                    let dir = ctx.artifact_dir();
+                    let bin_path = dir.join("umber-finch-report.bin");
+                    std::fs::write(&bin_path, &sealed)?;
+                    let json_path = dir.join("umber-finch-report.json");
+                    std::fs::write(&json_path, report_json.as_bytes())?;
+                    let key_hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
+                    let key_path = dir.join("umber-finch-report-key.txt");
+                    std::fs::write(&key_path, &key_hex)?;
+                    Ok(ToolOutput::ok(
+                        format!(
+                            "umber-finch live report: {sections} sections, {non_null}/{FIELD_TOTAL} \
+                             fields non-null, sealed into the AES-256-GCM container ({}) bytes",
+                            sealed.len()
+                        ),
+                        json!({
+                            "report_json": json_path.display().to_string(),
+                            "report_container": bin_path.display().to_string(),
+                            "report_key_file": key_path.display().to_string(),
+                            "sections": sections,
+                            "fields_total": FIELD_TOTAL,
+                            "fields_non_null": non_null,
+                            "queries_run": QUERY_COUNT,
+                            "report_bytes": report_json.len(),
+                            "container_bytes": sealed.len(),
+                            "key_hex": key_hex,
+                            "report": report,
+                        }),
+                    ))
+                }
+                "open" => {
+                    let container = super::str_field(&input, "container")?;
+                    let key_hex = super::str_field(&input, "key")?;
+                    if key_hex.len() != 64 {
+                        anyhow::bail!("key must be 64 hex chars (32 bytes)");
+                    }
+                    let mut key = [0u8; 32];
+                    for i in 0..32 {
+                        key[i] = u8::from_str_radix(&key_hex[i * 2..i * 2 + 2], 16)?;
+                    }
+                    let bin = std::fs::read(&container)?;
+                    let plain = open_chunked(&bin, &key)
+                        .ok_or_else(|| anyhow::anyhow!("no chunk authenticated (wrong key?)"))?;
+                    let report: serde_json::Value = serde_json::from_slice(&plain)?;
+                    let sections = report["sections"]
+                        .as_object()
+                        .ok_or_else(|| anyhow::anyhow!("report carries no sections"))?;
+                    anyhow::ensure!(
+                        sections.len() == 9,
+                        "expected 9 sections, got {}",
+                        sections.len()
+                    );
+                    let mut fields = 0usize;
+                    for (_, f) in sections {
+                        fields += f.as_object().map(|m| m.len()).unwrap_or(0);
+                    }
+                    anyhow::ensure!(
+                        fields == FIELD_TOTAL,
+                        "expected {FIELD_TOTAL} fields, got {fields}"
+                    );
+                    let non_null = umber_finch_wasm::collect::non_null_count(&report);
+                    Ok(ToolOutput::ok(
+                        format!(
+                            "umber-finch container authenticated: {sections_len} sections, \
+                             {fields} fields ({non_null} non-null), {} bytes plaintext",
+                            plain.len(),
+                            sections_len = sections.len()
+                        ),
+                        json!({
+                            "sections": sections.len(),
+                            "fields_total": fields,
+                            "fields_non_null": non_null,
+                            "plaintext_bytes": plain.len(),
+                            "report": report,
+                        }),
+                    ))
+                }
                 "parse" => {
                     let report = super::str_field(&input, "report")?;
                     let parsed = parse_report(&report)?;
@@ -208,7 +339,7 @@ impl Tool for UmberFinch {
                     ))
                 }
                 other => Err(anyhow::anyhow!(
-                    "unknown action `{other}`; use `build` or `parse`"
+                    "unknown action `{other}`; use `build`, `collect`, `open` or `parse`"
                 )),
             }
         })
@@ -409,5 +540,103 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("rc="), "{err}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn collect_generates_the_full_report_on_this_machine() {
+        let ctx = test_ctx();
+        let out = UmberFinch
+            .execute(json!({"action": "collect"}), &ctx)
+            .await
+            .expect("collect");
+        assert!(out.ok);
+        assert_eq!(out.data["sections"], 9);
+        assert_eq!(out.data["fields_total"], FIELD_TOTAL);
+        assert_eq!(out.data["queries_run"], QUERY_COUNT);
+        let non_null = out.data["fields_non_null"].as_u64().unwrap();
+        assert!(non_null > 80, "expected >80 non-null fields, got {non_null}");
+        let report = &out.data["report"];
+        for name in umber_finch_wasm::collect::SECTIONS {
+            assert!(report["sections"].get(*name).is_some(), "section {name}");
+        }
+        let bytes = out.data["report_bytes"].as_u64().unwrap();
+        assert!(bytes < REPORT_CAP_BYTES as u64);
+        assert!(std::path::Path::new(out.data["report_container"].as_str().unwrap()).exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn collect_seal_open_round_trip_is_byte_identical() {
+        let ctx = test_ctx();
+        let out = UmberFinch
+            .execute(json!({"action": "collect"}), &ctx)
+            .await
+            .expect("collect");
+        let container_path = out.data["report_container"].as_str().unwrap().to_string();
+        let key_hex = out.data["key_hex"].as_str().unwrap().to_string();
+        let json_path = out.data["report_json"].as_str().unwrap().to_string();
+        let original = std::fs::read(&json_path).unwrap();
+
+        let opened = UmberFinch
+            .execute(
+                json!({"action": "open", "container": container_path, "key": key_hex}),
+                &ctx,
+            )
+            .await
+            .expect("open");
+        assert!(opened.ok);
+        assert_eq!(opened.data["sections"], 9);
+        assert_eq!(opened.data["fields_total"], FIELD_TOTAL);
+        let reopened = serde_json::to_vec(&opened.data["report"]).unwrap();
+        assert_eq!(reopened, original, "round trip must be byte-identical");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn open_enforces_the_honest_null_contract() {
+        let ctx = test_ctx();
+        let out = UmberFinch
+            .execute(json!({"action": "collect"}), &ctx)
+            .await
+            .expect("collect");
+        let report = out.data["report"].clone();
+        let mut fields = 0usize;
+        for (_, sec) in report["sections"].as_object().unwrap() {
+            for (field, v) in sec.as_object().unwrap() {
+                fields += 1;
+                match v {
+                    serde_json::Value::Null => {}
+                    serde_json::Value::String(x) => {
+                        assert!(
+                            !x.starts_with("error:") && x != "unknown",
+                            "{field} faked a value: {x}"
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(fields, FIELD_TOTAL);
+    }
+
+    #[tokio::test]
+    async fn open_rejects_a_wrong_key_and_malformed_hex() {
+        let ctx = test_ctx();
+        let err = UmberFinch
+            .execute(
+                json!({"action": "open", "container": "/nonexistent", "key": &"a".repeat(64)}),
+                &ctx,
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(!err.is_empty());
+        let err = UmberFinch
+            .execute(json!({"action": "open", "container": "/x", "key": "zz"}), &ctx)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("64 hex"), "{err}");
     }
 }
