@@ -166,6 +166,8 @@ static ROLES: [Role; 6] = [
             "logic_probe",
             "crypto_exploit",
             "crypto_audit",
+            "exfil",
+            "intrusion_sweep",
             "cve_match",
             "mcp_scan",
             "dir_bruteforce",
