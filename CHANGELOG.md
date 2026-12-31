@@ -6,6 +6,11 @@ entry for the version being released, so the heading format matters:
 
 ## [0.10.0] - 2026-12-31
 
+> Known gap: the GitHub release ships `lantern` for x86_64 and
+> `lantern-beacon` for all three targets; aarch64 `lantern` (this Pi's own
+> build) self-verifies against a locally signed list until the release matrix
+> gains a rustls-only aarch64 build (0.10.1 item).
+
 ### The replica range
 
 - **`lantern range up|down|status`** — seven self-owned rehearsal targets on
