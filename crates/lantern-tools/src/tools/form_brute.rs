@@ -36,6 +36,15 @@ fn urlencode(s: &str) -> String {
     out
 }
 
+fn is_probe_cookie(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    lower.contains("wordpress_test_cookie")
+        || lower.contains("testcookie")
+        || lower.contains("cookie_test")
+        || lower.contains("cookie-check")
+        || lower.contains("wp%20cookie%20check")
+}
+
 fn is_csrf_name(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     matches!(
@@ -233,7 +242,8 @@ async fn post_form(ctx: &ToolCtx, url: &str, body: &str) -> anyhow::Result<PostO
     let set_cookie = headers
         .get_all(reqwest::header::SET_COOKIE)
         .iter()
-        .any(|_| true);
+        .filter_map(|v| v.to_str().ok())
+        .any(|c| !is_probe_cookie(c));
     let ctype = headers
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
@@ -746,7 +756,15 @@ mod tests {
         (format!("http://{addr}"), shared, handle)
     }
 
-        #[test]
+    
+    #[test]
+    fn wordpress_test_cookie_alone_is_not_a_session_cookie() {
+        assert!(is_probe_cookie("wordpress_test_cookie=WP%20Cookie%20check; path=/; secure; HttpOnly"));
+        assert!(!is_probe_cookie("wordpress_logged_in_abc123=user%7C123|hash; path=/"));
+        assert!(!is_probe_cookie("PHPSESSID=abc"));
+    }
+
+    #[test]
     fn joomla_random_named_csrf_token_is_detected_and_sent() {
         let html = r#"<form action="/administrator/index.php" method="post" id="form-login">
 <input type="hidden" name="8f3a2b1c9d4e5f60718293a4b5c6d7e8" value="1">
