@@ -112,6 +112,13 @@ pub(crate) fn test_ctx() -> ToolCtx {
 }
 
 #[cfg(test)]
+pub(crate) fn test_ctx_off() -> ToolCtx {
+    let mut c = test_ctx_scoped("0.0.0.0/0, ::0/0, localhost, *.example.com");
+    c.offensive = false;
+    c
+}
+
+#[cfg(test)]
 pub(crate) fn test_ctx_scoped(scope: &str) -> ToolCtx {
     use lantern_core::budget::Budget;
     use lantern_core::config::{Config, Paths};

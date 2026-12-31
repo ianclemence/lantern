@@ -409,6 +409,9 @@ impl Tool for SmtpProbe {
                 "implicit_tls": {"type": "boolean", "description": "wrap the connection in TLS before the banner (port 465); default true on 465"},
                 "mail_from": {"type": "string", "description": "sender for relay check"},
                 "rcpt_to": {"type": "string", "description": "recipient for relay check"},
+                "enum_users": {"type": "array", "items": {"type": "string"}, "description": "mailbox enumeration: RCPT-probe each local part (max 40, paced); requires --offensive; classifies 250/251=exists vs 550=unknown per probe", "default": null},
+                "enum_domain": {"type": "string", "description": "domain for the RCPT addresses, default = the host's domain"},
+                "enum_delay_ms": {"type": "integer", "description": "pacing between probes, default 400"},
                 "timeout_ms": {"type": "integer", "description": "default 8000"}
             },
             "required": ["host"]
@@ -576,6 +579,26 @@ impl Tool for SmtpProbe {
             }
 
             let mut relay_result = json!(null);
+            let enum_users: Vec<String> = input
+                .get("enum_users")
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(str::to_string))
+                        .take(40)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !enum_users.is_empty() && !ctx.offensive {
+                anyhow::bail!("mailbox enumeration sends MAIL/RCPT probes and needs --offensive");
+            }
+            let enum_domain = super::opt_str_field(&input, "enum_domain")
+                .or_else(|| host.rsplit_once('.').and_then(|(_, tld)| {
+                    let (_, sec) = host.rsplit_once('.')?;
+                    host.strip_suffix(&format!(".{sec}.{tld}")).map(|h| format!("{h}.{sec}.{tld}"))
+                }))
+                .unwrap_or_else(|| host.clone());
+            let enum_delay = Duration::from_millis(super::opt_u64(&input, "enum_delay_ms", 400).clamp(100, 5_000));
             if relay {
 
                 let mut s = TcpStream::connect(&addr).await?;
@@ -603,12 +626,64 @@ impl Tool for SmtpProbe {
                 });
             }
 
+            let mut enum_result = json!(null);
+            if !enum_users.is_empty() {
+                let mut rows = Vec::new();
+                let mut enum_req = String::new();
+                let mut enum_resp = String::new();
+                let mut s = TcpStream::connect(&addr).await?;
+                let _ = read_smtp_reply(&mut s, timeout).await?;
+                s.write_all(format!("EHLO {helo}\r\n").as_bytes()).await?;
+                let _ = read_smtp_reply(&mut s, timeout).await?;
+                let from = mail_from.clone().unwrap_or_else(|| format!("probe@{enum_domain}"));
+                enum_req.push_str(&format!("EHLO {helo}\r\nMAIL FROM:<{from}>\r\n"));
+                s.write_all(format!("MAIL FROM:<{from}>\r\n").as_bytes()).await?;
+                let m = read_smtp_reply(&mut s, timeout).await?;
+                enum_resp.push_str(&format!("S: {}\n", m.lines.join("\n")));
+                for u in &enum_users {
+                    let to = format!("{u}@{enum_domain}");
+                    tokio::time::sleep(enum_delay).await;
+                    enum_req.push_str(&format!("RCPT TO:<{to}>\r\n"));
+                    s.write_all(format!("RCPT TO:<{to}>\r\n").as_bytes()).await?;
+                    let r = read_smtp_reply(&mut s, timeout).await?;
+                    enum_resp.push_str(&format!("S: {}\n", r.lines.join("\n")));
+                    let state = match r.code {
+                        250 | 251 => "exists",
+                        550 | 551 | 553 => "unknown",
+                        452 | 421 => "rate_or_unavailable",
+                        _ => "other",
+                    };
+                    rows.push(json!({"user": u, "rcpt": to, "code": r.code, "state": state, "reply": r.lines.first().cloned().unwrap_or_default()}));
+                    if state == "rate_or_unavailable" {
+                        break;
+                    }
+                }
+                let _ = s.write_all(b"QUIT\r\n").await;
+                let exists: Vec<String> = rows
+                    .iter()
+                    .filter(|r| r["state"] == "exists")
+                    .filter_map(|r| r["user"].as_str().map(str::to_string))
+                    .collect();
+                enum_result = json!({
+                    "probed": rows.len(),
+                    "exists": exists,
+                    "rows": rows,
+                    "data_sent": false,
+                });
+            }
+
             let summary = format!(
-                "SMTP {host}:{port} banner={:?}, starttls={starttls}, tls={tls}, auth={:?}{}",
+                "SMTP {host}:{port} banner={:?}, starttls={starttls}, tls={tls}, auth={:?}{}{}",
                 banner.lines.first().cloned().unwrap_or_default(),
                 auth_mechanisms,
                 if relay {
                     format!(", relay={relay_result}")
+                } else {
+                    String::new()
+                },
+                if !enum_users.is_empty() {
+                    let found: Vec<String> = enum_result["exists"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
+                    format!(", enum: {}/{} mailboxes exist", found.len(), enum_users.len())
                 } else {
                     String::new()
                 }
@@ -630,6 +705,7 @@ impl Tool for SmtpProbe {
                     "tls": tls,
                     "auth_mechanisms": auth_mechanisms,
                     "relay": relay_result,
+                    "enum": enum_result,
                     "data_sent": false,
                     "traffic_id": traffic_id,
                 }),
@@ -990,6 +1066,65 @@ mod tests {
         assert_eq!(out.data["implicit_tls"], true);
         assert_eq!(out.data["auth_mechanisms"], json!(["PLAIN", "LOGIN"]));
         assert!(out.data["traffic_id"].as_i64().is_some());
+    }
+
+    #[tokio::test]
+    async fn smtp_mailbox_enumeration_classifies_exists_vs_unknown() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 1024];
+                sock.write_all(b"220 local.test ESMTP Lantern\r\n").await.unwrap();
+                loop {
+                    let n = match sock.read(&mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => n,
+                    };
+                    let cmd = String::from_utf8_lossy(&buf[..n]).to_string();
+                    if cmd.starts_with("EHLO") || cmd.starts_with("HELO") {
+                        sock.write_all(b"250-local.test\r\n250 OK\r\n").await.unwrap();
+                    } else if cmd.starts_with("MAIL FROM") {
+                        sock.write_all(b"250 2.1.0 Sender OK\r\n").await.unwrap();
+                    } else if cmd.starts_with("RCPT TO") {
+                        let known = cmd.contains("realuser@") || cmd.contains("postmaster@");
+                        let reply = if known {
+                            "250 2.1.5 Recipient OK\r\n"
+                        } else {
+                            "550 5.1.1 User unknown\r\n"
+                        };
+                        sock.write_all(reply.as_bytes()).await.unwrap();
+                    } else if cmd.starts_with("QUIT") {
+                        sock.write_all(b"221 Bye\r\n").await.unwrap();
+                        break;
+                    }
+                }
+            }
+        });
+        let out = SmtpProbe
+            .execute(
+                json!({
+                    "host": "127.0.0.1", "port": port,
+                    "enum_users": ["realuser", "ghost", "postmaster"],
+                    "enum_domain": "local.test",
+                    "enum_delay_ms": 120,
+                }),
+                &super::super::test_ctx(),
+            )
+            .await
+            .unwrap();
+        assert!(out.ok, "{}", out.summary);
+        let en = &out.data["enum"];
+        assert_eq!(en["probed"], 3, "{}", out.summary);
+        assert_eq!(en["exists"], json!(["realuser", "postmaster"]), "{}", out.summary);
+        let rows = en["rows"].as_array().unwrap();
+        assert_eq!(rows[0]["state"], "exists");
+        assert_eq!(rows[1]["state"], "unknown");
+        assert!(out.summary.contains("2/3 mailboxes exist"), "{}", out.summary);
     }
 
     proptest! {

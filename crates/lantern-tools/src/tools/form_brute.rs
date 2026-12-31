@@ -292,6 +292,14 @@ fn classify_hit(
         if back {
             return (false, "302 back to the login page".into());
         }
+        if let Some(loc) = outcome.location.as_deref() {
+            let lower = loc.to_ascii_lowercase();
+            for marker in ["errorid=", "error=", "failed", "denied", "invalid"] {
+                if lower.contains(marker) {
+                    return (false, format!("302 carries a failure marker ({marker} in `{loc}`)"));
+                }
+            }
+        }
         return (true, "302 away from the login URL".into());
     }
     if outcome.status == 200 && serves_login_form(&outcome.body) {
