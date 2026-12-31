@@ -79,9 +79,96 @@ pub struct HostToolEntry {
 
 pub struct Registry {
 
-    tools: Mutex<Vec<Arc<dyn Tool>>>,
+    tools: Arc<Mutex<Vec<Arc<dyn Tool>>>>,
     host: Vec<HostToolEntry>,
     allowlist: Vec<String>,
+}
+
+pub const FULL_SCHEMA_FOCUS: usize = 6;
+pub const TOOL_SCHEMA_NAME: &str = "tool_schema";
+const INDEX_DESCRIPTION_CHARS: usize = 60;
+const TOOL_SCHEMA_DESCRIPTION: &str =
+    "Return the full JSON argument schema of one registered tool, looked up by name";
+
+pub struct FocusedTools {
+    pub defs: Vec<ToolDef>,
+    pub index_only: Vec<String>,
+}
+
+fn tool_schema_parameters() -> serde_json::Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "name": {
+                "type": "string",
+                "description": "the tool name to fetch the schema of"
+            }
+        },
+        "required": ["name"]
+    })
+}
+
+pub fn tool_schema_def() -> ToolDef {
+    ToolDef::new(
+        TOOL_SCHEMA_NAME,
+        TOOL_SCHEMA_DESCRIPTION,
+        tool_schema_parameters(),
+    )
+}
+
+fn index_description(description: &str) -> String {
+    let mut out: String = description.chars().take(INDEX_DESCRIPTION_CHARS).collect();
+    if out.chars().count() < description.chars().count() {
+        out.push('…');
+    }
+    out
+}
+
+pub struct ToolSchema {
+    tools: Arc<Mutex<Vec<Arc<dyn Tool>>>>,
+}
+
+impl Tool for ToolSchema {
+    fn name(&self) -> &'static str {
+        TOOL_SCHEMA_NAME
+    }
+
+    fn description(&self) -> &'static str {
+        TOOL_SCHEMA_DESCRIPTION
+    }
+
+    fn parameters(&self) -> serde_json::Value {
+        tool_schema_parameters()
+    }
+
+    fn execute<'a>(
+        &'a self,
+        input: serde_json::Value,
+        _ctx: &'a ToolCtx,
+    ) -> crate::exec::BoxFutureTool<'a, anyhow::Result<ToolOutput>> {
+        Box::pin(async move {
+            let name = input
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .unwrap_or("");
+            if name.is_empty() {
+                return Ok(ToolOutput::failed(
+                    "tool_schema needs the `name` of the tool to fetch",
+                ));
+            }
+            let tools = self.tools.lock().unwrap_or_else(|e| e.into_inner());
+            match tools.iter().find(|t| t.name() == name) {
+                Some(tool) => Ok(ToolOutput::ok(
+                    format!("schema of {name}"),
+                    json!({"tool": name, "parameters": tool.parameters()}),
+                )),
+                None => Ok(ToolOutput::failed(format!(
+                    "unknown tool `{name}`; pick a name from your tool list"
+                ))),
+            }
+        })
+    }
 }
 
 impl Registry {
@@ -170,8 +257,18 @@ impl Registry {
             Arc::new(crate::tools::win_beacon::WinBeaconDeploy),
             Arc::new(crate::tools::win_beacon::WinBeaconCredSurface),
             Arc::new(crate::tools::phish_proxy::PhishProxy),
+            Arc::new(crate::tools::crypto_exploit::CryptoExploit),
+            Arc::new(crate::tools::crypto_audit::CryptoAudit),
         ];
         tools.sort_by_key(|t| t.name());
+
+        let shared: Arc<Mutex<Vec<Arc<dyn Tool>>>> = Arc::new(Mutex::new(tools));
+        shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(Arc::new(ToolSchema {
+                tools: Arc::clone(&shared),
+            }));
 
         let all_host = crate::tools::host::host_tools();
         let allowlist: Vec<String> = config.allowlist.iter().cloned().collect();
@@ -181,11 +278,14 @@ impl Registry {
             .collect();
 
         for h in &host {
-            tools.push(Arc::new(crate::tools::host::HostTool { entry: h.clone() }));
+            shared
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(Arc::new(crate::tools::host::HostTool { entry: h.clone() }));
         }
 
         Ok(Self {
-            tools: Mutex::new(tools),
+            tools: shared,
             host,
             allowlist,
         })
@@ -256,6 +356,57 @@ impl Registry {
             .filter(|t| focus.contains(&t.name()))
             .map(|t| ToolDef::new(t.name(), t.description(), t.parameters()))
             .collect()
+    }
+
+    pub fn defs_index(&self) -> Vec<ToolDef> {
+        self.tools
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|t| ToolDef::new(t.name(), &index_description(t.description()), json!({})))
+            .collect()
+    }
+
+    pub fn defs_index_for(&self, focus: &[&str]) -> Vec<ToolDef> {
+        if focus.is_empty() {
+            return Vec::new();
+        }
+        self.tools
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|t| focus.contains(&t.name()))
+            .map(|t| {
+                ToolDef::new(t.name(), &index_description(t.description()), json!({}))
+            })
+            .collect()
+    }
+
+    pub fn focused_tools(&self, focus: &[&str]) -> FocusedTools {
+        if focus.is_empty() {
+            return FocusedTools {
+                defs: self.defs(),
+                index_only: Vec::new(),
+            };
+        }
+        let core = focus.len().min(FULL_SCHEMA_FOCUS);
+        let (head, tail) = focus.split_at(core);
+        let mut defs = self.defs_for(head);
+        defs.push(tool_schema_def());
+        let head_names: std::collections::HashSet<&str> = head.iter().copied().collect();
+        let mut seen = std::collections::HashSet::new();
+        let mut index_only = Vec::new();
+        for d in self.defs_index_for(tail) {
+            if defs.iter().any(|e| e.name == d.name) {
+                continue;
+            }
+            if head_names.contains(d.name.as_str()) || !seen.insert(d.name.clone()) {
+                continue;
+            }
+            index_only.push(d.name.clone());
+            defs.push(d);
+        }
+        FocusedTools { defs, index_only }
     }
 
     pub fn names(&self) -> Vec<&'static str> {
@@ -564,5 +715,92 @@ mod tests {
         let msg = err.to_string();
         assert!(msg.contains("unknown tool"), "{msg}");
         assert!(msg.contains("port_scan"), "should list what exists: {msg}");
+    }
+
+    #[test]
+    fn defs_index_for_keeps_names_and_drops_the_schema_bulk() {
+        let (reg, _ctx) = make(false, "nmap,sqlmap");
+        let index = reg.defs_index_for(&["port_scan", "dns_lookup", "port_scan"]);
+        assert_eq!(index.len(), 2, "registry tools are unique, focus dupes collapse");
+        for d in &index {
+            assert_eq!(d.parameters, json!({}), "{} must carry no schema", d.name);
+            assert!(
+                d.description.chars().count() <= INDEX_DESCRIPTION_CHARS + 1,
+                "{} index description too long: {:?}",
+                d.name,
+                d.description
+            );
+        }
+        let full = reg.defs_for(&["port_scan"]);
+        assert!(
+            full[0].parameters.get("properties").is_some(),
+            "full defs keep the schema: {}",
+            full[0].name
+        );
+        assert!(reg.defs_index_for(&[]).is_empty());
+    }
+
+    #[test]
+    fn focused_tools_splits_core_from_index_only() {
+        let (reg, _ctx) = make(false, "");
+        let focus = [
+            "dns_lookup",
+            "port_scan",
+            "whois",
+            "http_probe",
+            "tls_inspect",
+            "web_crawl",
+            "secret_scan",
+            "dir_bruteforce",
+            "cve_match",
+            "dns_lookup",
+        ];
+        let focused = reg.focused_tools(&focus);
+        assert_eq!(focused.defs.len(), 6 + 1 + 3, "core + tool_schema + unique index");
+        assert!(focused
+            .defs
+            .iter()
+            .any(|d| d.name == TOOL_SCHEMA_NAME && d.parameters != json!({})));
+        assert_eq!(
+            focused.index_only,
+            vec![
+                "cve_match".to_string(),
+                "dir_bruteforce".to_string(),
+                "secret_scan".to_string()
+            ],
+            "index-only follows the registry's name order"
+        );
+        let short = reg.focused_tools(&["memory_search", "ask_operator", "plan_patch"]);
+        assert!(short.index_only.is_empty(), "focus under the core size stays full");
+        assert!(short.defs.iter().any(|d| d.name == TOOL_SCHEMA_NAME));
+        let everything = reg.focused_tools(&[]);
+        assert_eq!(everything.defs.len(), reg.defs().len());
+        assert!(everything.index_only.is_empty());
+    }
+
+    #[tokio::test]
+    async fn tool_schema_returns_exactly_the_registry_schema() {
+        let (reg, ctx) = make(false, "");
+        assert!(reg.get(TOOL_SCHEMA_NAME).is_some(), "tool_schema is registered");
+        let out = reg
+            .execute(TOOL_SCHEMA_NAME, json!({"name": "port_scan"}), &ctx)
+            .await
+            .unwrap();
+        assert!(out.ok, "{:?}", out.summary);
+        assert_eq!(
+            out.data["parameters"],
+            reg.get("port_scan").unwrap().parameters(),
+            "the served schema must be the registry's own"
+        );
+        let missing = reg
+            .execute(TOOL_SCHEMA_NAME, json!({"name": "no_such_tool"}), &ctx)
+            .await
+            .unwrap();
+        assert!(!missing.ok, "{:?}", missing.summary);
+        let empty = reg
+            .execute(TOOL_SCHEMA_NAME, json!({}), &ctx)
+            .await
+            .unwrap();
+        assert!(!empty.ok, "{:?}", empty.summary);
     }
 }
