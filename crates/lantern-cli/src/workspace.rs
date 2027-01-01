@@ -482,8 +482,8 @@ mod tests {
                 Ok(slug) => {
                     prop_assert!(!slug.is_empty() && slug.len() <= 64);
                     prop_assert!(slug.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')));
-                    prop_assert_eq!(slug, raw.trim().to_ascii_lowercase());
-                    prop_assert_eq!(safe_slug(&slug).unwrap(), slug);
+                    prop_assert_eq!(slug.clone(), raw.trim().to_ascii_lowercase());
+                    prop_assert_eq!(safe_slug(&slug).unwrap(), slug.clone());
                 }
                 Err(_) => {
                     let slug = raw.trim().to_ascii_lowercase();

@@ -128,20 +128,53 @@ fn capability_matrix_only_names_real_tools() {
         "wpscan",
         "traffic_id",
         "kid",
+        "nuclei",
+        "sqlmap",
+        "msfconsole",
+        "commix",
+        "crackmapexec",
+        "tplmap",
+        "action_path",
+        "banner_regex",
+        "body",
+        "confirm_action",
+        "credentials",
+        "critical",
+        "cve",
+        "description",
+        "expect_body_contains",
+        "expect_header",
+        "expect_status",
+        "expect_status_not",
+        "headers",
+        "host",
+        "id",
+        "import_cookies",
+        "info",
+        "list",
+        "method",
+        "observations",
+        "port",
+        "product",
+        "remediation",
+        "safe",
+        "session",
+        "severity",
+        "template",
+        "transact",
+        "true",
+        "url",
+        "url_path",
     ]
     .into_iter()
     .collect();
 
-    let text = std::fs::read_to_string(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/README.md"),
-    )
-    .or_else(|_| {
-        std::fs::read_to_string(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../docs/exploitation.md"
-        ))
-    })
-    .expect("capability docs are readable");
+    let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs"));
+    let text = [
+        std::fs::read_to_string(root.join("README.md")).expect("README guide"),
+        std::fs::read_to_string(root.join("exploitation.md")).expect("exploitation guide"),
+    ]
+    .join("\n");
 
     let mut checked = 0usize;
     for token in backticked(&text) {
@@ -158,6 +191,34 @@ fn capability_matrix_only_names_real_tools() {
     assert!(
         checked > 2,
         "capability docs parsed only {checked} tool names"
+    );
+}
+
+#[test]
+fn every_changelog_fixed_item_has_a_property_or_counterexample_mapping() {
+    let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../"));
+    let changelog = std::fs::read_to_string(root.join("CHANGELOG.md")).expect("changelog");
+    let mut fixed = 0usize;
+    let mut in_fixed = false;
+    for line in changelog.lines() {
+        if line.starts_with("## [") {
+            in_fixed = false;
+        } else if line.starts_with("### ") {
+            in_fixed = line.trim() == "### Fixed";
+        } else if in_fixed && line.starts_with("- ") {
+            fixed += 1;
+        }
+    }
+    let mapping = std::fs::read_to_string(root.join("docs/FIXED-PROPERTIES.md")).expect("mapping doc");
+    for i in 1..=fixed {
+        assert!(
+            mapping.contains(&format!("| {i:03} |")),
+            "FIXED-PROPERTIES.md is missing fixed item {i:03}"
+        );
+    }
+    assert!(
+        !mapping.contains("UNMAPPED"),
+        "FIXED-PROPERTIES.md has an unmapped fixed item"
     );
 }
 

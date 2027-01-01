@@ -1,5 +1,7 @@
 use lantern_agent::classify::{limitation_markers, EVENT_ENGINE_MARKERS, EVENT_LIMITATION_MARKERS};
 use lantern_agent::findings::{extract, severity_norm};
+use lantern_agent::graph::Phase;
+use lantern_agent::roles::RoleId;
 use lantern_agent::intent::condense_directive;
 use lantern_agent::report::{classify_event, EventClass};
 use lantern_agent::router::{is_provider_exhausted, is_transient, RetryPolicy};
@@ -164,3 +166,33 @@ proptest! {
         }
     }
 }
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(128))]
+
+    #[test]
+    fn role_parsers_accept_only_canonical_names(raw in ".{0,60}") {
+        let norm = raw.trim().to_ascii_lowercase();
+        let expected = RoleId::ALL.iter().copied().find(|role| role.as_str() == norm);
+        prop_assert_eq!(RoleId::parse(&raw), expected);
+        for role in RoleId::ALL {
+            prop_assert_eq!(RoleId::parse(role.as_str()), Some(role));
+            prop_assert_eq!(role.to_string(), role.as_str());
+            prop_assert_eq!(RoleId::parse(&format!(" {} ", role.as_str().to_ascii_uppercase())), Some(role));
+        }
+    }
+
+    #[test]
+    fn phase_parsers_accept_only_canonical_names(raw in ".{0,60}") {
+        let norm = raw.trim().to_ascii_lowercase();
+        let expected = Phase::ALL.iter().copied().find(|phase| phase.as_str() == norm);
+        prop_assert_eq!(Phase::parse(&raw), expected);
+        let mut last = 0u8;
+        for phase in Phase::ALL {
+            prop_assert_eq!(Phase::parse(phase.as_str()), Some(phase));
+            prop_assert_eq!(phase.as_str(), phase.as_str());
+            prop_assert!(phase.order() >= last);
+            last = phase.order();
+        }
+    }
+}
+

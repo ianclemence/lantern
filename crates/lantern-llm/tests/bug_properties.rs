@@ -1,4 +1,5 @@
 use lantern_llm::models::parse_target;
+use lantern_llm::openai_compat::Dialect;
 use lantern_llm::provider::Effort;
 use lantern_llm::util::{extract_json, plain_text, strip_fences};
 use proptest::prelude::*;
@@ -95,4 +96,26 @@ fn effort_budgets_grow_with_effort_level() {
     }
     assert_eq!(Effort::Off.token_budget(), 0);
     assert!(Effort::Max.token_budget() > Effort::High.token_budget());
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(128))]
+
+    #[test]
+    fn dialect_parsers_accept_only_canonical_names(raw in ".{0,60}") {
+        let cases = [
+            ("openai", Dialect::OpenAi),
+            ("deepseek", Dialect::DeepSeek),
+            ("openrouter", Dialect::OpenRouter),
+            ("qwen", Dialect::Qwen),
+            ("thinking_toggle", Dialect::ThinkingToggle),
+            ("no_reasoning", Dialect::NoReasoning),
+        ];
+        let expected = cases.iter().find(|(name, _)| *name == raw).map(|(_, value)| *value);
+        prop_assert_eq!(Dialect::parse(&raw), expected);
+        for (name, value) in cases {
+            prop_assert_eq!(Dialect::parse(name), Some(value));
+            prop_assert_eq!(Dialect::parse(&name.to_ascii_uppercase()), None);
+        }
+    }
 }

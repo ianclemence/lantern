@@ -46,6 +46,8 @@ index when you need a specific guide.
 - [Performance](PERFORMANCE.md) records the measured hot paths and storage
   caches.
 - [Invariants](INVARIANTS.md) maps fixed defect classes to property tests.
+- [Fixed-defect mapping](FIXED-PROPERTIES.md) maps every CHANGELOG fixed
+  item and enum parser variant to a property test or counterexample.
 
 ## Commands
 
