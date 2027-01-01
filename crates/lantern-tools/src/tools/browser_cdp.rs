@@ -19,6 +19,45 @@ pub struct CdpSession {
     pub http_base: String,
 }
 
+pub fn tor_socks_endpoint(raw: &str) -> Result<(String, u16)> {
+    let trimmed = raw.trim();
+    let body = trimmed
+        .strip_prefix("socks5://")
+        .or_else(|| trimmed.strip_prefix("socks://"))
+        .unwrap_or(trimmed);
+    let (host, port) = body
+        .rsplit_once(':')
+        .ok_or_else(|| anyhow!("LANTERN_TOR_SOCKS must be host:port, got `{raw}`"))?;
+    let host = host.trim().trim_start_matches('[').trim_end_matches(']');
+    if host.is_empty() {
+        return Err(anyhow!("LANTERN_TOR_SOCKS host is empty in `{raw}`"));
+    }
+    let port = port
+        .parse::<u16>()
+        .map_err(|_| anyhow!("LANTERN_TOR_SOCKS has a bad port in `{raw}`"))?;
+    Ok((host.to_string(), port))
+}
+
+fn tor_socks_from_env() -> Result<(String, u16)> {
+    let raw = std::env::var("LANTERN_TOR_SOCKS").unwrap_or_else(|_| "127.0.0.1:9050".into());
+    tor_socks_endpoint(&raw)
+}
+
+async fn ensure_tor_reachable(host: &str, port: u16) -> Result<()> {
+    let addr = format!("{host}:{port}");
+    let attempt = tokio::time::timeout(
+        Duration::from_secs(2),
+        TcpStream::connect(addr.as_str()),
+    )
+    .await;
+    match attempt {
+        Ok(Ok(_)) => Ok(()),
+        _ => Err(anyhow!(
+            "Tor SOCKS proxy is not reachable at {addr}; start Tor or set LANTERN_TOR_SOCKS"
+        )),
+    }
+}
+
 fn find_chromium() -> Result<String> {
     for name in [
         "chromium",
@@ -68,6 +107,8 @@ pub fn guard_url(url: &str) -> Result<String> {
 
 impl CdpSession {
     pub async fn launch(start_url: &str) -> Result<Self> {
+        let (socks_host, socks_port) = tor_socks_from_env()?;
+        ensure_tor_reachable(&socks_host, socks_port).await?;
         let bin = find_chromium()?;
         let port = pick_free_port().await?;
         let data_dir = std::env::temp_dir().join(format!(
@@ -82,13 +123,24 @@ impl CdpSession {
             .args([
                 format!("--remote-debugging-port={port}"),
                 format!("--user-data-dir={}", profile.display()),
+                format!("--proxy-server=socks5://{socks_host}:{socks_port}"),
+                "--proxy-bypass-list=localhost;127.0.0.1;[::1]".to_string(),
+                "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1".to_string(),
+                "--disable-quic".to_string(),
+                "--force-webrtc-ip-handling-policy=disable_non_proxied_udp".to_string(),
+                "--webrtc-ip-handling-policy=disable_non_proxied_udp".to_string(),
+                "--disable-background-networking".to_string(),
+                "--disable-component-update".to_string(),
+                "--disable-domain-reliability".to_string(),
+                "--no-pings".to_string(),
                 "--headless=old".to_string(),
                 "--window-size=1440,900".to_string(),
                 "--disable-gpu".to_string(),
                 "--no-first-run".to_string(),
                 "--no-default-browser-check".to_string(),
                 format!("--crash-dumps-dir={}", crash.display()),
-                "--disable-features=Translate,MediaRouter".to_string(),
+                "--disable-features=Translate,MediaRouter,OptimizationHints".to_string(),
+                "--disable-sync".to_string(),
                 "about:blank".to_string(),
             ])
 

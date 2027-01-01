@@ -130,11 +130,12 @@ impl Tool for BrowserOpen {
         "browser_open"
     }
     fn description(&self) -> &'static str {
-        "Open a page in Lantern's built-in headless browser (system Chromium \
-         over CDP) and return its accessibility snapshot with element refs \
-         (@e1, @e2, ...). Reuse the refs with browser_click / browser_type; \
-         take a fresh snapshot after navigation or DOM changes. The browser \
-         session persists between calls until browser_close."
+        "Open a page in Lantern's built-in headless browser (Chromium routed \
+         through Tor SOCKS, no direct connections or local DNS) and return its \
+         accessibility snapshot with element refs (@e1, @e2, ...). Reuse the \
+         refs with browser_click / browser_type; take a fresh snapshot after \
+         navigation or DOM changes. The browser session persists between \
+         calls until browser_close."
     }
     fn parameters(&self) -> serde_json::Value {
         json!({
@@ -468,7 +469,7 @@ impl Tool for BrowserClose {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tools::browser_cdp::{base64_decode, guard_url};
+    use crate::tools::browser_cdp::{base64_decode, guard_url, tor_socks_endpoint};
 
     fn ax(role: &str, name: &str, bounds: Option<(f64, f64, f64, f64)>) -> AxNode {
         AxNode {
@@ -516,6 +517,21 @@ mod tests {
         assert!(guard_url("about:blank").is_ok());
         assert!(guard_url("file:///etc/passwd").is_err());
         assert!(guard_url("javascript:alert(1)").is_err());
+    }
+
+    #[test]
+    fn tor_socks_endpoint_parses_defaults_and_rejects_bad_values() {
+        assert_eq!(
+            tor_socks_endpoint("127.0.0.1:9050").unwrap(),
+            ("127.0.0.1".to_string(), 9050)
+        );
+        assert_eq!(
+            tor_socks_endpoint("socks5://127.0.0.1:9150").unwrap(),
+            ("127.0.0.1".to_string(), 9150)
+        );
+        assert!(tor_socks_endpoint("127.0.0.1").is_err());
+        assert!(tor_socks_endpoint(":9050").is_err());
+        assert!(tor_socks_endpoint("127.0.0.1:notaport").is_err());
     }
 
     #[test]
