@@ -181,6 +181,22 @@ pub static SKILLS: &[Skill] = &[
         }],
     },
     Skill {
+        name: "tor-concealment",
+        description: "Tor-only egress for attacks and Lantern's built-in browser: exit checks, circuit rotation, Cloudflare block-vs-challenge classification, and Tor Browser WebDriver BiDi.",
+        files: &[SkillFile {
+            name: "SKILL.md",
+            text: include_str!("../assets/tor-concealment/SKILL.md"),
+        }],
+    },
+    Skill {
+        name: "fintech-key-hunt",
+        description: "Find leaked live Paystack, Flutterwave and Stripe keys in public code with Sourcegraph, verify them, and extract merchant customers, transactions and card metadata.",
+        files: &[SkillFile {
+            name: "SKILL.md",
+            text: include_str!("../assets/fintech-key-hunt/SKILL.md"),
+        }],
+    },
+    Skill {
         name: "socratic-tutor",
         description: "Structured Socratic operator training: diagnostic placement, a \
                       skill map, spaced review and a final assessment.",
