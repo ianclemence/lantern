@@ -160,3 +160,25 @@ fn capability_matrix_only_names_real_tools() {
         "capability docs parsed only {checked} tool names"
     );
 }
+
+#[test]
+fn docs_folder_contains_only_markdown_guides() {
+    let dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs"));
+    let mut guides = 0usize;
+    for entry in std::fs::read_dir(dir).expect("docs dir") {
+        let path = entry.expect("entry").path();
+        assert!(
+            path.extension().and_then(|e| e.to_str()) == Some("md"),
+            "docs contains a non-guide file: {}",
+            path.display()
+        );
+        let text = std::fs::read_to_string(&path).expect("guide readable");
+        assert!(
+            text.lines().any(|line| line.starts_with("# ")),
+            "{} has no guide heading",
+            path.display()
+        );
+        guides += 1;
+    }
+    assert!(guides >= 15, "expected the guide set, found {guides} files");
+}

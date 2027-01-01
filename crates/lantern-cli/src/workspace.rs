@@ -437,6 +437,65 @@ pub fn worker_prune(stale_secs: Option<u64>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(128))]
+
+        #[test]
+        fn recursive_merge_is_idempotent_and_keeps_untouched_fields(
+            base in prop::collection::vec(
+                ("[a-z]{1,6}", prop_oneof![Just(Value::String("v".into())), Just(Value::Bool(true)), Just(json!(7))]),
+                0..6
+            ),
+            patch in prop::collection::vec(
+                ("[a-z]{1,6}", prop_oneof![Just(Value::String("p".into())), Just(Value::Null), Just(json!([1, 2]))]),
+                0..6
+            ),
+            note in "[a-z0-9 ]{0,20}",
+        ) {
+            let mut base_map = Map::new();
+            for (k, v) in base {
+                base_map.insert(k, v);
+            }
+            base_map.insert("nested".into(), json!({"keep": "yes", "note": note}));
+            let mut patch_map = Map::new();
+            for (k, v) in patch {
+                patch_map.insert(k, v);
+            }
+            patch_map.insert("nested".into(), json!({"note": "new"}));
+            let original_keys: Vec<String> = base_map.keys().cloned().collect();
+            merge(&mut base_map, &patch_map);
+            let once = Value::Object(base_map.clone());
+            for key in original_keys {
+                prop_assert!(base_map.contains_key(&key));
+            }
+            prop_assert_eq!(&base_map["nested"]["keep"], &json!("yes"));
+            prop_assert_eq!(&base_map["nested"]["note"], &json!("new"));
+            merge(&mut base_map, &patch_map);
+            prop_assert_eq!(Value::Object(base_map), once);
+        }
+
+        #[test]
+        fn safe_slug_is_canonical_or_rejected(raw in ".{0,120}") {
+            match safe_slug(&raw) {
+                Ok(slug) => {
+                    prop_assert!(!slug.is_empty() && slug.len() <= 64);
+                    prop_assert!(slug.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')));
+                    prop_assert_eq!(slug, raw.trim().to_ascii_lowercase());
+                    prop_assert_eq!(safe_slug(&slug).unwrap(), slug);
+                }
+                Err(_) => {
+                    let slug = raw.trim().to_ascii_lowercase();
+                    prop_assert!(
+                        slug.is_empty()
+                            || slug.len() > 64
+                            || slug.chars().any(|c| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn workspace_flow() {

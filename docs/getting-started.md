@@ -48,7 +48,7 @@ If `cargo` is not on `PATH` yet, prefix commands with
 ```
 
 ```
-lantern 0.8.0
+lantern 0.11.0
 target      aarch64-linux
 provider    numes:deepseek/deepseek-v4.1-flash-1214-abliterated
 data root   /home/ianclemence/.local/share/lantern

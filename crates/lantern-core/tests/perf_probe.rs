@@ -146,6 +146,16 @@ fn probe_storage_scaling() {
     let vec = vec![0.5f32; DIMS];
 
     println!("\n== storage probe: {MEMORY_ROWS} memory, {TRAFFIC_ROWS} traffic, {FINDING_ROWS} findings, {ASSET_ROWS} assets, {NODE_ROWS} nodes");
+    let cold = Instant::now();
+    let _ = db.memory_vector("example.com", &vec, 6);
+    println!("memory_vector (cold)      {:9.2} ms", cold.elapsed().as_secs_f64() * 1_000.0);
+    let cold = Instant::now();
+    let _ = db.memory_keyword("example.com", "nmap port", 6);
+    println!("memory_keyword (cold)     {:9.2} ms", cold.elapsed().as_secs_f64() * 1_000.0);
+    let other = vec![0.25f32; DIMS];
+    let fresh = Instant::now();
+    let _ = db.memory_search("example.com", "open host", Some(&other), 6);
+    println!("memory_search (new query) {:9.2} ms", fresh.elapsed().as_secs_f64() * 1_000.0);
     println!(
         "memory_add (dedup)        {:9.2} ms",
         time(100, || db.memory_add(

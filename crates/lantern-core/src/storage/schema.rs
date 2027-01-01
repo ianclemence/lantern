@@ -1,6 +1,6 @@
 
 
-pub const SCHEMA_VERSION: i64 = 10;
+pub const SCHEMA_VERSION: i64 = 11;
 
 pub const DDL: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -121,6 +121,7 @@ CREATE TABLE IF NOT EXISTS findings (
     status      TEXT NOT NULL DEFAULT 'open'
 );
 CREATE INDEX IF NOT EXISTS idx_findings_flow ON findings(flow_id, severity);
+CREATE INDEX IF NOT EXISTS idx_findings_flow_id ON findings(flow_id, id);
 
 CREATE TABLE IF NOT EXISTS artifacts (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -281,6 +282,7 @@ CREATE TABLE IF NOT EXISTS exploration_nodes (
     updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_nodes_flow ON exploration_nodes(flow_id, kind, state);
+CREATE INDEX IF NOT EXISTS idx_nodes_flow_id ON exploration_nodes(flow_id, id);
 CREATE INDEX IF NOT EXISTS idx_nodes_goal ON exploration_nodes(goal_id);
 CREATE INDEX IF NOT EXISTS idx_nodes_parent ON exploration_nodes(parent_id);
 

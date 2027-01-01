@@ -1,7 +1,7 @@
 
 
 use super::models::*;
-use super::{cosine, decode_embedding, encode_embedding, Db};
+use super::{decode_embedding, dot_fast, encode_embedding, norm_fast, CachedEmbedding, Db, EmbeddingIndex, IndexedRow, Posting, TextIndex};
 use crate::error::Result;
 use crate::timeutil;
 use rusqlite::{params, OptionalExtension, Row};
@@ -18,6 +18,59 @@ pub struct Stats {
     pub events: i64,
     pub artifacts: i64,
     pub artifact_bytes: i64,
+}
+
+fn tokenize(raw: &str) -> Vec<String> {
+    raw.split(|c: char| !c.is_alphanumeric())
+        .filter(|t| t.len() > 1)
+        .map(|t| t.to_lowercase())
+        .collect()
+}
+
+fn scope_matches(scope: &str, candidate: &str) -> bool {
+    candidate == scope || candidate == "global"
+}
+
+impl TextIndex {
+    fn search(&self, scope: &str, tokens: &[String], limit: usize) -> Vec<i64> {
+        if limit == 0 || self.rows.is_empty() || tokens.is_empty() {
+            return Vec::new();
+        }
+        let total = self.rows.len() as f64;
+        let mut scores: std::collections::HashMap<usize, f64> = std::collections::HashMap::new();
+        for token in tokens {
+            let Some(postings) = self.postings.get(token) else {
+                continue;
+            };
+            let df = postings.len() as f64;
+            let idf = ((total - df + 0.5) / (df + 0.5) + 1.0).ln().max(0.0);
+            for posting in postings {
+                let row = &self.rows[posting.row];
+                if !scope_matches(scope, &row.scope) {
+                    continue;
+                }
+                let tf = f64::from(posting.tf);
+                let denom = tf + 1.2 * (0.25 + 0.75 * row.len / self.avg_len);
+                *scores.entry(posting.row).or_insert(0.0) += idf * tf * 2.2 / denom.max(f64::MIN_POSITIVE);
+            }
+        }
+        let mut ranked: Vec<(usize, f64)> = scores.into_iter().collect();
+        ranked.sort_unstable_by(|a, b| {
+            b.1.partial_cmp(&a.1)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| {
+                    let ra = &self.rows[a.0];
+                    let rb = &self.rows[b.0];
+                    rb.priority
+                        .cmp(&ra.priority)
+                        .then_with(|| rb.updated_at.cmp(&ra.updated_at))
+                        .then_with(|| rb.created_at.cmp(&ra.created_at))
+                        .then_with(|| ra.id.cmp(&rb.id))
+                })
+        });
+        ranked.truncate(limit);
+        ranked.into_iter().map(|(i, _)| self.rows[i].id).collect()
+    }
 }
 
 impl Db {
@@ -934,7 +987,7 @@ impl Db {
         let blob = embedding.map(encode_embedding);
         let now = timeutil::now();
         let priority = priority.clamp(0, 100);
-        self.with(|c| {
+        let (id, inserted) = self.with(|c| {
             let existing: Option<i64> = c
                 .query_row(
                     "SELECT id FROM memory
@@ -955,7 +1008,7 @@ impl Db {
                      WHERE id = ?1",
                     params![id, priority, now],
                 )?;
-                return Ok(id);
+                return Ok((id, false));
             }
             c.execute(
                 "INSERT INTO memory
@@ -969,8 +1022,10 @@ impl Db {
                 "INSERT INTO memory_fts (rowid, text) VALUES (?1, ?2)",
                 params![id, text],
             )?;
-            Ok(id)
-        })
+            Ok((id, true))
+        })?;
+        self.invalidate_memory_cache(inserted, true);
+        Ok(id)
     }
 
     pub fn memory_add(
@@ -1001,35 +1056,33 @@ impl Db {
     const MEMORY_COLUMNS: &'static str =
         "m.id, m.scope, m.kind, m.text, m.hits, m.created_at, m.priority, m.scene, m.updated_at";
 
-    pub fn memory_keyword(&self, scope: &str, query: &str, limit: i64) -> Result<Vec<MemoryRow>> {
-        let tokens: Vec<String> = query
-            .split(|c: char| !c.is_alphanumeric())
-            .filter(|t| t.len() > 1)
-            .map(|t| format!("\"{}\"", t.replace('"', "")))
-            .collect();
-
-        if !tokens.is_empty() {
-            let match_expr = tokens.join(" OR ");
-            let rows = self.with(|c| {
+    fn memory_rows_by_ids(&self, ids: &[i64]) -> Result<Vec<MemoryRow>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut rows = Vec::with_capacity(ids.len());
+        for chunk in ids.chunks(400) {
+            let placeholders = std::iter::repeat("?")
+                .take(chunk.len())
+                .collect::<Vec<_>>()
+                .join(",");
+            let mut part = self.with(|c| {
                 let mut st = c.prepare(&format!(
-                    "SELECT {}
-                     FROM memory_fts f
-                     JOIN memory m ON m.id = f.rowid
-                     WHERE memory_fts MATCH ?1 AND (m.scope = ?2 OR m.scope = 'global')
-                     ORDER BY rank LIMIT ?3",
+                    "SELECT {} FROM memory m WHERE m.id IN ({placeholders})",
                     Self::MEMORY_COLUMNS
                 ))?;
-                let rows =
-                    st.query_map(params![match_expr, scope, limit], Self::memory_from_row)?;
+                let rows = st.query_map(
+                    rusqlite::params_from_iter(chunk.iter()),
+                    Self::memory_from_row,
+                )?;
                 Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
-            });
-            if let Ok(rows) = rows {
-                if !rows.is_empty() {
-                    return Ok(rows);
-                }
-            }
+            })?;
+            rows.append(&mut part);
         }
+        Ok(rows)
+    }
 
+    fn keyword_like(&self, scope: &str, query: &str, limit: i64) -> Result<Vec<MemoryRow>> {
         let like = format!("%{}%", query.replace('%', "").replace('_', ""));
         self.with(|c| {
             let mut st = c.prepare(&format!(
@@ -1043,61 +1096,206 @@ impl Db {
         })
     }
 
+    fn text_index(&self) -> Result<std::sync::Arc<TextIndex>> {
+        {
+            let cache = self.memory_cache_lock();
+            if let Some(index) = &cache.text {
+                return Ok(index.clone());
+            }
+        }
+        let raw: Vec<(i64, String, String, i64, i64, i64)> = self.with(|c| {
+            let mut st = c.prepare(
+                "SELECT id, scope, text, priority, created_at, updated_at
+                 FROM memory ORDER BY id",
+            )?;
+            let rows = st.query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+            })?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })?;
+        let mut rows = Vec::with_capacity(raw.len());
+        let mut postings: std::collections::HashMap<String, Vec<Posting>> =
+            std::collections::HashMap::new();
+        let mut total_len = 0usize;
+        for (index, (id, scope, text, priority, created_at, updated_at)) in
+            raw.into_iter().enumerate()
+        {
+            let tokens = tokenize(&text);
+            let len = tokens.len();
+            total_len += len;
+            let mut counts: std::collections::HashMap<String, u32> =
+                std::collections::HashMap::new();
+            for token in tokens {
+                *counts.entry(token).or_default() += 1;
+            }
+            for (token, tf) in counts {
+                postings
+                    .entry(token)
+                    .or_default()
+                    .push(Posting { row: index, tf });
+            }
+            rows.push(IndexedRow {
+                id,
+                scope,
+                priority,
+                created_at,
+                updated_at,
+                len: len as f64,
+            });
+        }
+        let avg_len = if rows.is_empty() {
+            1.0
+        } else {
+            (total_len as f64 / rows.len() as f64).max(1.0)
+        };
+        let index = std::sync::Arc::new(TextIndex {
+            rows,
+            postings,
+            avg_len,
+        });
+        self.memory_cache_lock().text = Some(index.clone());
+        Ok(index)
+    }
+
+    pub fn memory_keyword(&self, scope: &str, query: &str, limit: i64) -> Result<Vec<MemoryRow>> {
+        let limit = limit.clamp(0, 1_000);
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let key = (scope.to_string(), query.to_string(), limit);
+        {
+            let cache = self.memory_cache_lock();
+            if let Some(rows) = cache.keyword.get(&key) {
+                return Ok(rows.clone());
+            }
+        }
+        let tokens = tokenize(query);
+        let rows = if tokens.is_empty() {
+            self.keyword_like(scope, query, limit)?
+        } else {
+            let index = self.text_index()?;
+            let ids = index.search(scope, &tokens, limit as usize);
+            if ids.is_empty() {
+                self.keyword_like(scope, query, limit)?
+            } else {
+                let mut fetched = self.memory_rows_by_ids(&ids)?;
+                let order: std::collections::HashMap<i64, usize> = ids
+                    .iter()
+                    .enumerate()
+                    .map(|(rank, id)| (*id, rank))
+                    .collect();
+                fetched.sort_by_key(|row| order.get(&row.id).copied().unwrap_or(usize::MAX));
+                fetched
+            }
+        };
+        {
+            let mut cache = self.memory_cache_lock();
+            if cache.keyword.len() >= 512 {
+                cache.keyword.clear();
+            }
+            cache.keyword.insert(key, rows.clone());
+        }
+        Ok(rows)
+    }
+
+    fn embedding_index(&self) -> Result<std::sync::Arc<EmbeddingIndex>> {
+        {
+            let cache = self.memory_cache_lock();
+            if let Some(index) = &cache.embeddings {
+                return Ok(index.clone());
+            }
+        }
+        let raw: Vec<(i64, String, Vec<u8>)> = self.with(|c| {
+            let mut st = c.prepare(
+                "SELECT id, scope, embedding FROM memory
+                 WHERE embedding IS NOT NULL ORDER BY id",
+            )?;
+            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })?;
+        let mut rows = Vec::new();
+        let mut scopes: std::collections::HashMap<String, Vec<usize>> =
+            std::collections::HashMap::new();
+        for (id, scope, blob) in raw {
+            let Some(values) = decode_embedding(&blob) else {
+                continue;
+            };
+            if values.is_empty() {
+                continue;
+            }
+            let norm = norm_fast(&values);
+            let index = rows.len();
+            scopes.entry(scope).or_default().push(index);
+            rows.push(CachedEmbedding {
+                id,
+                norm,
+                values,
+            });
+        }
+        let index = std::sync::Arc::new(EmbeddingIndex { rows, scopes });
+        self.memory_cache_lock().embeddings = Some(index.clone());
+        Ok(index)
+    }
+
     pub fn memory_vector(
         &self,
         scope: &str,
         query_vec: &[f32],
         limit: i64,
     ) -> Result<Vec<MemoryRow>> {
-        let limit = limit.max(0) as usize;
+        let limit = limit.clamp(0, 1_000) as usize;
         if limit == 0 {
             return Ok(Vec::new());
         }
-        let mut scored: Vec<(i64, f32)> = self.with(|c| {
-            let mut st = c.prepare(
-                "SELECT id, embedding FROM memory
-                 WHERE (scope = ?1 OR scope = 'global') AND embedding IS NOT NULL",
-            )?;
-            let mut cur = st.query(params![scope])?;
-            let mut out = Vec::new();
-            while let Some(r) = cur.next()? {
-                let id: i64 = r.get(0)?;
-                let blob: Vec<u8> = r.get(1)?;
-                if let Some(vec) = decode_embedding(&blob) {
-                    let s = cosine(query_vec, &vec);
-                    if s > 0.0 {
-                        out.push((id, s));
-                    }
+        let key = (
+            scope.to_string(),
+            query_vec.iter().map(|v| v.to_bits()).collect::<Vec<u32>>(),
+            limit as i64,
+        );
+        {
+            let cache = self.memory_cache_lock();
+            if let Some(rows) = cache.vector.get(&key) {
+                return Ok(rows.clone());
+            }
+        }
+        let index = self.embedding_index()?;
+        let qnorm = norm_fast(query_vec);
+        let mut scored: Vec<(i64, f32)> = Vec::new();
+        if qnorm > 0.0 && qnorm.is_finite() {
+            let empty = Vec::new();
+            let local = index.scopes.get(scope).unwrap_or(&empty);
+            let global = if scope == "global" {
+                &empty
+            } else {
+                index.scopes.get("global").unwrap_or(&empty)
+            };
+            for &row_index in local.iter().chain(global.iter()) {
+                let row = &index.rows[row_index];
+                if row.values.len() != query_vec.len() || row.norm == 0.0 {
+                    continue;
+                }
+                let score = dot_fast(query_vec, &row.values) / (qnorm * row.norm);
+                if score > 0.0 {
+                    scored.push((row.id, score));
                 }
             }
-            Ok(out)
-        })?;
+        }
         if scored.len() > limit {
-            
-            scored.select_nth_unstable_by(limit - 1, |a, b| {
-                b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal)
-            });
+            let cmp = |a: &(i64, f32), b: &(i64, f32)| {
+                b.1.partial_cmp(&a.1)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| a.0.cmp(&b.0))
+            };
+            scored.select_nth_unstable_by(limit - 1, cmp);
             scored.truncate(limit);
         }
-        if scored.is_empty() {
-            return Ok(Vec::new());
-        }
+        scored.sort_unstable_by(|a, b| {
+            b.1.partial_cmp(&a.1)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.0.cmp(&b.0))
+        });
         let ids: Vec<i64> = scored.iter().map(|(id, _)| *id).collect();
-        let placeholders = std::iter::repeat("?")
-            .take(ids.len())
-            .collect::<Vec<_>>()
-            .join(",");
-        let mut rows = self.with(|c| {
-            let mut st = c.prepare(&format!(
-                "SELECT {} FROM memory m WHERE m.id IN ({placeholders})",
-                Self::MEMORY_COLUMNS
-            ))?;
-            let rows = st.query_map(
-                rusqlite::params_from_iter(ids.iter()),
-                Self::memory_from_row,
-            )?;
-            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
-        })?;
+        let mut rows = self.memory_rows_by_ids(&ids)?;
         let scores: std::collections::HashMap<i64, f32> = scored.into_iter().collect();
         for row in &mut rows {
             row.score = scores.get(&row.id).map(|s| f64::from(*s));
@@ -1106,7 +1304,15 @@ impl Db {
             b.score
                 .partial_cmp(&a.score)
                 .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.id.cmp(&b.id))
         });
+        {
+            let mut cache = self.memory_cache_lock();
+            if cache.vector.len() >= 256 {
+                cache.vector.clear();
+            }
+            cache.vector.insert(key, rows.clone());
+        }
         Ok(rows)
     }
 
@@ -1159,7 +1365,7 @@ impl Db {
     }
 
     pub fn memory_forget(&self, scope: &str) -> Result<usize> {
-        self.with(|c| {
+        let removed = self.with(|c| {
             c.execute(
                 "DELETE FROM memory_fts WHERE rowid IN (SELECT id FROM memory WHERE scope = ?1)",
                 params![scope],
@@ -1176,7 +1382,9 @@ impl Db {
                 params![format!("memory_l0_cursor:{scope}")],
             )?;
             Ok(removed)
-        })
+        })?;
+        self.invalidate_memory_cache(true, true);
+        Ok(removed)
     }
 
     pub fn memory_all(&self, limit: i64) -> Result<Vec<MemoryRow>> {
@@ -1207,7 +1415,9 @@ impl Db {
         self.with(|c| {
             c.execute("UPDATE memory SET hits = hits + 1 WHERE id=?1", params![id])?;
             Ok(())
-        })
+        })?;
+        self.invalidate_memory_cache(false, false);
+        Ok(())
     }
 
     pub fn memory_get(&self, id: i64) -> Result<Option<MemoryRow>> {
@@ -1245,7 +1455,9 @@ impl Db {
             )?;
             c.execute("UPDATE memory_fts SET text=?1 WHERE rowid=?2", params![text, id])?;
             Ok(())
-        })
+        })?;
+        self.invalidate_memory_cache(false, true);
+        Ok(())
     }
 
     pub fn memory_count(&self) -> Result<i64> {

@@ -119,7 +119,8 @@ pub fn extract(text: &str) -> Vec<NewFinding> {
     if let Some(v) = lantern_llm::util::extract_json::<Value>(text) {
         let found = match &v {
             Value::Array(a) if !a.is_empty() => a.iter().filter_map(to_finding).collect(),
-            Value::Object(_) if v.get("findings").is_some() => parse_block(&v.to_string()),
+            Value::Object(o) if o.get("findings").is_some() => parse_block(&v.to_string()),
+            Value::Object(_) => to_finding(&v).into_iter().collect(),
             _ => Vec::new(),
         };
         if !found.is_empty() {

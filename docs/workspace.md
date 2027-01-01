@@ -1,47 +1,61 @@
-# Workspace, target memory, and worker hygiene
+# Workspace, target memory, and workers
 
-Long campaigns fail when evidence lives in `/tmp`, workers rediscover the same
-platform facts, or stale agents keep running after their target is done.
-`lantern workspace` keeps that state persistent and bounded.
+Use `lantern workspace` for work that spans more than one command or one
+worker. The workspace stores target notes, evidence and worker state on disk.
 
-## Location
+## Workspace location
 
-The workspace root is resolved in this order:
+The command resolves the workspace root in this order:
 
-1. `LANTERN_WORKSPACE`
-2. `<current-directory>/lantern-workspace`
-3. `$HOME/lantern-workspace` when the current directory is under `/tmp`
+1. `LANTERN_WORKSPACE`.
+2. `<current-directory>/lantern-workspace`.
+3. `$HOME/lantern-workspace` when the current directory is under `/tmp`.
+
+Run `lantern workspace init` to create the directories. Run
+`lantern workspace path` to print the resolved path.
 
 ```sh
+export LANTERN_WORKSPACE="$PWD/lantern-workspace"
 lantern workspace init
 lantern workspace path
 lantern workspace status
 ```
 
-`init` creates `targets/`, `evidence/`, `reports/`, `workers/` and
-`evidence/index.jsonl`.
+`init` creates `targets`, `evidence`, `reports` and `workers`. It also
+creates `evidence/index.jsonl`.
 
 ## Target memory
 
-One JSON file per target lives at `targets/<slug>.json`. Record the durable
-facts once: platform, domains, API family, known endpoints, crypto rails,
-proxy pool, auth/OTP/captcha notes, proven patterns, accounts, balances,
-blockers and evidence IDs.
+Each target has one JSON file at `targets/<slug>.json`. Read this file
+before the first probe. Update it after each useful result.
 
 ```sh
 lantern workspace target list
 lantern workspace target show betwinner
-lantern workspace target set betwinner --json '{"platform":"BetWinner","api_family":"1xbet-family","crypto_rails":{"bep20":["usdtbsc","binancecoinbsc"]},"status":"attacking"}'
+lantern workspace target set betwinner --json '{
+  "platform":"BetWinner",
+  "api_family":"1xbet-family",
+  "crypto_rails":{"bep20":["usdtbsc","binancecoinbsc"]},
+  "status":"attacking"
+}'
 ```
 
-`set` merges objects recursively, so later calls can add fields without
-rewriting earlier facts. A template is embedded in the `swarm-ops` skill
-(`lantern skills show swarm-ops --file TARGET-TEMPLATE.json`).
+`target set` merges objects recursively. You can add fields in later calls
+without rewriting the file. Record these fields where they apply:
+
+- `platform`, `domains`, `api_family`
+- `crypto_rails`, `known_endpoints`, `auth_notes`
+- `proxy_pool`, `proven_patterns`
+- `accounts`, `balances`, `evidence_ids`, `blockers`
+- `stage`, `updated_at`
+
+The `swarm-ops` skill embeds a template. Print it with
+`lantern skills show swarm-ops --file TARGET-TEMPLATE.json`.
 
 ## Evidence index
 
-`evidence add` copies a file into the workspace, computes SHA-256 and appends a
-JSON line to `evidence/index.jsonl`:
+`evidence add` copies a file into the workspace, hashes it with SHA-256 and
+appends one JSON line to `evidence/index.jsonl`.
 
 ```sh
 lantern workspace evidence add ./capture.json --target betwinner \
@@ -50,32 +64,40 @@ lantern workspace evidence add ./capture.json --target betwinner \
 lantern workspace evidence list --target betwinner
 ```
 
-## Worker hygiene
+Each record stores the target, kind, source, note, path, byte count and
+SHA-256 digest. Keep final evidence in the workspace. Do not leave evidence
+only in `/tmp`.
 
-The worker registry enforces focused campaigns: at most five active workers,
-one active worker per target:
+## Worker registry
+
+The registry enforces a focused campaign. At most five workers can run at
+once, and each target can have one running worker.
 
 ```sh
 lantern workspace worker start betwinner-1 --target betwinner
 lantern workspace worker list
 lantern workspace worker stop betwinner-1 --status done
-lantern workspace worker stop paripesa-1 --status failed --reason 'insufficient credits'
+lantern workspace worker stop paripesa-1 --status failed \
+  --reason 'insufficient credits'
 lantern workspace worker prune
 ```
 
-`prune` removes every worker whose status is not `running` (and optionally
-workers idle longer than `--stale-secs N`). Stop or prune finished/failed
-subagents before spawning replacements.
+`worker prune` removes workers that are not running. Use
+`--stale-secs N` to remove running workers whose last update is older than
+N seconds.
 
-## Proven-first playbook
+## Field playbooks
 
-The `swarm-ops` skill embeds `PROVEN-PLAYBOOK.md`, a ranked ladder of the
-techniques that have already worked in the field: leaked repo keys, open
-Firebase/Supabase stores, public logs, phone/password-reset and OTP bypasses,
-IDOR/cashier authorization bugs, card auth-code charging, and BEP20 payout
-verification before any port/subdomain brute force.
+The `swarm-ops` skill embeds four guides:
+
+- `SKILL.md` explains the workspace, target memory and worker rules.
+- `PROVEN-PLAYBOOK.md` ranks the takeover patterns that worked in the field.
+- `KNOWN-TARGETS.md` holds the current target facts.
+- `FIELD-CASES.md` maps past targets to reusable exploit rules.
 
 ```sh
 lantern skills show swarm-ops
 lantern skills show swarm-ops --file PROVEN-PLAYBOOK.md
+lantern skills show swarm-ops --file KNOWN-TARGETS.md
+lantern skills show swarm-ops --file FIELD-CASES.md
 ```

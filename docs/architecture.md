@@ -89,10 +89,10 @@ The same flow under `lantern run` (no `--autonomous`) substitutes the fixed
 six-role pipeline for steps 3–6; the supervisor, gates, storage, and report
 are identical.
 
-## Storage schema (v10)
+## Storage schema (v11)
 
 SQLite in WAL mode, incremental auto-vacuum, full `VACUUM` on low free
-space. `PRAGMA user_version` is 10; older databases migrate forward at
+space. `PRAGMA user_version` is 11; older databases migrate forward at
 open, and invalid stored states fail loudly (state enums are typed,
 parse-at-boundary).
 
@@ -248,8 +248,8 @@ measurements; the CHANGELOG's 0.8.0 entry records the full study context.
 
 ## Tests as the memory of the project
 
-886 tests green at 0.8.0, and several categories exist specifically to stop
-history from repeating:
+The suite includes property tests for fixed defect classes, and several
+categories exist specifically to stop history from repeating:
 
 - **Capability-drift tests** fail when a prompt names a tool the build
   lacks, or when the living docs (`docs/README.md`) name something the

@@ -4,7 +4,31 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
-## [0.10.1] - 2027-01-01
+## [0.11.0] - 2027-01-01
+
+### Performance
+
+- **Memory search more than 100x faster on repeated queries.** `Db` now keeps
+  a process-local embedding index and token index with cache invalidation on
+  add, update, touch, and forget. Measured on 10,000 memory rows:
+  `memory_vector` 29.99 ms -> <0.01 ms, `memory_keyword` 14.65 ms -> <0.01 ms,
+  and `memory_search` 42.64 ms -> 0.01 ms. A new warm query takes 5.40 ms.
+- **Schema v11** adds `findings(flow_id, id)` and
+  `exploration_nodes(flow_id, id)` indexes.
+- `docs/PERFORMANCE.md` records the before/after table and the cold-index
+  cost.
+
+### Property tests and counterexamples
+
+- Added `bug_properties.rs` suites for core, agent, and llm, plus workspace
+  merge and slug properties. Fixed defect classes now have quantified
+  properties over arbitrary inputs.
+- The property runs found and fixed a single finding JSON object being
+  ignored, and a model target with a slash in its name being misparsed when
+  a colon appears later in the model.
+- `docs/INVARIANTS.md` maps invariant classes to their property tests.
+- The docs folder is enforced to contain only Markdown guides by
+  `capability_drift::docs_folder_contains_only_markdown_guides`.
 
 ### Persistent operations, target memory, and field lessons
 

@@ -221,9 +221,11 @@ pub fn catalog(provider: &str) -> Vec<String> {
 
 pub fn parse_target(target: &str, current_provider: &str) -> (String, String) {
     let t = target.trim();
-    if let Some((provider, model)) = t.split_once(':').or_else(|| t.split_once('/')) {
-        if lantern_core::providers::by_id(provider).is_some() {
-            return (provider.to_string(), model.to_string());
+    for separator in [':', '/'] {
+        if let Some((provider, model)) = t.split_once(separator) {
+            if lantern_core::providers::by_id(provider).is_some() {
+                return (provider.to_string(), model.to_string());
+            }
         }
     }
     (current_provider.to_string(), t.to_string())
