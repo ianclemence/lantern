@@ -216,6 +216,10 @@ pub static SKILLS: &[Skill] = &[
                 name: "KNOWN-TARGETS.md",
                 text: include_str!("../assets/swarm-ops/KNOWN-TARGETS.md"),
             },
+            SkillFile {
+                name: "FIELD-CASES.md",
+                text: include_str!("../assets/swarm-ops/FIELD-CASES.md"),
+            },
         ],
     },
     Skill {

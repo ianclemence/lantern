@@ -64,6 +64,8 @@ proven patterns, blockers, accounts/balances and evidence IDs. Workers must
 read this file first and spend zero time re-verifying facts already recorded
 there. `KNOWN-TARGETS.md` in this skill is the seed cache for the current five
 targets; `lantern skills show swarm-ops --file KNOWN-TARGETS.md` prints it.
+`FIELD-CASES.md` records reusable exploit patterns from Fastlink, UQlearn,
+DataSell, Busha, HoneyCoin, Jumia, payment gateways, 1xBet-family and BetFury.
 
 ## Orchestration hygiene
 

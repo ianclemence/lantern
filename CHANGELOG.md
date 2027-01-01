@@ -4,6 +4,40 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.10.1] - 2027-01-01
+
+### Persistent operations, target memory, and field lessons
+
+- **`lantern workspace`** — persistent workspace state under
+  `LANTERN_WORKSPACE` (default `./lantern-workspace`; falls back to
+  `$HOME/lantern-workspace` when cwd is under `/tmp`). Subcommands:
+  `init`, `path`, `status`, `target set|show|list`,
+  `evidence add|list`, and `worker start|stop|list|prune`.
+- **Evidence index** — `workspace evidence add` copies each artifact into the
+  workspace and appends target, kind, source, note, bytes and SHA-256 to
+  `evidence/index.jsonl`; `workspace status` reports target, worker, evidence
+  and report counts.
+- **Worker/target hygiene** — `workspace worker start` enforces a 5-active
+  worker cap and one worker per target; `stop` records done/failed/credit
+  status; `prune` removes non-running workers.
+- **Target memory** — per-target JSON profiles (`targets/<slug>.json`) with
+  recursive merge, plus embedded `TARGET-TEMPLATE.json`, `KNOWN-TARGETS.md`
+  and `FIELD-CASES.md` in the new core `swarm-ops` skill.
+- **Proven-first playbook** — ranked takeover ladder: leaked repo keys ->
+  open Firebase/Supabase/RTDB/logs -> phone/password-reset and OTP bypasses
+  -> IDOR/cashier/JWT bugs -> card auth-code / BEP20 payout paths -> heavy
+  port/subdomain recon last.
+- **Skill validation** — fixed all 19 failing shell blocks across 8 library
+  skills; validator now audits 125 library + 9 core skills, makes shell
+  failures fatal and reports clean zero-warning output.
+- **Card cryptanalysis lessons** — Luhn candidate-space solver (100,000 live
+  candidates), issuer CVV 3DES formula/vector, Paystack stable signature
+  probe and email-rotation velocity workaround documented in
+  `fintech-key-hunt`.
+- **Workspace egress guidance** — Tor, clean-proxy and persistent-evidence
+  rules aligned across `tor-concealment`, `fintech-key-hunt`, `offensive-testing`
+  and `swarm-ops`.
+
 ## [0.10.0] - 2026-12-31
 
 > Known gap: the GitHub release ships `lantern` for x86_64 and

@@ -1792,7 +1792,7 @@ dependencies = [
 
 [[package]]
 name = "lantern-agent"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "anyhow",
  "futures",
@@ -1814,11 +1814,11 @@ dependencies = [
 
 [[package]]
 name = "lantern-beacon"
-version = "0.10.0"
+version = "0.10.1"
 
 [[package]]
 name = "lantern-cli"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1847,7 +1847,7 @@ dependencies = [
 
 [[package]]
 name = "lantern-core"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "anyhow",
  "flate2",
@@ -1866,7 +1866,7 @@ dependencies = [
 
 [[package]]
 name = "lantern-llm"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "anyhow",
  "lantern-core",
@@ -1882,7 +1882,7 @@ dependencies = [
 
 [[package]]
 name = "lantern-release"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "anyhow",
  "ed25519-dalek",
@@ -1893,7 +1893,7 @@ dependencies = [
 
 [[package]]
 name = "lantern-skills"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1901,7 +1901,7 @@ dependencies = [
 
 [[package]]
 name = "lantern-tools"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "aes-gcm",
  "anyhow",
