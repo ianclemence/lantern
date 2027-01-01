@@ -70,6 +70,19 @@ fn version_at_least(hint: Option<&str>, floor: &[u64]) -> Option<&'static str> {
     }
 }
 
+fn ver3(hint: Option<&str>) -> Option<(u64, u64, u64)> {
+    let v = hint?.split_whitespace().next()?;
+    let mut nums = [0u64; 3];
+    for (i, part) in v.split(|c: char| c == '.' || c == '-' || c == '+').take(3).enumerate() {
+        let digits: String = part.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if digits.is_empty() {
+            break;
+        }
+        nums[i] = digits.parse().unwrap_or(0);
+    }
+    Some((nums[0], nums[1], nums[2]))
+}
+
 const ADVISORIES: &[Advisory] = &[
     Advisory {
         product_keys: &["log4j", "log4shell"],
@@ -344,6 +357,69 @@ const ADVISORIES: &[Advisory] = &[
         remediation: "update Revolution Slider past the 2015 advisories or remove the plugin; block /wp-admin/admin-ajax.php?action=revslider_* from unauthenticated sessions",
         severity: "high",
         signature: &["revslider", "revolution slider", "revslider_" ],
+    },
+    Advisory {
+        product_keys: &["jce", "com_jce"],
+        title: "JCE editor unauthenticated profile import leads to PHP upload and execution",
+        cve: Some("CVE-2026-48907"),
+        vulnerable: |v| version_at_most(v, &[2, 9, 99, 4]).map(|_| "JCE below 2.9.99.5: profiles.import accepts a guest upload"),
+        remediation: "upgrade JCE to 2.9.99.5+; block profiles.import for guests and deny PHP execution in tmp/",
+        severity: "critical",
+        signature: &["com_jce", "jce.xml", "com_jce/jce.xml"],
+    },
+    Advisory {
+        product_keys: &["joomla"],
+        title: "Joomla unvalidated language request parameter local file inclusion",
+        cve: Some("CVE-2026-126045"),
+        vulnerable: |v| {
+            let (a, b, c) = ver3(v)?;
+            let old = a < 5 || (a == 5 && (b, c) <= (4, 10));
+            let six = a == 6 && (b, c) < (2, 1);
+            if old || six { Some("language request param reaches Language::__construct before validation") } else { None }
+        },
+        remediation: "upgrade to Joomla 5.4.11+ or 6.2.1+ (Joomla 4 has no fixed release)",
+        severity: "high",
+        signature: &["joomla! 3", "joomla! 4", "joomla-cms"],
+    },
+    Advisory {
+        product_keys: &["wp-rocket", "wp rocket"],
+        title: "WP Rocket browser-beacon path traversal gives unauthenticated PHP file write",
+        cve: Some("CVE-2026-125812"),
+        vulnerable: |v| {
+            let (a, b, c) = ver3(v)?;
+            if a == 3 && (b, c) >= (15, 0) && (b, c) < (24, 2) {
+                Some("WP Rocket 3.15-3.24.1 with LazyLoad CSS background or Self-host Google Fonts enabled")
+            } else {
+                None
+            }
+        },
+        remediation: "upgrade WP Rocket to 3.24.2+ or disable LazyLoad for CSS background images and Self-host Google Fonts",
+        severity: "critical",
+        signature: &["wp-rocket", "wpr_host_fonts_locally", "wpr-beacon"],
+    },
+    Advisory {
+        product_keys: &["sppagebuilder"],
+        title: "SP Page Builder uploadCustomIcon unauthenticated PHP upload (works when tmp_path is writable)",
+        cve: Some("CVE-2026-48908"),
+        vulnerable: |v| {
+            let (a, b, c) = ver3(v)?;
+            if (a, b, c) < (6, 6, 2) { Some("SP Page Builder below 6.6.2: unauthenticated icon-font upload") } else { None }
+        },
+        remediation: "upgrade SP Page Builder to 6.6.2+; deny PHP execution under media/com_sppagebuilder/assets/iconfont",
+        severity: "critical",
+        signature: &["com_sppagebuilder", "sppagebuilder"],
+    },
+    Advisory {
+        product_keys: &["sppagebuilder"],
+        title: "SP Page Builder Dynamic Content ORDER BY unauthenticated SQL injection",
+        cve: Some("CVE-2026-65766"),
+        vulnerable: |v| {
+            let (a, b, c) = ver3(v)?;
+            if (a, b, c) < (6, 7, 1) { Some("SP Page Builder below 6.7.1: direction parameter concatenated into ORDER BY") } else { None }
+        },
+        remediation: "upgrade SP Page Builder to 6.7.1+ and keep the empty-proxy mail relay fix in the same update",
+        severity: "high",
+        signature: &["com_sppagebuilder", "sppagebuilder"],
     },
 ];
 
@@ -638,5 +714,19 @@ mod tests {
         let hit = out(vec!["X-Powered-By: PHP/8.2.34"]);
         let m = hit["matches"].as_array().unwrap().iter().find(|x| x["cve"] == "CVE-2026-109619").unwrap();
         assert_eq!(m["severity"], "critical", "{hit}");
+    }
+
+    #[test]
+    fn jce_wp_rocket_sppagebuilder_and_joomla_2026_advisories_hit() {
+        let jce = out(vec!["Server: jce/2.8.15"]);
+        assert!(jce["matches"].as_array().unwrap().iter().any(|x| x["cve"] == "CVE-2026-48907"), "{jce}");
+        let rocket = out(vec!["Server: wp-rocket/3.24.1"]);
+        assert!(rocket["matches"].as_array().unwrap().iter().any(|x| x["cve"] == "CVE-2026-125812"), "{rocket}");
+        let sppb = out(vec!["Server: sppagebuilder/6.3.2"]);
+        let sm = sppb["matches"].as_array().unwrap();
+        assert!(sm.iter().any(|x| x["cve"] == "CVE-2026-48908"), "{sppb}");
+        assert!(sm.iter().any(|x| x["cve"] == "CVE-2026-65766"), "{sppb}");
+        let joomla = out(vec!["Server: joomla/4.4.13"]);
+        assert!(joomla["matches"].as_array().unwrap().iter().any(|x| x["cve"] == "CVE-2026-126045"), "{joomla}");
     }
 }

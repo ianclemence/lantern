@@ -170,6 +170,17 @@ pub static SKILLS: &[Skill] = &[
         }],
     },
     Skill {
+        name: "web-cms-takeover",
+        description: "Unauthenticated-first takeover of Joomla, WordPress and bank \
+                      portals: JCE and SP Page Builder uploads, Joomla SQLi and config \
+                      env secrets, RSFirewall bypass, WP xmlrpc/WP Rocket, portal \
+                      IDOR lookups, WHM Basic auth and bcrypt cracking.",
+        files: &[SkillFile {
+            name: "SKILL.md",
+            text: include_str!("../assets/web-cms-takeover/SKILL.md"),
+        }],
+    },
+    Skill {
         name: "socratic-tutor",
         description: "Structured Socratic operator training: diagnostic placement, a \
                       skill map, spaced review and a final assessment.",
