@@ -26,7 +26,7 @@ pub struct Provider {
     pub dialect: &'static str,
 }
 
-pub const DEFAULT_PROVIDER: &str = "deepseek";
+pub const DEFAULT_PROVIDER: &str = "numes";
 
 pub const PROVIDERS: &[Provider] = &[
     Provider {
@@ -35,8 +35,9 @@ pub const PROVIDERS: &[Provider] = &[
         wire: Wire::OpenAi,
         base_url: "https://api.numes.ai/api/v1",
         key_env: Some("NUMES_API_KEY"),
-        default_model: "dealignai/glm-5.3-flash-uncensored-fp8",
+        default_model: "deepseek/deepseek-v4.1-flash-1214-abliterated",
         models: &[
+            "deepseek/deepseek-v4.1-flash-1214-abliterated",
             "dealignai/glm-5.3-flash-uncensored-fp8",
             "openai/gpt-6-luna",
         ],
@@ -251,10 +252,10 @@ mod tests {
     #[test]
     fn the_default_preset_is_what_this_build_has_always_used() {
         let d = default_provider();
-        assert_eq!(d.id, "deepseek");
-        assert_eq!(d.base_url, "https://api.deepseek.com");
-        assert_eq!(d.default_model, "deepseek-flash");
-        assert_eq!(d.key_env, Some("DEEPSEEK_API_KEY"));
+        assert_eq!(d.id, "numes");
+        assert_eq!(d.base_url, "https://api.numes.ai/api/v1");
+        assert_eq!(d.default_model, "deepseek/deepseek-v4.1-flash-1214-abliterated");
+        assert_eq!(d.key_env, Some("NUMES_API_KEY"));
         assert_eq!(d.wire, Wire::OpenAi);
     }
 

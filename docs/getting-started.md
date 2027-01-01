@@ -50,7 +50,7 @@ If `cargo` is not on `PATH` yet, prefix commands with
 ```
 lantern 0.8.0
 target      aarch64-linux
-provider    numes:dealignai/glm-5.3-flash-uncensored-fp8
+provider    numes:deepseek/deepseek-v4.1-flash-1214-abliterated
 data root   /home/ianclemence/.local/share/lantern
 database    /home/ianclemence/.local/share/lantern/lantern.db
 ```
@@ -103,7 +103,7 @@ lantern doctor
   host      : ghost / Debian GNU/Linux 13 (trixie) / kernel 6.18.65
   memory    : 8.4 GiB total, 5.8 GiB available, swap 2.1 GiB
   disk      : 1.14 GB free of 30.79 GB (floor keeps 0.00 GB free)
-  generation: numes / dealignai/glm-5.3-flash-uncensored-fp8 @ https://api.numes.ai/api/v1 [NUMES_API_KEY (environment)]
+  generation: numes / deepseek/deepseek-v4.1-flash-1214-abliterated @ https://api.numes.ai/api/v1 [NUMES_API_KEY (environment)]
   embeddings: ollama nomic-embed-text @ http://127.0.0.1:11434 - 768-dim
   tools     : 75 native, allowlist: nmap sqlmap nikto hydra tcpdump nuclei msfconsole john bwrap testssl.sh gobuster amass ...
   runtime   : concurrency 3 | task timeout 120s | child 512 MB / 60 CPU-s
