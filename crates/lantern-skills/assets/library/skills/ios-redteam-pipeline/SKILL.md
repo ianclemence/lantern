@@ -72,7 +72,7 @@ read it meaningfully:
 ```bash
 pip install --break-system-packages frida-tools
 # with frida-server running on the jailbroken device and the app in foreground:
-python3 dump.py <bundle_id>          # frida-ios-dump — outputs a decrypted .ipa
+python3 dump.py '<bundle_id>'          # frida-ios-dump — outputs a decrypted .ipa
 ```
 
 ---
@@ -88,16 +88,16 @@ cd extracted_target/Payload/*.app
 plutil -convert xml1 -o - Info.plist
 
 # Entitlements — codesign reads the .app bundle (or the Mach-O binary), NOT Info.plist
-codesign -d --entitlements :- Payload/<AppName>.app 2>/dev/null || \
+codesign -d --entitlements :- 'Payload/<AppName>.app' 2>/dev/null || \
   security cms -D -i embedded.mobileprovision | plutil -convert xml1 -o - -
 
 # class-dump for Objective-C symbol/class recovery (compiled binary, not the .app bundle)
 brew install class-dump
-class-dump -H <AppBinaryName> -o headers/
+class-dump -H '<AppBinaryName>' -o headers/
 
 # Swift binaries: class-dump won't show much — use Hopper, Ghidra, or `nm`/`strings` instead
-nm -a <AppBinaryName> | grep -i swift | head -50
-strings -a <AppBinaryName> > strings_target.txt
+nm -a '<AppBinaryName>' | grep -i swift | head -50
+strings -a '<AppBinaryName>' > strings_target.txt
 ```
 
 For a fast triage pass without a disassembler, the strings dump alone usually surfaces most of
@@ -154,7 +154,7 @@ plaintext credential/token interception without touching pinning at all.
 ### Certificate-pinning bypass (when pinning IS present and correctly configured)
 ```bash
 pip install --break-system-packages frida-tools objection
-objection --gadget <bundle_id> explore
+objection --gadget '<bundle_id>' explore
 # inside objection:
 ios sslpinning disable
 ```
@@ -209,10 +209,10 @@ pip install --break-system-packages frida-tools objection
 # host frida-tools version exactly — version skew is the #1 cause of "failed to attach" errors.
 
 # Full interactive exploration
-objection --gadget <bundle_id> explore
+objection --gadget '<bundle_id>' explore
 # Inside objection:
-ios hooking watch class <ClassName>
-ios hooking watch class_method <Class>.<method> --dump-args --dump-return
+ios hooking watch class '<ClassName>'
+ios hooking watch class_method '<Class>.<method>' --dump-args --dump-return
 ios keychain dump
 ios plist dump
 ios cookies get

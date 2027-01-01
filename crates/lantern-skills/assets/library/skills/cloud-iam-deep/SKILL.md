@@ -73,9 +73,9 @@ aws iam list-policies 2>&1 | head -5
 aws iam list-groups 2>&1 | head -5
 
 # 3. WHAT policies are attached to me?
-aws iam list-attached-user-policies --user-name <self>
-aws iam list-user-policies --user-name <self>          # inline policies
-aws iam list-groups-for-user --user-name <self>
+aws iam list-attached-user-policies --user-name '<self>'
+aws iam list-user-policies --user-name '<self>'          # inline policies
+aws iam list-groups-for-user --user-name '<self>'
 
 # 4. Service-by-service surface
 aws ec2 describe-instances --max-items 1 2>&1 | head
@@ -158,7 +158,7 @@ aws sts get-caller-identity  # should now show OTHER_ACCT
 curl http://169.254.169.254/latest/meta-data/iam/security-credentials/
 
 # Returns role name → fetch creds:
-curl http://169.254.169.254/latest/meta-data/iam/security-credentials/<role-name>
+curl "http://169.254.169.254/latest/meta-data/iam/security-credentials/<role-name>"
 # JSON with AccessKeyId, SecretAccessKey, Token, Expiration
 
 # IMDSv2 (requires PUT to get a token first — usually mitigates SSRF):
@@ -177,7 +177,7 @@ curl -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-da
 
 ```bash
 # Login with a credential
-az login --service-principal -u <appId> -p <password> --tenant <tenantId>
+az login --service-principal -u '<appId>' -p '<password>' --tenant '<tenantId>'
 # OR with managed identity (from inside Azure VM)
 az login --identity
 
@@ -188,7 +188,7 @@ az account show
 az account list --output table
 
 # Role assignments (Azure RBAC)
-az role assignment list --assignee <objectId> --all
+az role assignment list --assignee '<objectId>' --all
 az role assignment list --all --query '[?principalId==`<objectId>`]' --output table
 
 # Resources I can read

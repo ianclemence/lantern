@@ -88,13 +88,13 @@ curl -sk "https://apkpure.com/search?q=<brand>" | grep -oE 'data-dt-app="[^"]+"'
 
 ```bash
 # Standard unzip (works for clean APK)
-unzip -o <package>.apk -d extracted_<package>/
+unzip -o "<package>.apk" -d "extracted_<package>/"
 
 # For truncated/repaired XAPK
-7z x -y <package>.apk -o"extracted_<package>"
+7z x -y "<package>.apk" -o"extracted_<package>"
 
 # For nested XAPK
-for inner in extracted_<package>/*.apk; do
+for inner in "extracted_<package>"/*.apk; do
   mkdir -p "extracted_<package>/$(basename "$inner" .apk)"
   unzip -o "$inner" -d "extracted_<package>/$(basename "$inner" .apk)"
 done
@@ -111,11 +111,11 @@ brew install jadx          # macOS
 wget https://github.com/skylot/jadx/releases/latest/download/jadx-1.5.x.zip
 
 # Decompile
-jadx -d decompiled_<package>/ <package>.apk
+jadx -d "decompiled_<package>/" "<package>.apk"
 
 # For XAPK that contains multiple APKs
-for inner in extracted_<package>/*.apk; do
-  jadx -d decompiled_<package>_$(basename "$inner" .apk)/ "$inner"
+for inner in "extracted_<package>"/*.apk; do
+  jadx -d "decompiled_<package>_$(basename "$inner" .apk)/" "$inner"
 done
 ```
 

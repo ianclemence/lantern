@@ -9,6 +9,10 @@ This is the offensive counterpart to the source-first `security-audit` skill.
 It is for engagements where the operator is authorised to test running systems
 and needs to prove what an adversary could actually do.
 
+For multi-target campaigns, load the `swarm-ops` skill first: it enforces a
+persistent workspace (not `/tmp`), target memory JSON, the 5-target/5-worker
+cap, worker/session cleanup, and the proven-first takeover ladder.
+
 ## Authorization comes before technique
 
 1. Confirm the written scope: hosts, CIDRs, wildcards, excluded assets, test

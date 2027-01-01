@@ -11,7 +11,7 @@ metadata:
   related_skills:
     - subdomain-enumeration
     - port-service-discovery
-    - hunt-subdomain-takeover
+    - hunt-subdomain
 ---
 
 # VHOST-ENUMERATION

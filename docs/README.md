@@ -48,6 +48,7 @@ this page whenever you need to find the right document.
 ## Operating
 
 - [Fleet](fleet.md) — orchestrate one campaign across many targets.
+- [Workspace](workspace.md) — persistent target memory, evidence index, worker registry and the proven-first ladder.
 - [The TUI](tui.md) — `lantern chat` deep-dive: sessions, streaming, the TEAM
   sidebar, the palette, `@files`, and bash mode.
 

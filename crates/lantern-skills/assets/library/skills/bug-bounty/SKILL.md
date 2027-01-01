@@ -677,7 +677,7 @@ location.href = userInput
 ## SQL Injection
 
 ### Detection
-```bash
+```sql
 # Single quote test
 ' OR '1'='1
 ' OR 1=1--

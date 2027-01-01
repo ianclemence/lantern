@@ -73,7 +73,7 @@ This is your differential. A sibling API (e.g. a second API host, or a different
 ### 4. Test each route family UNAUTHENTICATED, both methods
 For every discovered route, send it with **no `Authorization` header** and compare to the control:
 ```bash
-for r in <routes>; do
+for r in $ROUTES; do
   curl -s -o /tmp/r -w "[%{http_code}] $r\n" -X POST -H 'Content-Type: application/json' -d '{}' "https://api.target.com/api/v2/$r"
 done
 ```

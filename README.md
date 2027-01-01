@@ -201,6 +201,10 @@ lantern audit validate-findings <file>           # report-schema contract
 lantern audit validate-ledger <file>             # coverage-ledger invariants
 lantern state export [--out FILE]                # flows, findings, events, and memory
 lantern state import FILE --yes                  # merge into this data root
+lantern workspace init|path|status               # persistent targets, evidence index, workers
+lantern workspace target set|show|list           # durable per-target memory JSON
+lantern workspace evidence add|list              # copy + SHA-256 index every artifact
+lantern workspace worker start|stop|list|prune   # 5-worker cap + one worker per target
 lantern verify                                   # compare binary with signed release
 lantern update [--check|--dry-run|--force|--notes]
 ```

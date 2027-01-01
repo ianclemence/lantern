@@ -19,5 +19,5 @@ Use before any active request, login attempt, exploit or browser session. The op
 ## Tor Browser facts
 
 - Tor Browser 16 is Firefox 153 ESR. Firefox removed CDP in 141, so drive it with WebDriver BiDi at `ws://127.0.0.1:<port>/session`, sending `session.new` first, then `browsingContext.getTree`, `browsingContext.navigate`, `script.evaluate`, `browsingContext.captureScreenshot`.
-- `/tmp` is tmpfs and is wiped on reboot; write evidence, reports and dumps under a persistent home directory.
+- `/tmp` is tmpfs and is wiped on reboot. Write evidence, reports and dumps under `$LANTERN_WORKSPACE` (default `./lantern-workspace`; if cwd is under `/tmp`, fall back to `$HOME/lantern-workspace`) and index them with `lantern workspace evidence add`.
 - Give the profile `network.proxy.type=1`, `network.proxy.socks=127.0.0.1`, `network.proxy.socks_port=9050`, `network.proxy.socks_remote_dns=true`, and `network.proxy.allow_hijacking_localhost=true` only for local test pages.

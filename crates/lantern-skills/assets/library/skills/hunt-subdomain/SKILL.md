@@ -144,7 +144,7 @@ curl -sk "https://subdomain.target.com" | grep -i "fastly error"
 
 **S3 unclaimed bucket check:**
 ```bash
-aws s3api head-bucket --bucket <extracted-bucket-name> 2>&1 | grep -i "NoSuchBucket\|403\|404"
+aws s3api head-bucket --bucket '<extracted-bucket-name>' 2>&1 | grep -i "NoSuchBucket\|403\|404"
 ```
 
 **GitLab Pages specific:**

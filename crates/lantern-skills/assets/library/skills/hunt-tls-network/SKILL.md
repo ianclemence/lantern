@@ -159,7 +159,7 @@ swaks --to your-tester@gmail.com \
       --from "CEO <ceo@$TARGET>" \
       --header "Subject: [TEST] DMARC spoof PoC for $TARGET" \
       --body "Authorized bug-bounty test. Spoofed from-domain: $TARGET" \
-      --server <an-smtp-relay-you-control-or-localhost>
+      --server '<an-smtp-relay-you-control-or-localhost>'
 ```
 
 **Confirmation gate — a spoof PoC is only valid if you can show:**

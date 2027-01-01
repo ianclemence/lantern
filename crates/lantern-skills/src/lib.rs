@@ -197,6 +197,28 @@ pub static SKILLS: &[Skill] = &[
         }],
     },
     Skill {
+        name: "swarm-ops",
+        description: "Multi-target operations contract: persistent workspace and evidence index, target memory JSON, worker/session caps and pruning, and the proven-first takeover ladder.",
+        files: &[
+            SkillFile {
+                name: "SKILL.md",
+                text: include_str!("../assets/swarm-ops/SKILL.md"),
+            },
+            SkillFile {
+                name: "PROVEN-PLAYBOOK.md",
+                text: include_str!("../assets/swarm-ops/PROVEN-PLAYBOOK.md"),
+            },
+            SkillFile {
+                name: "TARGET-TEMPLATE.json",
+                text: include_str!("../assets/swarm-ops/TARGET-TEMPLATE.json"),
+            },
+            SkillFile {
+                name: "KNOWN-TARGETS.md",
+                text: include_str!("../assets/swarm-ops/KNOWN-TARGETS.md"),
+            },
+        ],
+    },
+    Skill {
         name: "socratic-tutor",
         description: "Structured Socratic operator training: diagnostic placement, a \
                       skill map, spaced review and a final assessment.",

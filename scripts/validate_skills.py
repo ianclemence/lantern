@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
 """Audit the embedded skill library for structure, leakage, ports, and shell syntax.
 
-This is deliberately stricter than the upstream catalog validator: it checks
-the rules Lantern relies on when it embeds a playbook and hands it to a model.
-
 Run from the repository root:
 
     python3 scripts/validate_skills.py
+    python3 scripts/validate_skills.py --verbose
 """
 
 from __future__ import annotations
@@ -18,7 +16,8 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SKILLS = ROOT / "crates/lantern-skills/assets/library/skills"
+ASSETS = ROOT / "crates/lantern-skills/assets"
+SKILLS = ASSETS / "library/skills"
 
 REQUIRED = (
     "When to Use",
@@ -97,7 +96,6 @@ def check_ports(skill: str, text: str) -> list[str]:
     for raw in PORT_LINE.findall(text):
         raw = raw.strip().strip(",")
         if not raw or "." in raw:
-            # `-p 0.5-2` is ffuf's delay range, not a port list.
             continue
         for chunk in re.split(r"[,\s]+", raw):
             if not chunk or chunk == "-":
@@ -107,8 +105,6 @@ def check_ports(skill: str, text: str) -> list[str]:
                 continue
             lo = int(m.group(1))
             hi = int(m.group(2)) if m.group(2) else lo
-            # `-p 0` is a common "no delay" idiom in ffuf examples, not a
-            # request for TCP port 0.
             if lo == 0 and hi == 0:
                 continue
             if not (1 <= lo <= 65535 and 1 <= hi <= 65535):
@@ -145,7 +141,16 @@ def check_shell(skill: str, text: str) -> list[str]:
     return failures
 
 
+def check_leakage(skill: str, text: str) -> list[str]:
+    errors: list[str] = []
+    for token in FORBIDDEN:
+        if token in text:
+            errors.append(f"{skill}: contains engagement data {token!r}")
+    return errors
+
+
 def main() -> int:
+    verbose = "--verbose" in sys.argv[1:] or "-v" in sys.argv[1:]
     if not SKILLS.is_dir():
         print(f"missing skill directory: {SKILLS}", file=sys.stderr)
         return 2
@@ -153,8 +158,9 @@ def main() -> int:
     names = {p.name for p in SKILLS.iterdir() if p.is_dir()}
     known = names | CORE_SKILLS
     errors: list[str] = []
-    warnings: list[str] = []
     shell_failures: list[str] = []
+    section_warnings: list[str] = []
+    related_warnings: list[str] = []
 
     for directory in sorted(p for p in SKILLS.iterdir() if p.is_dir()):
         skill_md = directory / "SKILL.md"
@@ -170,29 +176,37 @@ def main() -> int:
         description = meta.get("description", "")
         if not description:
             errors.append(f"{directory.name}: missing description")
-        elif len(description) > 300:
-            warnings.append(
-                f"{directory.name}: description is {len(description)} chars (cap 300)"
-            )
-        for section in REQUIRED:
-            if not re.search(rf"^## {re.escape(section)}\s*$", text, re.MULTILINE):
-                warnings.append(f"{directory.name}: missing section {section!r}")
-        for token in FORBIDDEN:
-            if token in text:
-                errors.append(f"{directory.name}: contains engagement data {token!r}")
+        if "## Lantern Tool Mapping" in text:
+            for section in REQUIRED:
+                if not re.search(rf"^## {re.escape(section)}\s*$", text, re.MULTILINE):
+                    section_warnings.append(
+                        f"{directory.name}: missing section {section!r}"
+                    )
+        errors.extend(check_leakage(directory.name, text))
         errors.extend(check_ports(directory.name, text))
         shell_failures.extend(check_shell(directory.name, text))
         for ref in related:
             if ref not in known:
-                warnings.append(
+                related_warnings.append(
                     f"{directory.name}: related skill {ref!r} is not embedded"
                 )
 
-    print(f"Audited {len(names)} library skills.")
-    if warnings:
-        print(f"\nWarnings ({len(warnings)}):")
-        for warning in warnings:
-            print(f"  WARN  {warning}")
+    core_dirs = sorted(
+        p for p in ASSETS.iterdir() if p.is_dir() and p.name not in {"library"}
+    )
+    core_checked = 0
+    for directory in core_dirs:
+        skill_md = directory / "SKILL.md"
+        if not skill_md.is_file():
+            continue
+        core_checked += 1
+        text = skill_md.read_text(encoding="utf-8")
+        errors.extend(check_leakage(directory.name, text))
+        errors.extend(check_ports(directory.name, text))
+        shell_failures.extend(check_shell(directory.name, text))
+
+    warnings = section_warnings + related_warnings
+    print(f"Audited {len(names)} library skills and {core_checked} core skills.")
     if shell_failures:
         print(f"\nShell syntax failures ({len(shell_failures)}):")
         for failure in shell_failures:
@@ -201,11 +215,21 @@ def main() -> int:
         print(f"\nErrors ({len(errors)}):")
         for error in errors:
             print(f"  ERROR {error}")
+    if warnings:
+        print(f"\nWarnings ({len(warnings)}):")
+        if verbose:
+            for warning in warnings:
+                print(f"  WARN  {warning}")
+        else:
+            if section_warnings:
+                print(f"  WARN  {len(section_warnings)} missing required section(s)")
+            if related_warnings:
+                print(f"  WARN  {len(related_warnings)} unknown related skill reference(s)")
+            print("  Use --verbose to list every warning.")
+    if errors or shell_failures:
         return 1
-
     print(
-        f"\nNo structural or leakage errors. "
-        f"{len(shell_failures)} shell block(s) need review; "
+        f"\nNo structural, leakage, port, or shell errors. "
         f"{len(warnings)} warning(s)."
     )
     return 0

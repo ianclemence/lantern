@@ -18,6 +18,7 @@ mod setup;
 mod trace;
 mod update;
 mod wizard;
+mod workspace;
 
 use anyhow::Context as _;
 use clap::{CommandFactory, Parser, Subcommand};
@@ -459,6 +460,11 @@ enum Cmd {
         action: StateCmd,
     },
 
+    Workspace {
+        #[command(subcommand)]
+        action: WorkspaceCmd,
+    },
+
     Session {
         #[command(subcommand)]
         action: SessionCmd,
@@ -723,6 +729,99 @@ enum StateCmd {
 }
 
 #[derive(Subcommand)]
+enum WorkspaceCmd {
+    Init {
+        path: Option<PathBuf>,
+    },
+
+    Path,
+
+    Status,
+
+    Target {
+        #[command(subcommand)]
+        action: WorkspaceTargetCmd,
+    },
+
+    Evidence {
+        #[command(subcommand)]
+        action: WorkspaceEvidenceCmd,
+    },
+
+    Worker {
+        #[command(subcommand)]
+        action: WorkspaceWorkerCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum WorkspaceTargetCmd {
+    Set {
+        slug: String,
+        #[arg(long)]
+        json: Option<String>,
+        #[arg(long)]
+        file: Option<PathBuf>,
+    },
+
+    Show {
+        slug: String,
+    },
+
+    List,
+}
+
+#[derive(Subcommand)]
+enum WorkspaceEvidenceCmd {
+    Add {
+        file: PathBuf,
+        #[arg(long)]
+        target: String,
+        #[arg(long)]
+        kind: Option<String>,
+        #[arg(long)]
+        source: Option<String>,
+        #[arg(long)]
+        note: Option<String>,
+    },
+
+    List {
+        #[arg(long)]
+        target: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+}
+
+#[derive(Subcommand)]
+enum WorkspaceWorkerCmd {
+    Start {
+        name: String,
+        #[arg(long)]
+        target: String,
+        #[arg(long, default_value_t = 5)]
+        max_active: usize,
+        #[arg(long)]
+        force: bool,
+    },
+
+    Stop {
+        name: String,
+        #[arg(long, default_value = "done")]
+        status: String,
+        #[arg(long)]
+        reason: Option<String>,
+    },
+
+    List,
+
+    Prune {
+        #[arg(long)]
+        stale_secs: Option<u64>,
+    },
+}
+
+#[derive(Subcommand)]
 enum QueueCmd {
     Add {
         #[arg(long)]
@@ -818,6 +917,7 @@ const HELP: &str = concat!(
     "  audit       Validate audit artifacts (findings, coverage ledger)\n",
     "\nData\n",
     "  state       Export or import flows, findings, and memory\n",
+    "  workspace   Persistent target memory, evidence index, and worker registry\n",
     "  session     List, create, rename or delete chat sessions\n",
     "  gc          Apply retention: compress, prune, and vacuum\n",
     "  delete      Permanently remove a flow\n",
@@ -1307,6 +1407,51 @@ async fn real_main() -> anyhow::Result<()> {
             StateCmd::Export { out } => extras::state_export(&config, out)?,
             StateCmd::Import { file, yes } => extras::state_import(&config, &file, yes)?,
         },
+        Cmd::Workspace { action } => match action {
+            WorkspaceCmd::Init { path } => workspace::init(path)?,
+            WorkspaceCmd::Path => workspace::show_path()?,
+            WorkspaceCmd::Status => workspace::status()?,
+            WorkspaceCmd::Target { action } => match action {
+                WorkspaceTargetCmd::Set { slug, json, file } => {
+                    workspace::target_set(&slug, json.as_deref(), file.as_deref())?
+                }
+                WorkspaceTargetCmd::Show { slug } => workspace::target_show(&slug)?,
+                WorkspaceTargetCmd::List => workspace::target_list()?,
+            },
+            WorkspaceCmd::Evidence { action } => match action {
+                WorkspaceEvidenceCmd::Add {
+                    file,
+                    target,
+                    kind,
+                    source,
+                    note,
+                } => workspace::evidence_add(
+                    &file,
+                    &target,
+                    kind.as_deref(),
+                    source.as_deref(),
+                    note.as_deref(),
+                )?,
+                WorkspaceEvidenceCmd::List { target, limit } => {
+                    workspace::evidence_list(target.as_deref(), limit)?
+                }
+            },
+            WorkspaceCmd::Worker { action } => match action {
+                WorkspaceWorkerCmd::Start {
+                    name,
+                    target,
+                    max_active,
+                    force,
+                } => workspace::worker_start(&name, &target, max_active, force)?,
+                WorkspaceWorkerCmd::Stop {
+                    name,
+                    status,
+                    reason,
+                } => workspace::worker_stop(&name, &status, reason.as_deref())?,
+                WorkspaceWorkerCmd::List => workspace::worker_list()?,
+                WorkspaceWorkerCmd::Prune { stale_secs } => workspace::worker_prune(stale_secs)?,
+            },
+        },
         Cmd::Session { action } => match action {
             SessionCmd::List { limit } => extras::session_list(&config, limit)?,
             SessionCmd::New { title } => extras::session_new(&config, title.as_deref())?,
@@ -1583,6 +1728,7 @@ async fn real_main() -> anyhow::Result<()> {
             | Cmd::Audit { .. }
             | Cmd::State { .. }
             | Cmd::Session { .. }
+            | Cmd::Workspace { .. }
             | Cmd::Fleet { .. }
             | Cmd::Range { .. }
             | Cmd::BenchCrypto { .. } => unreachable!("handled above"),

@@ -1,0 +1,21 @@
+{
+  "slug": null,
+  "platform": null,
+  "domains": [],
+  "api_family": null,
+  "crypto_rails": {
+    "deposit": [],
+    "withdraw": [],
+    "bep20": []
+  },
+  "known_endpoints": [],
+  "auth_notes": [],
+  "proxy_pool": [],
+  "proven_patterns": [],
+  "accounts": [],
+  "balances": [],
+  "evidence_ids": [],
+  "blockers": [],
+  "stage": "new",
+  "updated_at": null
+}
