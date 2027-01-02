@@ -72,6 +72,7 @@ pub struct ToolCtx {
     header_cursor: std::sync::atomic::AtomicUsize,
     proxy_pool: Mutex<Vec<String>>,
     proxy_cursor: std::sync::atomic::AtomicUsize,
+    pub policy: Mutex<lantern_core::ops::PolicySnapshot>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -627,6 +628,7 @@ impl ToolCtx {
             header_cursor: std::sync::atomic::AtomicUsize::new(0),
             proxy_pool: Mutex::new(proxies_from_env()),
             proxy_cursor: std::sync::atomic::AtomicUsize::new(0),
+            policy: Mutex::new(lantern_core::ops::PolicySnapshot::default()),
         })
     }
 
@@ -696,6 +698,15 @@ impl ToolCtx {
         for ip in ips {
             known.insert(*ip);
         }
+    }
+
+    pub fn workspace_root(&self) -> std::path::PathBuf {
+        if let Some(value) = std::env::var_os("LANTERN_WORKSPACE") {
+            if !value.is_empty() {
+                return std::path::PathBuf::from(value);
+            }
+        }
+        self.config.paths.root.join("workspace")
     }
 
     pub fn client(&self) -> reqwest::Client {

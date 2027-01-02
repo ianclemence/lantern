@@ -121,5 +121,11 @@ were previously operator steering:
 - `egress` sets, rotates, clears or tests the proxy/Tor pool used by HTTP and
   browser tools.
 
+The worker runtime also applies the policy automatically. Every tool result
+is classified, written to target memory with the attempt and evidence ids,
+and summarized as a `NEXT ACTIONS` message before the next model turn. After
+two failed attempts with an unchanged tool, target, arguments and egress, the
+runtime blocks a third identical call and asks for a changed variable.
+
 Read `OPERATOR-DECISIONS.md` in the `swarm-ops` skill for the response table
 and stop rules.

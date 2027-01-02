@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -620,6 +621,110 @@ pub fn next_actions(
     out
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PolicySnapshot {
+    pub slug: String,
+    pub stage: Stage,
+    pub blockers: Vec<BlockerKind>,
+    pub attempts: Vec<String>,
+    pub failures: HashMap<String, u32>,
+    pub evidence_ids: Vec<i64>,
+    pub last_reading: Option<ResponseReading>,
+}
+
+impl Default for PolicySnapshot {
+    fn default() -> Self {
+        Self {
+            slug: String::new(),
+            stage: Stage::Discover,
+            blockers: Vec::new(),
+            attempts: Vec::new(),
+            failures: HashMap::new(),
+            evidence_ids: Vec::new(),
+            last_reading: None,
+        }
+    }
+}
+
+pub fn target_slug(raw: &str) -> String {
+    let host = crate::scope::authority_host(raw);
+    let mut out = String::new();
+    let mut last_dash = false;
+    for ch in host.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch);
+            last_dash = false;
+        } else if !last_dash && !out.is_empty() {
+            out.push('-');
+            last_dash = true;
+        }
+        if out.len() >= 64 {
+            break;
+        }
+    }
+    let out = out.trim_matches('-').to_string();
+    if out.is_empty() {
+        "target".to_string()
+    } else {
+        out
+    }
+}
+
+pub fn load_target_policy(root: &Path, slug: &str) -> PolicySnapshot {
+    let value = load_target(root, slug);
+    let stage = value
+        .get("stage")
+        .and_then(Value::as_str)
+        .and_then(Stage::parse)
+        .unwrap_or(Stage::Discover);
+    let string_list = |key: &str| -> Vec<String> {
+        value
+            .get(key)
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let blockers = blockers_from_strings(&string_list("blockers"));
+    let attempts = string_list("attempts");
+    let failures = value
+        .get("failures")
+        .and_then(Value::as_object)
+        .map(|map| {
+            map.iter()
+                .filter_map(|(key, val)| val.as_u64().map(|n| (key.clone(), n as u32)))
+                .collect()
+        })
+        .unwrap_or_default();
+    let evidence_ids = value
+        .get("evidence_ids")
+        .and_then(Value::as_array)
+        .map(|items| items.iter().filter_map(Value::as_i64).collect())
+        .unwrap_or_default();
+    let last_reading = value
+        .get("last_reading")
+        .and_then(|v| serde_json::from_value::<ResponseReading>(v.clone()).ok());
+    PolicySnapshot {
+        slug: safe_slug(slug).unwrap_or_else(|| slug.to_string()),
+        stage,
+        blockers,
+        attempts,
+        failures,
+        evidence_ids,
+        last_reading,
+    }
+}
+
+pub fn persist_target_policy(root: &Path, policy: &PolicySnapshot) -> std::io::Result<Value> {
+    let value = serde_json::to_value(policy).unwrap_or(Value::Null);
+    let patch = value.as_object().cloned().unwrap_or_default();
+    save_target_patch(root, &policy.slug, &patch)
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CashierFacts {
     pub methods: Vec<String>,
@@ -928,6 +1033,31 @@ mod tests {
             destination_chain: "bsc".into(),
         });
         assert!(wrong.blockers.contains(&BlockerKind::WrongChain));
+    }
+
+    #[test]
+    fn target_slug_and_policy_snapshot_persist_round_trip() {
+        assert_eq!(target_slug("https://www.example.com:8443/x"), "www-example-com");
+        assert_eq!(target_slug("betwinner"), "betwinner");
+        assert_eq!(target_slug("22bet.ng"), "22bet-ng");
+        let root = std::env::temp_dir().join(format!("lantern-policy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let snapshot = PolicySnapshot {
+            slug: "example-com".into(),
+            stage: Stage::Identity,
+            blockers: vec![BlockerKind::Captcha],
+            attempts: vec!["tool:http_request:example.com:abc".into()],
+            failures: HashMap::from([("tool:http_request:example.com:abc".into(), 2)]),
+            evidence_ids: vec![7],
+            last_reading: Some(classify_response(Some(400), "captcha error", None)),
+        };
+        persist_target_policy(&root, &snapshot).unwrap();
+        let loaded = load_target_policy(&root, "example-com");
+        assert_eq!(loaded.stage, Stage::Identity);
+        assert_eq!(loaded.blockers, vec![BlockerKind::Captcha]);
+        assert_eq!(loaded.failures.values().next().copied(), Some(2));
+        assert_eq!(loaded.evidence_ids, vec![7]);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

@@ -17,6 +17,10 @@ entry for the version being released, so the heading format matters:
 - **Prompts and skills**: the operator decision policy is in the system and
   autonomous contracts; `swarm-ops` embeds `OPERATOR-DECISIONS.md` and the
   field branch log from the live attacks.
+- **Runtime policy enforcement**: every worker tool result is classified,
+  persisted to target memory (`stage`, blockers, attempts, failures, evidence
+  ids, last reading), injected as a `NEXT ACTIONS` block before the next model
+  turn, and guarded by the two-strike rule across unchanged egress/identity.
 - **Replay and property tests** for Fastlink, BetWinner, BetFury and card
   response paths, response classification totality, unique next actions and
   the two-strike rule.

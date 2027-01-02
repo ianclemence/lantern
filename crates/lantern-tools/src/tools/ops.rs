@@ -2,7 +2,7 @@ use crate::ctx::ToolCtx;
 use crate::registry::{Tool, ToolOutput};
 use lantern_core::ops::{
     action_signature, blockers_from_strings, classify_response, evaluate_cashier, load_target,
-    next_actions, normalize_attempts, plan_identity, save_target_patch, workspace_root, ActionKind,
+    next_actions, normalize_attempts, plan_identity, save_target_patch, target_slug, ActionKind,
     BlockerKind, CashierFacts, IdentityFacts, Stage,
 };
 use serde_json::{json, Map, Value};
@@ -138,18 +138,19 @@ impl Tool for OpsNext {
     fn execute<'a>(
         &'a self,
         input: serde_json::Value,
-        _ctx: &'a ToolCtx,
+        ctx: &'a ToolCtx,
     ) -> crate::exec::BoxFutureTool<'a, anyhow::Result<ToolOutput>> {
         Box::pin(async move {
-            let target = input
-                .get("target")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("target")
-                .to_string();
+            let target = target_slug(
+                input
+                    .get("target")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("target"),
+            );
             let state = if input.get("target").and_then(Value::as_str).is_some() {
-                load_target(&workspace_root(), &target)
+                load_target(&ctx.workspace_root(), &target)
             } else {
                 json!({})
             };
@@ -263,12 +264,12 @@ impl Tool for OpsState {
     fn execute<'a>(
         &'a self,
         input: serde_json::Value,
-        _ctx: &'a ToolCtx,
+        ctx: &'a ToolCtx,
     ) -> crate::exec::BoxFutureTool<'a, anyhow::Result<ToolOutput>> {
         Box::pin(async move {
             let action = super::str_field(&input, "action")?;
-            let target = super::str_field(&input, "target")?;
-            let root = workspace_root();
+            let target = target_slug(&super::str_field(&input, "target")?);
+            let root = ctx.workspace_root();
             let mut patch = input
                 .get("patch")
                 .and_then(Value::as_object)
