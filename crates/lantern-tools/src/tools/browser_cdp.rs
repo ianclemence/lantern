@@ -22,7 +22,8 @@ pub struct CdpSession {
 pub fn tor_socks_endpoint(raw: &str) -> Result<(String, u16)> {
     let trimmed = raw.trim();
     let body = trimmed
-        .strip_prefix("socks5://")
+        .strip_prefix("socks5h://")
+        .or_else(|| trimmed.strip_prefix("socks5://"))
         .or_else(|| trimmed.strip_prefix("socks://"))
         .unwrap_or(trimmed);
     let (host, port) = body
@@ -38,9 +39,27 @@ pub fn tor_socks_endpoint(raw: &str) -> Result<(String, u16)> {
     Ok((host.to_string(), port))
 }
 
-fn tor_socks_from_env() -> Result<(String, u16)> {
-    let raw = std::env::var("LANTERN_TOR_SOCKS").unwrap_or_else(|_| "127.0.0.1:9050".into());
-    tor_socks_endpoint(&raw)
+fn proxy_endpoint(raw: &str) -> Result<(String, String, u16)> {
+    let trimmed = raw.trim();
+    let (scheme, body) = if let Some(rest) = trimmed.strip_prefix("socks5h://") {
+        ("socks5", rest)
+    } else if let Some(rest) = trimmed.strip_prefix("socks5://") {
+        ("socks5", rest)
+    } else if let Some(rest) = trimmed.strip_prefix("socks://") {
+        ("socks5", rest)
+    } else if let Some(rest) = trimmed.strip_prefix("http://") {
+        ("http", rest)
+    } else if let Some(rest) = trimmed.strip_prefix("https://") {
+        ("https", rest)
+    } else {
+        ("socks5", trimmed)
+    };
+    let (host, port) = tor_socks_endpoint(body)?;
+    Ok((scheme.to_string(), host, port))
+}
+
+fn default_proxy() -> String {
+    std::env::var("LANTERN_TOR_SOCKS").unwrap_or_else(|_| "127.0.0.1:9050".into())
 }
 
 async fn ensure_tor_reachable(host: &str, port: u16) -> Result<()> {
@@ -107,8 +126,15 @@ pub fn guard_url(url: &str) -> Result<String> {
 
 impl CdpSession {
     pub async fn launch(start_url: &str) -> Result<Self> {
-        let (socks_host, socks_port) = tor_socks_from_env()?;
-        ensure_tor_reachable(&socks_host, socks_port).await?;
+        Self::launch_with_proxy(start_url, None).await
+    }
+
+    pub async fn launch_with_proxy(start_url: &str, proxy: Option<&str>) -> Result<Self> {
+        let raw_proxy = proxy
+            .map(str::to_string)
+            .unwrap_or_else(default_proxy);
+        let (proxy_scheme, proxy_host, proxy_port) = proxy_endpoint(&raw_proxy)?;
+        ensure_tor_reachable(&proxy_host, proxy_port).await?;
         let bin = find_chromium()?;
         let port = pick_free_port().await?;
         let data_dir = std::env::temp_dir().join(format!(
@@ -123,9 +149,11 @@ impl CdpSession {
             .args([
                 format!("--remote-debugging-port={port}"),
                 format!("--user-data-dir={}", profile.display()),
-                format!("--proxy-server=socks5://{socks_host}:{socks_port}"),
+                format!("--proxy-server={proxy_scheme}://{proxy_host}:{proxy_port}"),
                 "--proxy-bypass-list=localhost;127.0.0.1;[::1]".to_string(),
-                "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1".to_string(),
+                format!(
+                    "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1, EXCLUDE {proxy_host}"
+                ),
                 "--disable-quic".to_string(),
                 "--force-webrtc-ip-handling-policy=disable_non_proxied_udp".to_string(),
                 "--webrtc-ip-handling-policy=disable_non_proxied_udp".to_string(),
@@ -639,4 +667,26 @@ pub async fn type_text(
         wait_load(session).await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn proxy_endpoint_parses_socks_and_http_variants() {
+        assert_eq!(
+            proxy_endpoint("socks5h://127.0.0.1:9050").unwrap(),
+            ("socks5".into(), "127.0.0.1".into(), 9050)
+        );
+        assert_eq!(
+            proxy_endpoint("http://45.114.142.178:443").unwrap(),
+            ("http".into(), "45.114.142.178".into(), 443)
+        );
+        assert_eq!(
+            proxy_endpoint("127.0.0.1:9150").unwrap(),
+            ("socks5".into(), "127.0.0.1".into(), 9150)
+        );
+        assert_eq!(tor_socks_endpoint("socks5h://127.0.0.1:9050").unwrap(), ("127.0.0.1".into(), 9050));
+    }
 }

@@ -22,11 +22,14 @@ fn store_session(s: CdpSession) {
 }
 
 async fn with_session<T>(
+    ctx: &ToolCtx,
     f: impl AsyncFnOnce(&mut CdpSession) -> anyhow::Result<T>,
 ) -> anyhow::Result<T> {
     let mut sess = match take_session()? {
         Some(s) => s,
-        None => CdpSession::launch("about:blank").await?,
+        None => {
+            CdpSession::launch_with_proxy("about:blank", ctx.current_proxy().as_deref()).await?
+        }
     };
     let out = f(&mut sess).await;
     match out {
@@ -158,7 +161,7 @@ impl Tool for BrowserOpen {
             if let Some(old) = take_session()? {
                 old.shutdown().await;
             }
-            let mut sess = CdpSession::launch(&url).await?;
+            let mut sess = CdpSession::launch_with_proxy(&url, ctx.current_proxy().as_deref()).await?;
             let title = sess.evaluate("document.title").await.unwrap_or_default();
             let final_url = sess
                 .evaluate("location.href")
@@ -194,10 +197,10 @@ impl Tool for BrowserSnapshot {
     fn execute<'a>(
         &'a self,
         _input: serde_json::Value,
-        _ctx: &'a ToolCtx,
+        ctx: &'a ToolCtx,
     ) -> crate::exec::BoxFutureTool<'a, anyhow::Result<ToolOutput>> {
         Box::pin(async move {
-            with_session(async |sess: &mut CdpSession| {
+            with_session(ctx, async |sess: &mut CdpSession| {
                 let url = sess.evaluate("location.href").await.unwrap_or_default();
                 let title = sess.evaluate("document.title").await.unwrap_or_default();
                 let nodes = full_ax_tree(sess).await?;
@@ -234,11 +237,11 @@ impl Tool for BrowserClick {
     fn execute<'a>(
         &'a self,
         input: serde_json::Value,
-        _ctx: &'a ToolCtx,
+        ctx: &'a ToolCtx,
     ) -> crate::exec::BoxFutureTool<'a, anyhow::Result<ToolOutput>> {
         Box::pin(async move {
             let target = super::str_field(&input, "ref")?;
-            with_session(async |sess: &mut CdpSession| {
+            with_session(ctx, async |sess: &mut CdpSession| {
                 let nodes = full_ax_tree(sess).await?;
                 let (text, refs) = snapshot_text(&nodes);
                 let node = find_ref(&refs, &target)?;
@@ -281,13 +284,13 @@ impl Tool for BrowserType {
     fn execute<'a>(
         &'a self,
         input: serde_json::Value,
-        _ctx: &'a ToolCtx,
+        ctx: &'a ToolCtx,
     ) -> crate::exec::BoxFutureTool<'a, anyhow::Result<ToolOutput>> {
         Box::pin(async move {
             let target = super::str_field(&input, "ref")?;
             let text = super::str_field(&input, "text")?;
             let submit = input.get("submit").and_then(|v| v.as_bool()).unwrap_or(false);
-            with_session(async |sess: &mut CdpSession| {
+            with_session(ctx, async |sess: &mut CdpSession| {
                 let nodes = full_ax_tree(sess).await?;
                 let (_text, refs) = snapshot_text(&nodes);
                 let node = find_ref(&refs, &target)?;
@@ -327,11 +330,11 @@ impl Tool for BrowserEval {
     fn execute<'a>(
         &'a self,
         input: serde_json::Value,
-        _ctx: &'a ToolCtx,
+        ctx: &'a ToolCtx,
     ) -> crate::exec::BoxFutureTool<'a, anyhow::Result<ToolOutput>> {
         Box::pin(async move {
             let expression = super::str_field(&input, "expression")?;
-            with_session(async |sess: &mut CdpSession| {
+            with_session(ctx, async |sess: &mut CdpSession| {
                 let value = sess.evaluate(&expression).await?;
                 Ok(ToolOutput::ok(
                     format!("evaluate → {}", value.chars().take(80).collect::<String>()),
@@ -362,7 +365,7 @@ impl Tool for BrowserScreenshot {
         ctx: &'a ToolCtx,
     ) -> crate::exec::BoxFutureTool<'a, anyhow::Result<ToolOutput>> {
         Box::pin(async move {
-            with_session(async |sess: &mut CdpSession| {
+            with_session(ctx, async |sess: &mut CdpSession| {
                 let png = sess.screenshot_png().await?;
                 let dir = ctx.artifact_dir();
                 let stamp = std::time::SystemTime::now()
@@ -403,11 +406,11 @@ impl Tool for BrowserGet {
     fn execute<'a>(
         &'a self,
         input: serde_json::Value,
-        _ctx: &'a ToolCtx,
+        ctx: &'a ToolCtx,
     ) -> crate::exec::BoxFutureTool<'a, anyhow::Result<ToolOutput>> {
         Box::pin(async move {
             let what = super::str_field(&input, "what")?;
-            with_session(async |sess: &mut CdpSession| {
+            with_session(ctx, async |sess: &mut CdpSession| {
                 match what.as_str() {
                     "url" => {
                         let url = sess.evaluate("location.href").await?;
@@ -453,7 +456,7 @@ impl Tool for BrowserClose {
     fn execute<'a>(
         &'a self,
         _input: serde_json::Value,
-        _ctx: &'a ToolCtx,
+        ctx: &'a ToolCtx,
     ) -> crate::exec::BoxFutureTool<'a, anyhow::Result<ToolOutput>> {
         Box::pin(async move {
             if let Some(s) = take_session()? {

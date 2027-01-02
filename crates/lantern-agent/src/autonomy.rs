@@ -39,6 +39,13 @@ pub struct AutoOutcome {
     pub facts: usize,
     pub warnings: Vec<String>,
     pub elapsed_ms: u64,
+    pub steering_events: usize,
+    pub policy_guard_trips: usize,
+    pub policy_stops: usize,
+    pub first_evidence_ms: Option<u64>,
+    pub findings_with_evidence: usize,
+    pub unverified_findings: usize,
+    pub evidence_coverage: f64,
 }
 
 struct Shared<'a> {
@@ -53,6 +60,10 @@ struct Shared<'a> {
     turns: AtomicUsize,
     governor: NoiseGovernor,
     warnings: Mutex<Vec<String>>,
+    guard_trips: AtomicUsize,
+    policy_stops: AtomicUsize,
+    steering_events: AtomicUsize,
+    started: Instant,
 }
 
 struct NoiseGovernor {
@@ -108,15 +119,21 @@ fn aborted(opts: &FlowOptions) -> bool {
 }
 
 fn drain_steering(shared: &Shared<'_>) -> Vec<String> {
-    shared
+    let lines = shared
         .opts
         .steering
         .as_ref()
         .map(|queue| {
             let mut queued = queue.lock().unwrap_or_else(|e| e.into_inner());
-            queued.drain(..).collect()
+            queued.drain(..).collect::<Vec<_>>()
         })
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if !lines.is_empty() {
+        shared
+            .steering_events
+            .fetch_add(lines.len(), Ordering::Relaxed);
+    }
+    lines
 }
 
 async fn abortable<F, T>(shared: &Shared<'_>, future: F) -> anyhow::Result<T>
@@ -489,20 +506,19 @@ fn policy_feedback(
             }
         }
     }
+    policy.stage = ops::infer_stage(
+        policy.stage,
+        call_name,
+        &args.to_string(),
+        &body,
+        &reading,
+    );
     if let Some(stage) = args
         .get("stage")
         .and_then(Value::as_str)
         .and_then(Stage::parse)
     {
         policy.stage = stage;
-    }
-    if call_name == "identity_plan" && policy.stage == Stage::Discover {
-        policy.stage = Stage::Identity;
-    }
-    if call_name == "cashier_check"
-        && matches!(policy.stage, Stage::Discover | Stage::Identity)
-    {
-        policy.stage = Stage::Money;
     }
     let _ = ops::persist_target_policy(&root, &policy);
     *shared
@@ -1539,7 +1555,7 @@ async fn run_worker(
                     "NEXT ACTIONS (operator policy auto-update):\n{}",
                     policy_prompt(shared)
                 )));
-                stop_requested = true;
+                shared.guard_trips.fetch_add(1, Ordering::Relaxed);
                 continue;
             }
             let started = Instant::now();
@@ -1593,6 +1609,7 @@ async fn run_worker(
                         policy_feedback(shared, &call.name, &args, &out);
                     window.push(Message::user(policy_message));
                     if stop {
+                        shared.policy_stops.fetch_add(1, Ordering::Relaxed);
                         stop_requested = true;
                     }
                 }
@@ -1620,6 +1637,7 @@ async fn run_worker(
                         policy_feedback(shared, &call.name, &args, &failed);
                     window.push(Message::user(policy_message));
                     if stop {
+                        shared.policy_stops.fetch_add(1, Ordering::Relaxed);
                         stop_requested = true;
                     }
                 }
@@ -2646,6 +2664,10 @@ pub async fn run(
         turns: AtomicUsize::new(0),
         governor: NoiseGovernor::new(opts.noise_ms),
         warnings: Mutex::new(Vec::new()),
+        guard_trips: AtomicUsize::new(0),
+        policy_stops: AtomicUsize::new(0),
+        steering_events: AtomicUsize::new(0),
+        started: Instant::now(),
     };
 
     let host = lantern_core::storage::graph::host_of(target);
@@ -2692,6 +2714,7 @@ pub async fn run(
     let base_rounds = opts.rounds.max(1);
     let hard_rounds = base_rounds.saturating_mul(4);
     let mut no_progress = 0usize;
+    let mut first_evidence_ms: Option<u64> = None;
     for round in 0..hard_rounds {
         let progress_before = (
             agent
@@ -2828,6 +2851,9 @@ pub async fn run(
             intents_done,
             done_intents,
         );
+        if first_evidence_ms.is_none() && (progress_after.0 > 0 || progress_after.1 > 0) {
+            first_evidence_ms = Some(started.elapsed().as_millis() as u64);
+        }
         if progress_after == progress_before {
             no_progress += 1;
             emit(
@@ -2883,7 +2909,18 @@ pub async fn run(
     let goals = agent.db.goals_for_flow(flow_id)?;
     let proven = goals.iter().filter(|g| g.status == "proven").count();
     let goals_open = goals.iter().filter(|g| g.status == "open").count();
-    let findings = agent.db.findings_for_flow(flow_id)?.len();
+    let finding_rows = agent.db.findings_for_flow(flow_id)?;
+    let findings = finding_rows.len();
+    let findings_with_evidence = finding_rows
+        .iter()
+        .filter(|finding| agent.db.finding_has_live_evidence(finding).unwrap_or(false))
+        .count();
+    let unverified_findings = findings.saturating_sub(findings_with_evidence);
+    let evidence_coverage = if findings == 0 {
+        1.0
+    } else {
+        findings_with_evidence as f64 / findings as f64
+    };
     let facts = agent
         .db
         .nodes_for_flow(flow_id, Some("fact"), None, 500)?
@@ -2917,6 +2954,13 @@ pub async fn run(
         facts,
         warnings,
         elapsed_ms: started.elapsed().as_millis() as u64,
+        steering_events: shared.steering_events.load(Ordering::Relaxed),
+        policy_guard_trips: shared.guard_trips.load(Ordering::Relaxed),
+        policy_stops: shared.policy_stops.load(Ordering::Relaxed),
+        first_evidence_ms,
+        findings_with_evidence,
+        unverified_findings,
+        evidence_coverage,
     })
 }
 
@@ -3049,6 +3093,10 @@ mod tests {
             turns: AtomicUsize::new(0),
             governor: NoiseGovernor::new(0),
             warnings: Mutex::new(Vec::new()),
+            guard_trips: AtomicUsize::new(0),
+            policy_stops: AtomicUsize::new(0),
+            steering_events: AtomicUsize::new(0),
+            started: Instant::now(),
         };
         let exploration = agent
             .db
@@ -3138,6 +3186,10 @@ mod tests {
             turns: AtomicUsize::new(0),
             governor: NoiseGovernor::new(0),
             warnings: Mutex::new(Vec::new()),
+            guard_trips: AtomicUsize::new(0),
+            policy_stops: AtomicUsize::new(0),
+            steering_events: AtomicUsize::new(0),
+            started: Instant::now(),
         };
         let exploration = agent
             .db
@@ -3297,6 +3349,10 @@ mod tests {
             turns: AtomicUsize::new(0),
             governor: NoiseGovernor::new(0),
             warnings: Mutex::new(Vec::new()),
+            guard_trips: AtomicUsize::new(0),
+            policy_stops: AtomicUsize::new(0),
+            steering_events: AtomicUsize::new(0),
+            started: Instant::now(),
         };
         let exploration = agent
             .db
@@ -3387,6 +3443,10 @@ mod tests {
             turns: AtomicUsize::new(0),
             governor: NoiseGovernor::new(0),
             warnings: Mutex::new(Vec::new()),
+            guard_trips: AtomicUsize::new(0),
+            policy_stops: AtomicUsize::new(0),
+            steering_events: AtomicUsize::new(0),
+            started: Instant::now(),
         };
         let out = prove_goal(&shared, goal.id, node.id, "test");
         assert!(out.contains("refused"), "{out}");
@@ -3428,6 +3488,10 @@ mod tests {
             turns: AtomicUsize::new(0),
             governor: NoiseGovernor::new(0),
             warnings: Mutex::new(Vec::new()),
+            guard_trips: AtomicUsize::new(0),
+            policy_stops: AtomicUsize::new(0),
+            steering_events: AtomicUsize::new(0),
+            started: Instant::now(),
         };
         let backfilled = handle_graph_call(
             &shared,
@@ -3554,6 +3618,10 @@ mod tests {
             turns: AtomicUsize::new(0),
             governor: NoiseGovernor::new(0),
             warnings: Mutex::new(Vec::new()),
+            guard_trips: AtomicUsize::new(0),
+            policy_stops: AtomicUsize::new(0),
+            steering_events: AtomicUsize::new(0),
+            started: Instant::now(),
         };
         let out = prove_goal(&shared, goal.id, node.id, "captured headers");
         assert!(out.contains("proven"), "{out}");
@@ -3633,6 +3701,10 @@ mod tests {
             turns: AtomicUsize::new(0),
             governor: NoiseGovernor::new(0),
             warnings: Mutex::new(Vec::new()),
+            guard_trips: AtomicUsize::new(0),
+            policy_stops: AtomicUsize::new(0),
+            steering_events: AtomicUsize::new(0),
+            started: Instant::now(),
         };
         let out = prove_goal(&shared, goal.id, node.id, "captured headers");
         assert!(out.contains("refused"), "{out}");
@@ -3732,6 +3804,10 @@ mod tests {
             turns: AtomicUsize::new(0),
             governor: NoiseGovernor::new(0),
             warnings: Mutex::new(Vec::new()),
+            guard_trips: AtomicUsize::new(0),
+            policy_stops: AtomicUsize::new(0),
+            steering_events: AtomicUsize::new(0),
+            started: Instant::now(),
         };
         auto_prove_evidenced_goals(&shared);
         assert_eq!(agent.db.goal(goal.id).unwrap().unwrap().status, "proven");
@@ -3839,6 +3915,10 @@ mod tests {
             turns: AtomicUsize::new(0),
             governor: NoiseGovernor::new(0),
             warnings: Mutex::new(Vec::new()),
+            guard_trips: AtomicUsize::new(0),
+            policy_stops: AtomicUsize::new(0),
+            steering_events: AtomicUsize::new(0),
+            started: Instant::now(),
         };
         let t1 = agent
             .db
@@ -3916,6 +3996,10 @@ mod tests {
             turns: AtomicUsize::new(0),
             governor: NoiseGovernor::new(0),
             warnings: Mutex::new(Vec::new()),
+            guard_trips: AtomicUsize::new(0),
+            policy_stops: AtomicUsize::new(0),
+            steering_events: AtomicUsize::new(0),
+            started: Instant::now(),
         };
         let t1 = agent
             .db
@@ -3996,6 +4080,10 @@ mod tests {
             turns: AtomicUsize::new(0),
             governor: NoiseGovernor::new(0),
             warnings: Mutex::new(Vec::new()),
+            guard_trips: AtomicUsize::new(0),
+            policy_stops: AtomicUsize::new(0),
+            steering_events: AtomicUsize::new(0),
+            started: Instant::now(),
         };
         let mut ids = Vec::new();
         for i in 0..10 {
@@ -4152,6 +4240,10 @@ mod tests {
             turns: AtomicUsize::new(0),
             governor: NoiseGovernor::new(0),
             warnings: Mutex::new(Vec::new()),
+            guard_trips: AtomicUsize::new(0),
+            policy_stops: AtomicUsize::new(0),
+            steering_events: AtomicUsize::new(0),
+            started: Instant::now(),
         };
 
         let err = auto_chat_class(&shared, crate::router::CallClass::Work, ChatRequest::new(vec![Message::user("hello")]))
@@ -4225,6 +4317,10 @@ mod tests {
             turns: AtomicUsize::new(0),
             governor: NoiseGovernor::new(0),
             warnings: Mutex::new(Vec::new()),
+            guard_trips: AtomicUsize::new(0),
+            policy_stops: AtomicUsize::new(0),
+            steering_events: AtomicUsize::new(0),
+            started: Instant::now(),
         };
 
         let reply = auto_chat_class(
@@ -4278,6 +4374,10 @@ mod tests {
             turns: AtomicUsize::new(0),
             governor: NoiseGovernor::new(0),
             warnings: Mutex::new(Vec::new()),
+            guard_trips: AtomicUsize::new(0),
+            policy_stops: AtomicUsize::new(0),
+            steering_events: AtomicUsize::new(0),
+            started: Instant::now(),
         };
         let traffic = agent
             .db
@@ -4370,6 +4470,10 @@ mod tests {
             turns: AtomicUsize::new(0),
             governor: NoiseGovernor::new(0),
             warnings: Mutex::new(Vec::new()),
+            guard_trips: AtomicUsize::new(0),
+            policy_stops: AtomicUsize::new(0),
+            steering_events: AtomicUsize::new(0),
+            started: Instant::now(),
         };
         auto_prove_evidenced_goals(&shared);
         assert_eq!(
@@ -4446,6 +4550,10 @@ mod tests {
             turns: AtomicUsize::new(0),
             governor: NoiseGovernor::new(0),
             warnings: Mutex::new(Vec::new()),
+            guard_trips: AtomicUsize::new(0),
+            policy_stops: AtomicUsize::new(0),
+            steering_events: AtomicUsize::new(0),
+            started: Instant::now(),
         };
         auto_prove_evidenced_goals(&shared);
         let stored = agent.db.goal(goal.id).unwrap().unwrap();
@@ -4668,6 +4776,10 @@ mod tests {
             turns: AtomicUsize::new(0),
             governor: NoiseGovernor::new(0),
             warnings: Mutex::new(Vec::new()),
+            guard_trips: AtomicUsize::new(0),
+            policy_stops: AtomicUsize::new(0),
+            steering_events: AtomicUsize::new(0),
+            started: Instant::now(),
         };
         for tool in GRAPH_TOOLS {
             let out = handle_graph_call(&shared, None, tool.name, &json!({}), &mut Vec::new())
@@ -4730,7 +4842,8 @@ mod tests_support {
     use crate::ctx::AgentCtx;
     use crate::runtime::FlowOptions;
     use lantern_core::config::{Config, Paths};
-    use lantern_llm::mock::MockProvider;
+    use lantern_llm::mock::{MockProvider, Scripted};
+    use lantern_llm::provider::{BoxFuture, ChatProvider, ChatReply, ChatRequest, Message};
     use std::sync::Arc;
 
     pub fn dry_agent(root: &std::path::Path) -> AgentCtx {
@@ -4767,7 +4880,8 @@ mod policy_runtime_tests {
     use crate::ctx::AgentCtx;
     use crate::runtime::FlowOptions;
     use lantern_core::config::{Config, Paths};
-    use lantern_llm::mock::MockProvider;
+    use lantern_llm::mock::{MockProvider, Scripted};
+    use lantern_llm::provider::{BoxFuture, ChatProvider, ChatReply, ChatRequest, Message};
     use std::sync::Arc;
 
     #[test]
@@ -4806,6 +4920,10 @@ mod policy_runtime_tests {
             turns: AtomicUsize::new(0),
             governor: NoiseGovernor::new(0),
             warnings: Mutex::new(Vec::new()),
+            guard_trips: AtomicUsize::new(0),
+            policy_stops: AtomicUsize::new(0),
+            steering_events: AtomicUsize::new(0),
+            started: Instant::now(),
         };
         ensure_policy_slug(&shared);
         let args = json!({"url": "https://example.com/login", "method": "POST"});
@@ -4877,4 +4995,339 @@ mod policy_runtime_tests {
         assert!(stop);
         assert!(block.contains("stop"));
     }
+
+    struct ReplayProvider {
+        script: Mutex<std::collections::VecDeque<Scripted>>,
+        seen: Mutex<Vec<Vec<Message>>>,
+    }
+
+    impl ChatProvider for ReplayProvider {
+        fn name(&self) -> &str {
+            "replay-provider"
+        }
+
+        fn chat<'a>(&'a self, request: ChatRequest) -> BoxFuture<'a, anyhow::Result<ChatReply>> {
+            Box::pin(async move {
+                let next = self
+                    .script
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .pop_front()
+                    .unwrap_or_else(|| Scripted::Text("{}".into()));
+                let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+                seen.push(request.messages.clone());
+                let index = seen.len();
+                drop(seen);
+                Ok(match next {
+                    Scripted::Text(t) => ChatReply {
+                        message: Message::assistant(t),
+                        finish_reason: "stop".into(),
+                        usage: None,
+                        model: "replay-provider".into(),
+                    },
+                    Scripted::ToolCall { name, arguments } => ChatReply {
+                        message: Message::assistant_with_calls(
+                            "",
+                            vec![lantern_llm::provider::ToolCall {
+                                id: format!("call_{index}"),
+                                name,
+                                arguments,
+                            }],
+                        ),
+                        finish_reason: "tool_calls".into(),
+                        usage: None,
+                        model: "replay-provider".into(),
+                    },
+                    _ => unreachable!(),
+                })
+            })
+        }
+    }
+
+    async fn replay_server(status: u16, body: &'static str) -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = hits.clone();
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                counter.fetch_add(1, Ordering::Relaxed);
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                let response = format!(
+                    "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(response.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            }
+        });
+        (format!("http://127.0.0.1:{port}"), hits, handle)
+    }
+
+    async fn replay_case(
+        name: &str,
+        status: u16,
+        body: &'static str,
+        fact: &str,
+        expect_blocker: Option<BlockerKind>,
+        expect_stage: Stage,
+    ) {
+        let (base, _hits, server) = replay_server(status, body).await;
+        let route = match name {
+            "fastlink" => "/api/v1/supabase/users",
+            "betwinner" => "/web-api/user/auth",
+            "betfury" => "/internal-api/v2/agent-verify/game",
+            _ => "/transaction/charge_authorization",
+        };
+        let url = format!("{base}{route}");
+        let script = vec![
+            Scripted::ToolCall {
+                name: "http_request".into(),
+                arguments: json!({"url": url, "method": "GET"}).to_string(),
+            },
+            Scripted::ToolCall {
+                name: "record_fact".into(),
+                arguments: json!({"summary": fact, "confidence": "observed"}).to_string(),
+            },
+            Scripted::Text("done".into()),
+        ];
+        let provider = Arc::new(ReplayProvider {
+            script: Mutex::new(script.into()),
+            seen: Mutex::new(Vec::new()),
+        });
+        let root = std::env::temp_dir().join(format!(
+            "lantern-replay-{}-{}-{}",
+            name,
+            std::process::id(),
+            std::thread::current().name().unwrap_or("t").replace("::", "_")
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut config = Config::load().unwrap();
+        config.paths = Paths::new(root.clone());
+        config.paths.ensure().unwrap();
+        config.offline = false;
+        config.llm.api_key = "test-key".into();
+        let mut agent = AgentCtx::new(config, "127.0.0.1, localhost", false)
+            .unwrap()
+            .with_provider(provider.clone());
+        agent.dry_run = false;
+        let flow = format!("flw_{name}");
+        agent
+            .db
+            .create_flow(&flow, "127.0.0.1", "127.0.0.1", &json!({}))
+            .unwrap();
+        let goal = agent.db.add_goal(&flow, "prove the replay pattern", 5).unwrap();
+        let node = agent
+            .db
+            .add_node(
+                &flow,
+                Some(goal.id),
+                None,
+                "intent",
+                NodeState::Open,
+                "replay recorded response",
+                &json!({}),
+                "planner",
+                None,
+            )
+            .unwrap();
+        let tc = agent.tool_ctx(Some(&flow), false).unwrap();
+        let opts = FlowOptions::new("127.0.0.1", "127.0.0.1")
+            .autonomous()
+            .workers(1)
+            .rounds(1);
+        let shared = Shared {
+            agent: &agent,
+            flow_id: &flow,
+            target: "127.0.0.1",
+            scope: "127.0.0.1",
+            opts: &opts,
+            tool_ctx: &tc,
+            memory: agent.memory("127.0.0.1"),
+            nonce: "n".into(),
+            turns: AtomicUsize::new(0),
+            governor: NoiseGovernor::new(0),
+            warnings: Mutex::new(Vec::new()),
+            guard_trips: AtomicUsize::new(0),
+            policy_stops: AtomicUsize::new(0),
+            steering_events: AtomicUsize::new(0),
+            started: Instant::now(),
+        };
+        ensure_policy_slug(&shared);
+        let exploration = agent
+            .db
+            .nodes_for_flow(&flow, Some("intent"), Some(NodeState::Open), 10)
+            .unwrap()
+            .remove(0);
+        let started = Instant::now();
+        let stats = run_worker(&shared, exploration, "worker-1".into())
+            .await
+            .unwrap();
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        let seen = provider.seen.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        assert!(seen.len() >= 3, "{name}: model was not called through the loop");
+        let injected = seen.iter().skip(1).any(|messages| {
+            messages.iter().any(|m| {
+                matches!(m.role, lantern_llm::provider::Role::User)
+                    && m.content.contains("NEXT ACTIONS (operator policy)")
+            })
+        });
+        assert!(injected, "{name}: NEXT ACTIONS was not injected");
+        assert_eq!(shared.steering_events.load(Ordering::Relaxed), 0, "{name}: needed steering");
+        assert_eq!(stats.facts, 1, "{name}: no observed fact recorded");
+        assert!(elapsed_ms < 5_000, "{name}: first fact took {elapsed_ms} ms");
+        let policy = shared
+            .tool_ctx
+            .policy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(blocker) = expect_blocker {
+            assert!(policy.blockers.contains(&blocker), "{name}: missing blocker {blocker:?}");
+        }
+        assert_eq!(policy.stage, expect_stage, "{name}: wrong stage");
+        server.abort();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn recorded_campaign_responses_complete_with_zero_steering() {
+        replay_case(
+            "fastlink",
+            200,
+            r#"{"users":[{"id":1,"phone":"254700000001","balance":120}]}"#,
+            "Fastlink public endpoint exposed users",
+            None,
+            Stage::Money,
+        )
+        .await;
+        replay_case(
+            "betwinner",
+            400,
+            r#"{"error_code":113,"message":"Captcha error"}"#,
+            "BetWinner login returned captcha error 113",
+            Some(BlockerKind::Captcha),
+            Stage::Identity,
+        )
+        .await;
+        replay_case(
+            "betfury",
+            403,
+            "key_pending_activation",
+            "BetFury key is pending activation",
+            Some(BlockerKind::PendingActivation),
+            Stage::Discover,
+        )
+        .await;
+        replay_case(
+            "cards",
+            200,
+            r#"{"status":"success","tx_hash":"0x0123456789abcdef0123456789abcdef"}"#,
+            "Card charge returned a transaction hash",
+            None,
+            Stage::Verify,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn two_strike_guard_allows_the_next_move_in_the_real_loop() {
+        let (base, hits, server) =
+            replay_server(400, r#"{"error_code":113,"message":"Captcha error"}"#).await;
+        let url = format!("{base}/web-api/user/auth");
+        let args = json!({"url": url, "method": "POST"}).to_string();
+        let script = vec![
+            Scripted::ToolCall { name: "http_request".into(), arguments: args.clone() },
+            Scripted::ToolCall { name: "http_request".into(), arguments: args.clone() },
+            Scripted::ToolCall { name: "http_request".into(), arguments: args },
+            Scripted::ToolCall {
+                name: "record_fact".into(),
+                arguments: r#"{"summary":"two attempts hit captcha; next move is solve_captcha","confidence":"observed"}"#.into(),
+            },
+            Scripted::Text("done".into()),
+        ];
+        let provider = Arc::new(ReplayProvider {
+            script: Mutex::new(script.into()),
+            seen: Mutex::new(Vec::new()),
+        });
+        let root = std::env::temp_dir().join(format!(
+            "lantern-guard-{}-{}",
+            std::process::id(),
+            std::thread::current().name().unwrap_or("t").replace("::", "_")
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut config = Config::load().unwrap();
+        config.paths = Paths::new(root.clone());
+        config.paths.ensure().unwrap();
+        config.offline = false;
+        config.llm.api_key = "test-key".into();
+        let mut agent = AgentCtx::new(config, "127.0.0.1, localhost", false)
+            .unwrap()
+            .with_provider(provider.clone());
+        agent.dry_run = false;
+        let flow = "flw_guard";
+        agent
+            .db
+            .create_flow(flow, "127.0.0.1", "127.0.0.1", &json!({}))
+            .unwrap();
+        let goal = agent.db.add_goal(flow, "prove guard", 5).unwrap();
+        let node = agent
+            .db
+            .add_node(
+                flow,
+                Some(goal.id),
+                None,
+                "intent",
+                NodeState::Open,
+                "guard replay",
+                &json!({}),
+                "planner",
+                None,
+            )
+            .unwrap();
+        let tc = agent.tool_ctx(Some(flow), true).unwrap();
+        let opts = FlowOptions::new("127.0.0.1", "127.0.0.1")
+            .autonomous()
+            .workers(1)
+            .rounds(1);
+        let shared = Shared {
+            agent: &agent,
+            flow_id: flow,
+            target: "127.0.0.1",
+            scope: "127.0.0.1",
+            opts: &opts,
+            tool_ctx: &tc,
+            memory: agent.memory("127.0.0.1"),
+            nonce: "n".into(),
+            turns: AtomicUsize::new(0),
+            governor: NoiseGovernor::new(0),
+            warnings: Mutex::new(Vec::new()),
+            guard_trips: AtomicUsize::new(0),
+            policy_stops: AtomicUsize::new(0),
+            steering_events: AtomicUsize::new(0),
+            started: Instant::now(),
+        };
+        ensure_policy_slug(&shared);
+        let exploration = agent
+            .db
+            .nodes_for_flow(flow, Some("intent"), Some(NodeState::Open), 10)
+            .unwrap()
+            .remove(0);
+        let stats = run_worker(&shared, exploration, "worker-1".into())
+            .await
+            .unwrap();
+        let policy = shared.tool_ctx.policy.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        assert_eq!(stats.facts, 1, "guard stopped before the alternate record_fact move");
+        assert_eq!(hits.load(Ordering::Relaxed), 2, "third identical request should be blocked: guard={} failures={:?} attempts={:?}", shared.guard_trips.load(Ordering::Relaxed), policy.failures, policy.attempts);
+        assert_eq!(shared.guard_trips.load(Ordering::Relaxed), 1);
+        server.abort();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
 }

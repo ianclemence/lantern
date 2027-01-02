@@ -4,7 +4,7 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
-## [Unreleased]
+## [0.12.0] - 2027-01-02
 
 ### Added
 
@@ -21,8 +21,20 @@ entry for the version being released, so the heading format matters:
   persisted to target memory (`stage`, blockers, attempts, failures, evidence
   ids, last reading), injected as a `NEXT ACTIONS` block before the next model
   turn, and guarded by the two-strike rule across unchanged egress/identity.
+  The guard now changes the next move instead of ending the worker.
+- **Response-driven stage progression**: discovery, identity, money, withdraw
+  and verify stages move from real response bodies and tool args.
+- **Identity and cashier execution**: `provision_email`, `fetch_otp`,
+  `captcha_token`, cashier `query`, `withdraw` and BSC `verify_tx` actions.
+- **Unified target memory and locking**: CLI workspace and runtime use the
+  same root resolution; target writes use a file lock and atomic rename.
+- **Browser egress**: Chromium uses the active HTTP/SOCKS proxy from `egress`.
+- **Replay metrics**: `AutoOutcome` reports steering events, guard trips,
+  policy stops, time to first evidence, findings with live evidence and
+  evidence coverage.
 - **Replay and property tests** for Fastlink, BetWinner, BetFury and card
-  response paths, response classification totality, unique next actions and
+  response paths, real worker-loop replay with zero steering, guard
+  continuation, response classification totality, unique next actions and
   the two-strike rule.
 
 ## [0.11.0] - 2027-01-01

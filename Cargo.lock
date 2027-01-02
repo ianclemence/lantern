@@ -1792,7 +1792,7 @@ dependencies = [
 
 [[package]]
 name = "lantern-agent"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "anyhow",
  "futures",
@@ -1814,11 +1814,11 @@ dependencies = [
 
 [[package]]
 name = "lantern-beacon"
-version = "0.11.0"
+version = "0.12.0"
 
 [[package]]
 name = "lantern-cli"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1847,7 +1847,7 @@ dependencies = [
 
 [[package]]
 name = "lantern-core"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "anyhow",
  "flate2",
@@ -1866,7 +1866,7 @@ dependencies = [
 
 [[package]]
 name = "lantern-llm"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "anyhow",
  "lantern-core",
@@ -1882,7 +1882,7 @@ dependencies = [
 
 [[package]]
 name = "lantern-release"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "anyhow",
  "ed25519-dalek",
@@ -1893,7 +1893,7 @@ dependencies = [
 
 [[package]]
 name = "lantern-skills"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1901,7 +1901,7 @@ dependencies = [
 
 [[package]]
 name = "lantern-tools"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -3937,7 +3937,7 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
 name = "umber-finch-wasm"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "libc",
  "serde_json",

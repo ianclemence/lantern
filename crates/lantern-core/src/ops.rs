@@ -869,21 +869,30 @@ pub fn plan_identity(facts: &IdentityFacts) -> IdentityVerdict {
     }
 }
 
+pub fn workspace_root_for(data_root: &Path) -> PathBuf {
+    if let Some(value) = std::env::var_os("LANTERN_WORKSPACE") {
+        if !value.is_empty() {
+            return PathBuf::from(value);
+        }
+    }
+    data_root.join("workspace")
+}
+
 pub fn workspace_root() -> PathBuf {
     if let Some(value) = std::env::var_os("LANTERN_WORKSPACE") {
         if !value.is_empty() {
             return PathBuf::from(value);
         }
     }
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let tmp = std::env::temp_dir();
-    if cwd.starts_with(&tmp) || cwd.starts_with("/tmp") {
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."));
-        return home.join("lantern-workspace");
+    if let Ok(path) = std::env::var("LANTERN_HOME") {
+        if !path.is_empty() {
+            return PathBuf::from(path).join("workspace");
+        }
     }
-    cwd.join("lantern-workspace")
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    home.join(".local/share/lantern/workspace")
 }
 
 pub fn safe_slug(raw: &str) -> Option<String> {
@@ -927,6 +936,33 @@ pub fn merge_objects(base: &mut Map<String, Value>, patch: &Map<String, Value>) 
     }
 }
 
+struct TargetLock {
+    file: std::fs::File,
+}
+
+impl Drop for TargetLock {
+    fn drop(&mut self) {
+        use std::os::unix::io::AsRawFd;
+        unsafe {
+            libc::flock(self.file.as_raw_fd(), libc::LOCK_UN);
+        }
+    }
+}
+
+fn lock_target(path: &Path) -> std::io::Result<TargetLock> {
+    use std::os::unix::io::AsRawFd;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .open(path)?;
+    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
+    if rc != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(TargetLock { file })
+}
+
 pub fn save_target_patch(root: &Path, slug: &str, patch: &Map<String, Value>) -> std::io::Result<Value> {
     let Some(path) = target_path(root, slug) else {
         return Err(std::io::Error::new(
@@ -934,17 +970,286 @@ pub fn save_target_patch(root: &Path, slug: &str, patch: &Map<String, Value>) ->
             "invalid target slug",
         ));
     };
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
+    let parent = path.parent().unwrap_or(root);
+    std::fs::create_dir_all(parent)?;
+    let _lock = lock_target(&parent.join(format!(".{slug}.lock")))?;
     let mut current = load_target(root, slug);
     let mut base = current.as_object().cloned().unwrap_or_default();
     merge_objects(&mut base, patch);
     let now = crate::timeutil::rfc3339_now();
     base.insert("updated_at".to_string(), Value::String(now));
     current = Value::Object(base);
-    std::fs::write(&path, serde_json::to_string_pretty(&current).unwrap_or_default())?;
+    let tmp = parent.join(format!(".{slug}.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, serde_json::to_string_pretty(&current).unwrap_or_default())?;
+    std::fs::rename(&tmp, &path)?;
     Ok(current)
+}
+
+pub fn extract_otp(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            let len = i - start;
+            if (4..=8).contains(&len) {
+                let token = &text[start..i];
+                let year_ok = token.parse::<u16>().map(|n| !(2020..=2035).contains(&n)).unwrap_or(true);
+                if year_ok {
+                    return Some(token.to_string());
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+pub fn extract_captcha_token(text: &str) -> Option<String> {
+    let keys = [
+        "x-hd",
+        "captcha_token",
+        "captchaToken",
+        "verify_token",
+        "verifyToken",
+        "captcha",
+        "challenge",
+    ];
+    let lower = text.to_ascii_lowercase();
+    for key in keys {
+        let needle = key.to_ascii_lowercase();
+        let mut offset = 0usize;
+        while let Some(pos) = lower[offset..].find(&needle) {
+            let start_idx = offset + pos + key.len();
+            let chars: Vec<char> = text.chars().collect();
+            let byte_to_char = |byte_idx: usize| text[..byte_idx.min(text.len())].chars().count();
+            let from = byte_to_char(start_idx);
+            let limit = (from + 160).min(chars.len());
+            let mut i = from;
+            while i < limit {
+                let ch = chars[i];
+                if ch == '"' || ch == '\'' {
+                    let quote = ch;
+                    i += 1;
+                    let mut value = String::new();
+                    while i < limit && chars[i] != quote {
+                        if chars[i] == '\\' && i + 1 < limit {
+                            i += 1;
+                        }
+                        value.push(chars[i]);
+                        i += 1;
+                    }
+                    let trimmed = value.trim();
+                    if trimmed.len() >= 6
+                        && !trimmed.eq_ignore_ascii_case("captcha")
+                        && !trimmed.eq_ignore_ascii_case("token")
+                    {
+                        return Some(trimmed.to_string());
+                    }
+                    continue;
+                }
+                if ch == ':' || ch == '=' || ch == '>' {
+                    i += 1;
+                    while i < limit && chars[i].is_whitespace() {
+                        i += 1;
+                    }
+                    if i < limit && (chars[i] == '"' || chars[i] == '\'') {
+                        continue;
+                    }
+                    let mut value = String::new();
+                    while i < limit
+                        && (chars[i].is_ascii_alphanumeric()
+                            || matches!(chars[i], '-' | '_' | '.'))
+                    {
+                        value.push(chars[i]);
+                        i += 1;
+                    }
+                    if value.len() >= 6 {
+                        return Some(value);
+                    }
+                    continue;
+                }
+                i += 1;
+            }
+            offset = start_idx.min(lower.len());
+            if offset >= lower.len() {
+                break;
+            }
+        }
+    }
+    None
+}
+
+pub fn collect_cashier_methods(value: &Value) -> (Vec<String>, Vec<String>) {
+    fn walk(value: &Value, context: &str, all: &mut Vec<String>, withdraw: &mut Vec<String>) {
+        match value {
+            Value::String(text) => {
+                let lower = text.to_ascii_lowercase();
+                let method_like = lower.contains("usdt")
+                    || lower.contains("busd")
+                    || lower.contains("binancecoin")
+                    || lower.contains("btc")
+                    || lower.contains("bitcoin")
+                    || lower.contains("erc20")
+                    || lower.contains("trc20")
+                    || lower.contains("bep20");
+                if method_like {
+                    if !all.contains(text) {
+                        all.push(text.clone());
+                    }
+                    if context.contains("withdraw") || context.contains("payout") {
+                        if !withdraw.contains(text) {
+                            withdraw.push(text.clone());
+                        }
+                    }
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    walk(item, context, all, withdraw);
+                }
+            }
+            Value::Object(map) => {
+                for (key, val) in map {
+                    let lower_key = key.to_ascii_lowercase();
+                    let next_context = if lower_key.contains("withdraw") || lower_key.contains("payout") {
+                        "withdraw"
+                    } else {
+                        context
+                    };
+                    walk(val, next_context, all, withdraw);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut all = Vec::new();
+    let mut withdraw = Vec::new();
+    walk(value, "", &mut all, &mut withdraw);
+    (all, withdraw)
+}
+
+pub fn collect_balance(value: &Value) -> Option<f64> {
+    fn walk(value: &Value, context: &str) -> Option<f64> {
+        match value {
+            Value::Number(n) => {
+                if context.contains("balance") || context.contains("money") || context.contains("available") {
+                    n.as_f64()
+                } else {
+                    None
+                }
+            }
+            Value::Object(map) => {
+                for (key, val) in map {
+                    let lower = key.to_ascii_lowercase();
+                    let next = if lower.contains("balance") || lower.contains("money") || lower.contains("available") {
+                        "balance"
+                    } else {
+                        context
+                    };
+                    if let Some(found) = walk(val, next) {
+                        return Some(found);
+                    }
+                }
+                None
+            }
+            Value::Array(items) => items.iter().find_map(|item| walk(item, context)),
+            _ => None,
+        }
+    }
+    walk(value, "")
+}
+
+pub fn find_tx_hash(value: &Value) -> Option<String> {
+    fn walk(value: &Value, key_hint: &str) -> Option<String> {
+        match value {
+            Value::String(text) => {
+                let lower_key = key_hint.to_ascii_lowercase();
+                let looks_hash = text.starts_with("0x") && text.len() >= 18;
+                let keyed = lower_key.contains("hash") || lower_key.contains("txid") || lower_key.contains("transaction_id");
+                (looks_hash || (keyed && text.len() >= 8)).then(|| text.clone())
+            }
+            Value::Object(map) => map
+                .iter()
+                .find_map(|(key, val)| walk(val, key)),
+            Value::Array(items) => items.iter().find_map(|item| walk(item, key_hint)),
+            _ => None,
+        }
+    }
+    walk(value, "")
+}
+
+pub fn infer_stage(
+    current: Stage,
+    tool: &str,
+    args: &str,
+    body: &str,
+    reading: &ResponseReading,
+) -> Stage {
+    if matches!(current, Stage::Done | Stage::Blocked) {
+        return current;
+    }
+    let text = format!("{tool} {args} {body}").to_ascii_lowercase();
+    let has = |needle: &str| text.contains(needle);
+    if has("tx_hash")
+        || has("txhash")
+        || has("transaction_hash")
+        || has("transaction hash")
+        || has("withdraw_confirmed")
+    {
+        return Stage::Verify;
+    }
+    if has("withdraw")
+        || has("payout")
+        || has("paysystem")
+        || has("payment system")
+        || tool == "cashier_check"
+    {
+        if current == Stage::Verify {
+            return current;
+        }
+        return if tool == "cashier_check"
+            && !has("withdraw")
+            && !has("payout")
+            && current != Stage::Withdraw
+        {
+            Stage::Money
+        } else {
+            Stage::Withdraw
+        };
+    }
+    if has("balance")
+        || has("cashier")
+        || has("wallet")
+        || has("crypto_rails")
+        || reading
+            .signals
+            .iter()
+            .any(|s| matches!(s, Signal::ZeroBalance | Signal::WrongChain | Signal::MethodHidden))
+    {
+        if matches!(current, Stage::Withdraw | Stage::Verify) {
+            return current;
+        }
+        return Stage::Money;
+    }
+    if tool == "identity_plan"
+        || tool == "identity_run"
+        || has("login")
+        || has("signup")
+        || has("register")
+        || has("otp")
+        || has("captcha")
+        || has("password reset")
+    {
+        if current == Stage::Discover {
+            return Stage::Identity;
+        }
+    }
+    current
 }
 
 pub fn blockers_from_strings(raw: &[String]) -> Vec<BlockerKind> {
@@ -1036,6 +1341,25 @@ mod tests {
     }
 
     #[test]
+    fn identity_and_cashier_extractors_handle_real_payloads() {
+        assert_eq!(extract_otp("Your 1xBet code is 48213, valid 120s (2027)"), Some("48213".into()));
+        assert_eq!(extract_otp("year 2027 only"), None);
+        let captcha = "{\"captcha_token\":\"abc123def456\",\"ok\":true}";
+        assert_eq!(extract_captcha_token(captcha), Some("abc123def456".into()));
+        let cashier = serde_json::json!({
+            "deposit": ["usdtbsc", "bitcoin"],
+            "withdraw": ["binancecoinbsc", "usdt_trc20"],
+            "balance": {"available": 14.5}
+        });
+        let (all, withdraw) = collect_cashier_methods(&cashier);
+        assert!(all.contains(&"usdtbsc".to_string()));
+        assert!(withdraw.contains(&"binancecoinbsc".to_string()));
+        assert_eq!(collect_balance(&cashier), Some(14.5));
+        let hash = find_tx_hash(&serde_json::json!({"result": {"tx_hash": "0x0123456789abcdef"}}));
+        assert_eq!(hash.as_deref(), Some("0x0123456789abcdef"));
+    }
+
+    #[test]
     fn target_slug_and_policy_snapshot_persist_round_trip() {
         assert_eq!(target_slug("https://www.example.com:8443/x"), "www-example-com");
         assert_eq!(target_slug("betwinner"), "betwinner");
@@ -1057,6 +1381,50 @@ mod tests {
         assert_eq!(loaded.blockers, vec![BlockerKind::Captcha]);
         assert_eq!(loaded.failures.values().next().copied(), Some(2));
         assert_eq!(loaded.evidence_ids, vec![7]);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn stage_progression_follows_responses() {
+        let login = classify_response(Some(200), "login ok captcha", None);
+        assert_eq!(
+            infer_stage(Stage::Discover, "http_request", "/login", "login ok", &login),
+            Stage::Identity
+        );
+        let balance = classify_response(Some(200), "{\"balance\":0}", None);
+        assert_eq!(
+            infer_stage(Stage::Identity, "http_request", "/cashier", "{\"balance\":0}", &balance),
+            Stage::Money
+        );
+        let withdraw = classify_response(Some(200), "withdraw queued", None);
+        assert_eq!(
+            infer_stage(Stage::Money, "http_request", "/withdraw", "withdraw queued", &withdraw),
+            Stage::Withdraw
+        );
+        let receipt = classify_response(Some(200), "tx_hash 0xabc", None);
+        assert_eq!(
+            infer_stage(Stage::Withdraw, "http_request", "/status", "tx_hash 0xabc", &receipt),
+            Stage::Verify
+        );
+    }
+
+    #[test]
+    fn concurrent_target_patches_preserve_every_key() {
+        let root = std::env::temp_dir().join(format!("lantern-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::thread::scope(|scope| {
+            for i in 0..8 {
+                let root = &root;
+                scope.spawn(move || {
+                    let patch = Map::from_iter([(format!("k{i}"), Value::from(i))]);
+                    save_target_patch(root, "race", &patch).unwrap();
+                });
+            }
+        });
+        let value = load_target(&root, "race");
+        for i in 0..8 {
+            assert_eq!(value.get(format!("k{i}")), Some(&Value::from(i)));
+        }
         let _ = std::fs::remove_dir_all(root);
     }
 

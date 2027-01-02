@@ -12,15 +12,10 @@ pub fn root() -> PathBuf {
             return PathBuf::from(value);
         }
     }
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let tmp = std::env::temp_dir();
-    if cwd.starts_with(&tmp) || cwd.starts_with("/tmp") {
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."));
-        return home.join("lantern-workspace");
+    match lantern_core::config::Config::load() {
+        Ok(config) => lantern_core::ops::workspace_root_for(&config.paths.root),
+        Err(_) => lantern_core::ops::workspace_root(),
     }
-    cwd.join("lantern-workspace")
 }
 
 fn safe_slug(raw: &str) -> Result<String> {

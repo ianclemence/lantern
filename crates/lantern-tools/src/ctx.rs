@@ -701,12 +701,7 @@ impl ToolCtx {
     }
 
     pub fn workspace_root(&self) -> std::path::PathBuf {
-        if let Some(value) = std::env::var_os("LANTERN_WORKSPACE") {
-            if !value.is_empty() {
-                return std::path::PathBuf::from(value);
-            }
-        }
-        self.config.paths.root.join("workspace")
+        lantern_core::ops::workspace_root_for(&self.config.paths.root)
     }
 
     pub fn client(&self) -> reqwest::Client {

@@ -11,6 +11,10 @@ The command resolves the workspace root in this order:
 2. `<current-directory>/lantern-workspace`.
 3. `$HOME/lantern-workspace` when the current directory is under `/tmp`.
 
+Runtime tools and the CLI resolve the same root. Without
+`LANTERN_WORKSPACE`, both use `<lantern-data-root>/workspace`. Target writes
+take a file lock and replace the file atomically.
+
 Run `lantern workspace init` to create the directories. Run
 `lantern workspace path` to print the resolved path.
 
