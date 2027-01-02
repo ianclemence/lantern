@@ -102,6 +102,7 @@ struct WireRequest<'a> {
 #[derive(Deserialize)]
 struct WireResponse {
     model: Option<String>,
+    #[serde(default)]
     choices: Vec<WireChoice>,
     #[serde(default)]
     usage: Option<WireUsage>,
@@ -266,10 +267,25 @@ impl OpenAiCompat {
             let text = crate::fetch::read_capped_text(resp, 16 * 1024 * 1024).await;
 
             if status.is_success() {
-                match serde_json::from_str(&text) {
+                let parsed_value = serde_json::from_str::<serde_json::Value>(&text);
+                let parse_result = match parsed_value {
+                    Ok(value) => {
+                        let has_choices = value
+                            .get("choices")
+                            .and_then(|c| c.as_array())
+                            .map(|a| !a.is_empty())
+                            .unwrap_or(false);
+                        if !has_choices {
+                            Err(anyhow!("llm returned no choices (missing field `choices`)"))
+                        } else {
+                            serde_json::from_value::<WireResponse>(value).map_err(|e| e.into())
+                        }
+                    }
+                    Err(e) => Err(anyhow!("chat completion body undecodable: {e}")),
+                };
+                match parse_result {
                     Ok(parsed) => return Ok(parsed),
                     Err(e) => {
-
                         if attempt <= self.retries {
                             let delay =
                                 Duration::from_millis(400 * u64::from(attempt) * u64::from(attempt));
@@ -277,7 +293,7 @@ impl OpenAiCompat {
                                 attempt,
                                 delay_ms = delay.as_millis() as u64,
                                 error = %e,
-                                "chat completion body undecodable, retrying"
+                                "chat completion response lacked usable choices/body, retrying"
                             );
                             tokio::time::sleep(delay).await;
                             continue;
@@ -790,6 +806,47 @@ mod tests {
         server.abort();
         assert_eq!(reply.message.content, "hello", "{:?}", reply.message.content);
         assert!(reply.message.tool_calls.is_empty());
+    }
+
+    #[tokio::test]
+    async fn missing_choices_and_undecodable_body_are_retried() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+        let server = tokio::spawn(async move {
+            let bodies = [
+                "{\"model\":\"m\",\"choices\":[]}",
+                "not json",
+                "{\"model\":\"m\",\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"content\":\"recovered\"}}]}",
+            ];
+            for body in bodies {
+                let Ok((mut sock, _)) = listener.accept().await else { break; };
+                let mut buf = [0u8; 8192];
+                let _ = sock.read(&mut buf).await;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(response.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            }
+        });
+        let provider = OpenAiCompat::new(
+            format!("http://127.0.0.1:{port}"),
+            "m",
+            "k",
+            Duration::from_secs(10),
+        )
+        .unwrap();
+        let reply = provider
+            .chat(ChatRequest::new(vec![Message::user("hi")]))
+            .await
+            .expect("missing choices and undecodable body must be retried");
+        server.abort();
+        assert_eq!(reply.text(), "recovered");
     }
 
     #[test]

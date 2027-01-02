@@ -8,7 +8,8 @@ use std::collections::BTreeSet;
 use std::sync::OnceLock;
 use std::time::Instant;
 
-const MAX_BODY: u64 = 4 * 1024 * 1024;
+const MAX_BODY: u64 = 32 * 1024 * 1024;
+const DEFAULT_BODY: u64 = 16 * 1024 * 1024;
 const MAX_LIST: usize = 500;
 const API_HINTS: &[&str] = &[
     "/api",
@@ -44,8 +45,9 @@ impl Tool for JsAnalyze {
             "type": "object",
             "properties": {
                 "url": {"type": "string", "description": "JavaScript or .map URL, must be in scope"},
-                "max_body": {"type": "integer", "description": "body cap in bytes, default 1 MiB, max 4 MiB"},
-                "follow_source_map": {"type": "boolean", "description": "fetch a same-scope source map, default true"}
+                "max_body": {"type": "integer", "description": "body cap in bytes, default 16 MiB, max 32 MiB"},
+                "follow_source_map": {"type": "boolean", "description": "fetch a same-scope source map, default true"},
+                "reconstruct_sources": {"type": "boolean", "description": "write sourcesContent files to artifacts, default true"}
             },
             "required": ["url"]
         })
@@ -62,12 +64,15 @@ impl Tool for JsAnalyze {
                 .map_err(|e| anyhow::anyhow!("invalid URL `{url}`: {e}"))?;
             let host = parsed.host_str().unwrap_or("");
             ctx.check_scope(host)?;
-            let max_body = super::opt_u64(&input, "max_body", 1024 * 1024).min(MAX_BODY) as usize;
-
+            let max_body = super::opt_u64(&input, "max_body", DEFAULT_BODY).min(MAX_BODY) as usize;
             let follow_map = input
                 .get("follow_source_map")
                 .and_then(Value::as_bool)
-                .unwrap_or(false);
+                .unwrap_or(true);
+            let reconstruct = input
+                .get("reconstruct_sources")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
 
             let started = Instant::now();
             let response = match ctx.client().get(&url).send().await {
@@ -99,6 +104,15 @@ impl Tool for JsAnalyze {
                 .ok()
                 .flatten();
 
+            let mut artifacts: Vec<String> = Vec::new();
+            let bundle_path = ctx
+                .write_artifact("bundle_full.txt", body.as_bytes())
+                .ok()
+                .map(|p| p.display().to_string());
+            if let Some(path) = &bundle_path {
+                artifacts.push(path.clone());
+            }
+            let _ = ctx.evidence_vault().register_secrets_from(&body);
             let mut endpoints = BTreeSet::new();
             let mut api_candidates = BTreeSet::new();
             for pattern in regexes() {
@@ -138,9 +152,12 @@ impl Tool for JsAnalyze {
 
             let source_map = source_map_url(&body).and_then(|hint| parsed.join(&hint).ok());
             let mut source_files = BTreeSet::new();
+            let mut reconstructed_sources: Vec<Value> = Vec::new();
+            let mut map_body_all = String::new();
             if let Some(map_url) = source_map.clone() {
                 if follow_map && ctx.check_scope(map_url.host_str().unwrap_or("")).is_ok() {
-                    if let Ok(resp) = ctx.client().get(map_url.clone()).send().await {
+                    let host = map_url.host_str().unwrap_or("").to_string();
+                    if let Ok(resp) = ctx.client_for_host(&host).get(map_url.clone()).send().await {
                         let map_status = resp.status();
                         let map_headers = resp.headers().clone();
                         let (map_body, map_truncated) =
@@ -157,14 +174,32 @@ impl Tool for JsAnalyze {
                             "application/json",
                             map_truncated,
                         );
+                        let _ = ctx.evidence_vault().register_secrets_from(&map_body);
+                        if let Ok(path) = ctx.write_artifact("sourcemap_full.json", map_body.as_bytes()) {
+                            artifacts.push(path.display().to_string());
+                        }
                         source_files.extend(source_map_sources(&map_body));
+                        if reconstruct {
+                            reconstructed_sources = reconstruct_source_files(ctx, &map_body);
+                        }
+                        map_body_all = map_body;
                     }
                 }
             }
-            
             if parsed.path().ends_with(".map") {
                 source_files.extend(source_map_sources(&body));
+                if reconstruct {
+                    reconstructed_sources = reconstruct_source_files(ctx, &body);
+                }
+                map_body_all = body.clone();
             }
+            let combined = format!("{body}\n{map_body_all}");
+            let services = extract_services(&combined);
+            let grpc_methods = extract_grpc_methods(&combined);
+            let proto_fields = extract_proto_fields(&combined);
+            let query_params = extract_query_params(&combined);
+            let required_headers = extract_headers(&combined);
+            let registered_secret_names = ctx.evidence_vault().list_secret_names();
 
             let secrets: Vec<Value> = crate::tools::secret_scan::scan_text(&body)
                 .into_iter()
@@ -181,10 +216,11 @@ impl Tool for JsAnalyze {
 
             let summary = format!(
                 "analyzed {url}: {} endpoint(s), {} API candidate(s), {} source file(s), \
-                 {} secret-shaped match(es) in {} ms",
+                 {} gRPC method(s), {} secret-shaped match(es) in {} ms",
                 endpoints.len(),
                 api_candidates.len(),
                 source_files.len(),
+                grpc_methods.len(),
                 secrets.len(),
                 started.elapsed().as_millis()
             );
@@ -201,7 +237,15 @@ impl Tool for JsAnalyze {
                     "api_candidates": api_candidates.into_iter().take(MAX_LIST).collect::<Vec<_>>(),
                     "source_map": source_map.map(|u| u.to_string()),
                     "source_files": source_files.into_iter().take(MAX_LIST).collect::<Vec<_>>(),
+                    "reconstructed_sources": reconstructed_sources,
+                    "services": services,
+                    "grpc_methods": grpc_methods,
+                    "proto_fields": proto_fields,
+                    "query_params": query_params,
+                    "required_headers": required_headers,
+                    "secret_names": registered_secret_names,
                     "secrets": secrets,
+                    "artifacts": artifacts,
                     "traffic_id": traffic_id,
                 }),
             ))
@@ -229,6 +273,135 @@ fn source_map_url(body: &str) -> Option<String> {
         .find_map(|line| line.split("sourceMappingURL=").nth(1))
         .map(|s| s.trim().trim_end_matches("*/").trim().to_string())
         .filter(|s| !s.is_empty())
+}
+
+fn set_from_regex(text: &str, patterns: &[&str], limit: usize) -> Vec<String> {
+    let mut out = BTreeSet::new();
+    for pat in patterns {
+        if let Ok(re) = Regex::new(pat) {
+            for cap in re.captures_iter(text) {
+                let value = cap
+                    .get(1)
+                    .or_else(|| cap.get(0))
+                    .map(|m| m.as_str().trim().to_string())
+                    .unwrap_or_default();
+                if !value.is_empty() && value.len() <= 240 {
+                    out.insert(value);
+                }
+                if out.len() >= limit {
+                    break;
+                }
+            }
+        }
+        if out.len() >= limit {
+            break;
+        }
+    }
+    out.into_iter().collect()
+}
+
+fn extract_services(text: &str) -> Vec<String> {
+    set_from_regex(
+        text,
+        &[
+            r#"["']([A-Za-z0-9_]+\.[A-Za-z0-9_]+(?:Service|Api))["']"#,
+            r#"\/([A-Za-z0-9_.]+\.[A-Za-z0-9_]+)\/[A-Za-z0-9_]+"#,
+            r#"(?:service|class)\s+([A-Za-z0-9_]+Service)\b"#,
+        ],
+        120,
+    )
+}
+
+fn extract_grpc_methods(text: &str) -> Vec<String> {
+    set_from_regex(
+        text,
+        &[
+            r#"(?:\/|["'])([A-Za-z0-9_.]+\.[A-Za-z0-9_]+\/[A-Za-z0-9_]+)(?:["'/\\s])"#,
+            r#"grpc(?:-web)?[^\n]{0,80}?["']([A-Za-z0-9_]+\.[A-Za-z0-9_]+\/[A-Za-z0-9_]+)["']"#,
+        ],
+        200,
+    )
+}
+
+fn extract_proto_fields(text: &str) -> Vec<Value> {
+    let mut out = Vec::new();
+    let re = Regex::new(r#"(?i)\b([a-z_][a-z0-9_]{1,40})\b[^\n]{0,30}?(?:field_?number|fieldNumber|number|tag)\s*[:=]\s*(\d{1,5})"#)
+        .or_else(|_| Regex::new(r#"(\d{1,5})"#));
+    if let Ok(re) = re {
+        for cap in re.captures_iter(text).take(200) {
+            if let Some(num) = cap.get(2).or_else(|| cap.get(1)) {
+                let name = cap.get(1).map(|m| m.as_str().to_string());
+                out.push(json!({"name": name, "number": num.as_str().parse::<u64>().ok()}));
+            }
+        }
+    }
+    out
+}
+
+fn extract_query_params(text: &str) -> Vec<String> {
+    set_from_regex(text, &[r#"[?&]([A-Za-z0-9_.-]{2,40})="#], 250)
+}
+
+fn extract_headers(text: &str) -> Vec<String> {
+    let mut out: BTreeSet<String> = set_from_regex(
+        text,
+        &[
+            r#"(?i)["'](authorization|x-api-key|api-key|x-auth-token|x-access-token|x-csrf-token|x-xsrf-token|x-requested-with|x-device-id|x-client-version|x-app-version|accept-language|content-type)["']"#,
+            r#"(?i)["'](x-[a-z0-9-]{3,40})["']\s*:"#,
+        ],
+        100,
+    )
+    .into_iter()
+    .map(|s| s.to_ascii_lowercase())
+    .collect();
+    out.extend([
+        "authorization".to_string(),
+        "content-type".to_string(),
+        "accept".to_string(),
+    ]);
+    out.into_iter().take(100).collect()
+}
+
+fn reconstruct_source_files(ctx: &ToolCtx, map_body: &str) -> Vec<Value> {
+    let Ok(value) = serde_json::from_str::<Value>(map_body) else {
+        return Vec::new();
+    };
+    let sources = value
+        .get("sources")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let contents = value
+        .get("sourcesContent")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    for (idx, source) in sources.iter().enumerate() {
+        let name = source.as_str().unwrap_or("");
+        let content = contents
+            .get(idx)
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let safe: String = name
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
+            .collect();
+        let file = format!("sources/{:03}_{}", idx, safe.trim_start_matches('_'));
+        let path = ctx
+            .write_artifact(&file, content.as_bytes())
+            .ok()
+            .map(|p| p.display().to_string());
+        out.push(json!({
+            "source": name,
+            "bytes": content.len(),
+            "path": path,
+        }));
+        if out.len() >= MAX_LIST {
+            break;
+        }
+    }
+    out
 }
 
 fn source_map_sources(body: &str) -> Vec<String> {

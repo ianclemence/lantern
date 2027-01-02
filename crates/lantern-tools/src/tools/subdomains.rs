@@ -96,29 +96,63 @@ impl Tool for SubdomainEnum {
                 }
             }
 
+            let ct_names: Vec<String> = names.iter().cloned().collect();
+            let mut candidate_list =
+                lantern_core::discovery::candidate_names(&domain, &ct_names);
+            candidate_list.retain(|n| n == &domain || n.ends_with(&format!(".{domain}")));
+            if candidate_list.len() > 400 {
+                candidate_list.truncate(400);
+            }
+            let probe = format!("lantern-wildcard-{}.{}", std::process::id(), domain);
+            let mut to_resolve = candidate_list.clone();
+            to_resolve.push(probe.clone());
+            let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(32));
+            let mut tasks = tokio::task::JoinSet::new();
+            for candidate in to_resolve {
+                let sem = sem.clone();
+                tasks.spawn(async move {
+                    let _permit = sem.acquire_owned().await.ok();
+                    let addrs = tokio::time::timeout(
+                        std::time::Duration::from_millis(900),
+                        tokio::net::lookup_host(format!("{candidate}:443")),
+                    )
+                    .await
+                    .ok()
+                    .and_then(|r| r.ok())
+                    .map(|mut it| it.next().is_some())
+                    .unwrap_or(false);
+                    (candidate, addrs)
+                });
+            }
             let mut dns_hits = Vec::new();
-            for label in DNS_CANDIDATES {
-                let candidate = format!("{label}.{domain}");
-                let addr = format!("{candidate}:443");
-                let resolved = tokio::time::timeout(
-                    std::time::Duration::from_millis(1_500),
-                    tokio::net::lookup_host(&addr),
-                )
-                .await
-                .ok()
-                .and_then(|r| r.ok())
-                .map(|mut it| it.next().is_some())
-                .unwrap_or(false);
-                if resolved {
-                    names.insert(candidate.clone());
-                    dns_hits.push(candidate);
+            let mut wildcard_hit = false;
+            while let Some(done) = tasks.join_next().await {
+                if let Ok((candidate, resolved)) = done {
+                    if candidate == probe {
+                        wildcard_hit = resolved;
+                        continue;
+                    }
+                    if resolved {
+                        if candidate != domain {
+                            dns_hits.push(candidate.clone());
+                        }
+                        names.insert(candidate);
+                    }
                 }
             }
-            if !dns_hits.is_empty() {
-                sources.push("dns candidate resolution");
+            dns_hits.sort();
+            if wildcard_hit {
+                sources.push("dns wildcard detected");
             }
-
+            if !dns_hits.is_empty() {
+                sources.push("dns brute-force + permutations");
+            }
             let total_found = names.len();
+            let private_ip_hits: Vec<String> = names
+                .iter()
+                .filter(|n| n.contains("internal") || n.contains("local") || n.contains("private"))
+                .cloned()
+                .collect();
             let mut in_scope = Vec::new();
             let mut out_of_scope = Vec::new();
             for n in names.into_iter().take(MAX_RESULTS) {
@@ -152,6 +186,9 @@ impl Tool for SubdomainEnum {
                 "in_scope": in_scope,
                 "out_of_scope_sample": out_of_scope.into_iter().take(50).collect::<Vec<_>>(),
                 "dns_hits": dns_hits,
+                "dns_candidates_tested": candidate_list.len(),
+                "wildcard_detected": wildcard_hit,
+                "private_ip_hits": private_ip_hits,
                 "sources": sources,
                 "ct_error": ct_error,
                 "note": "candidates only; a name here is not authorization to scan it",

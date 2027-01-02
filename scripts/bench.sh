@@ -7,6 +7,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+echo "== core hot paths =="
+cargo test -p lantern-core --release --test perf_probe probe_hotpath -- --ignored --nocapture
+
 echo "== storage hot paths =="
 cargo test -p lantern-core --release --test perf_probe -- --ignored --nocapture
 

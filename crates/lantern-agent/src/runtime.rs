@@ -886,6 +886,7 @@ async fn run_inner(
     let mut tool_ctx = agent
         .tool_ctx(Some(flow_id), opts.offensive)
         .context("creating the flow execution context")?;
+    tool_ctx.set_active_target(target);
     tool_ctx.interactive = opts.interactive;
     if let Some(canary) = opts.canary_config()? {
         tool_ctx.set_canary(canary);
@@ -1470,7 +1471,7 @@ async fn role_loop(
                     pulled.insert(n.trim().to_string());
                 }
                 body
-            } else if index_only.contains(&call.name) && !pulled.contains(&call.name) {
+            } else if index_only.contains(&call.name) && !pulled.contains(&call.name) && !tool_ctx.schema_is_known(&call.name) {
                 format!(
                     "schema for {} was not pulled; call tool_schema {} first — \
                      proceeding anyway\n\n{}",

@@ -9,7 +9,7 @@ use lantern_core::storage::models::CommandRow;
 use lantern_core::storage::Db;
 use lantern_core::timeutil;
 use lantern_llm::embed::{embedder_from, Embedder};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -22,6 +22,33 @@ fn proxies_from_env() -> Vec<String> {
         .filter(|value| !value.is_empty())
         .map(str::to_string)
         .collect()
+}
+
+#[derive(Clone, Debug)]
+struct HostRate {
+    tokens: f64,
+    last_refill: std::time::Instant,
+    rate: f64,
+    backoff_until: Option<std::time::Instant>,
+    level: u32,
+}
+
+impl HostRate {
+    fn new(rate: f64) -> Self {
+        Self {
+            tokens: 1.0,
+            last_refill: std::time::Instant::now(),
+            rate,
+            backoff_until: None,
+            level: 0,
+        }
+    }
+
+    fn refill(&mut self, now: std::time::Instant) {
+        let elapsed = now.saturating_duration_since(self.last_refill).as_secs_f64();
+        self.tokens = (self.tokens + elapsed * self.rate).min(self.rate.max(1.0));
+        self.last_refill = now;
+    }
 }
 
 pub struct ToolCtx {
@@ -73,6 +100,15 @@ pub struct ToolCtx {
     proxy_pool: Mutex<Vec<String>>,
     proxy_cursor: std::sync::atomic::AtomicUsize,
     pub policy: Mutex<lantern_core::ops::PolicySnapshot>,
+    pub active_target: Mutex<Option<String>>,
+    host_egress: Mutex<HashMap<String, String>>,
+    egress_health: Mutex<HashMap<String, u32>>,
+    egress_required: std::sync::atomic::AtomicBool,
+    egress_exit_ip: Mutex<HashMap<String, String>>,
+    host_rates: Mutex<HashMap<String, HostRate>>,
+    last_egress_used: Mutex<HashMap<String, String>>,
+    known_schemas: Mutex<HashSet<String>>,
+    secret_cache: Mutex<Option<BTreeMap<String, String>>>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -629,6 +665,19 @@ impl ToolCtx {
             proxy_pool: Mutex::new(proxies_from_env()),
             proxy_cursor: std::sync::atomic::AtomicUsize::new(0),
             policy: Mutex::new(lantern_core::ops::PolicySnapshot::default()),
+            active_target: Mutex::new(None),
+            host_egress: Mutex::new(HashMap::new()),
+            egress_health: Mutex::new(HashMap::new()),
+            egress_required: std::sync::atomic::AtomicBool::new(
+                std::env::var("LANTERN_EGRESS_REQUIRED")
+                    .map(|v| matches!(v.as_str(), "1" | "true" | "yes"))
+                    .unwrap_or(false),
+            ),
+            egress_exit_ip: Mutex::new(HashMap::new()),
+            host_rates: Mutex::new(HashMap::new()),
+            last_egress_used: Mutex::new(HashMap::new()),
+            known_schemas: Mutex::new(HashSet::new()),
+            secret_cache: Mutex::new(None),
         })
     }
 
@@ -704,12 +753,78 @@ impl ToolCtx {
         lantern_core::ops::workspace_root_for(&self.config.paths.root)
     }
 
+    pub fn campaign_root(&self) -> std::path::PathBuf {
+        self.workspace_root()
+    }
+
+    pub fn mark_schema_known(&self, name: &str) {
+        self.known_schemas
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(name.to_string());
+    }
+
+    pub fn schema_is_known(&self, name: &str) -> bool {
+        self.known_schemas
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(name)
+    }
+
+    pub fn set_active_target(&self, target: &str) {
+        *self.active_target.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(lantern_core::ops::target_slug(target));
+    }
+
+    pub fn active_target(&self) -> Option<String> {
+        if let Some(target) = self
+            .active_target
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            return Some(target);
+        }
+        let flow_id = self.flow_id.clone()?;
+        let flow = self.db.get_flow(&flow_id).ok().flatten()?;
+        Some(lantern_core::ops::target_slug(&flow.target))
+    }
+
+    pub fn evidence_vault(&self) -> lantern_core::evidence::EvidenceVault {
+        lantern_core::evidence::EvidenceVault::new(self.campaign_root())
+    }
+
+    pub fn substitute_secrets(&self, text: &str) -> String {
+        if !text.contains("${secret:") {
+            return text.to_string();
+        }
+        let values = {
+            let mut cache = self
+                .secret_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if cache.is_none() {
+                *cache = Some(self.evidence_vault().load_secret_values());
+            }
+            cache.clone().unwrap_or_default()
+        };
+        lantern_core::evidence::substitute_secrets(text, &values)
+    }
+
     pub fn client(&self) -> reqwest::Client {
         self.http_pair(true).0
     }
 
     pub fn client_no_redirect(&self) -> reqwest::Client {
         self.http_pair(false).0
+    }
+
+    pub fn client_for_host(&self, host: &str) -> reqwest::Client {
+        self.http_pair_for(host, true).0
+    }
+
+    pub fn client_no_redirect_for_host(&self, host: &str) -> reqwest::Client {
+        self.http_pair_for(host, false).0
     }
 
     pub fn proxy_pool(&self) -> Vec<String> {
@@ -732,6 +847,106 @@ impl ToolCtx {
         }
     }
 
+    pub fn proxy_for_host(&self, host: &str) -> Option<String> {
+        let host = host.to_ascii_lowercase();
+        if let Some(value) = self
+            .host_egress
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&host)
+            .cloned()
+        {
+            return if value == "direct" || value == "none" {
+                None
+            } else {
+                Some(value)
+            };
+        }
+        let chosen = self.current_proxy();
+        if let Some(proxy) = &chosen {
+            self.host_egress
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(host.clone(), proxy.clone());
+            self.last_egress_used
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(host, proxy.clone());
+        }
+        if chosen.is_none() && self.egress_required.load(std::sync::atomic::Ordering::Relaxed) {
+            return None;
+        }
+        chosen
+    }
+
+    pub fn set_host_egress(&self, host: &str, proxy: Option<&str>) -> Option<String> {
+        let host = host.to_ascii_lowercase();
+        match proxy {
+            Some(p) if !matches!(p.trim().to_ascii_lowercase().as_str(), "direct" | "none" | "") => {
+                let p = p.trim().to_string();
+                self.host_egress
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(host.clone(), p.clone());
+                self.last_egress_used
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(host, p.clone());
+                Some(p)
+            }
+            _ => {
+                self.host_egress
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(host, "direct".to_string());
+                None
+            }
+        }
+    }
+
+    pub fn rotate_host_proxy(&self, host: &str) -> Option<String> {
+        let pool = self.proxy_pool.lock().unwrap_or_else(|e| e.into_inner());
+        if pool.is_empty() {
+            return None;
+        }
+        let host_key = host.to_ascii_lowercase();
+        let previous = self
+            .host_egress
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&host_key)
+            .cloned();
+        let mut idx = self
+            .proxy_cursor
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let mut next = None;
+        for _ in 0..pool.len() {
+            idx = (idx + 1) % pool.len();
+            if previous.as_deref() != Some(pool[idx].as_str()) {
+                next = Some(pool[idx].clone());
+                break;
+            }
+        }
+        let chosen = next?;
+        self.proxy_cursor
+            .store(idx, std::sync::atomic::Ordering::Relaxed);
+        self.host_egress
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(host_key.clone(), chosen.clone());
+        self.last_egress_used
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(host_key.clone(), chosen.clone());
+        self.egress_health
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(chosen.clone())
+            .and_modify(|n| *n = n.saturating_add(1))
+            .or_insert(1);
+        Some(chosen)
+    }
+
     pub fn set_proxy_pool(&self, proxies: Vec<String>) -> Option<String> {
         let mut clean: Vec<String> = Vec::new();
         for proxy in proxies {
@@ -743,6 +958,10 @@ impl ToolCtx {
         *self.proxy_pool.lock().unwrap_or_else(|e| e.into_inner()) = clean;
         self.proxy_cursor
             .store(0, std::sync::atomic::Ordering::Relaxed);
+        self.host_egress
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         self.current_proxy()
     }
 
@@ -758,6 +977,10 @@ impl ToolCtx {
             % pool.len();
         self.proxy_cursor
             .store(next, std::sync::atomic::Ordering::Relaxed);
+        self.host_egress
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         Some(pool[next].clone())
     }
 
@@ -768,6 +991,187 @@ impl ToolCtx {
             .clear();
         self.proxy_cursor
             .store(0, std::sync::atomic::Ordering::Relaxed);
+        self.host_egress
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.egress_health
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }
+
+    pub fn set_egress_required(&self, required: bool) {
+        self.egress_required
+            .store(required, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn egress_required(&self) -> bool {
+        self.egress_required
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn egress_health(&self) -> HashMap<String, u32> {
+        self.egress_health
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn record_exit_ip(&self, proxy: &str, ip: &str) {
+        self.egress_exit_ip
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(proxy.to_string(), ip.to_string());
+    }
+
+    pub fn exit_ip_for(&self, proxy: Option<&str>) -> Option<String> {
+        let proxy = proxy?;
+        self.egress_exit_ip
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(proxy)
+            .cloned()
+    }
+
+    pub fn last_egress_for(&self, host: &str) -> Option<String> {
+        self.last_egress_used
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&host.to_ascii_lowercase())
+            .cloned()
+    }
+
+    pub fn tor_newnym(&self) -> anyhow::Result<String> {
+        let control = std::env::var("LANTERN_TOR_CONTROL")
+            .unwrap_or_else(|_| "127.0.0.1:9151".to_string());
+        let password = std::env::var("LANTERN_TOR_PASSWORD").ok();
+        let addr: std::net::SocketAddr = control
+            .parse()
+            .map_err(|e| anyhow::anyhow!("bad Tor control address `{control}`: {e}"))?;
+        let mut stream = std::net::TcpStream::connect_timeout(
+            &addr,
+            std::time::Duration::from_millis(800),
+        )
+        .map_err(|e| anyhow::anyhow!("Tor control port {control} unreachable: {e}"))?;
+        use std::io::{Read, Write};
+        stream.set_read_timeout(Some(std::time::Duration::from_millis(800)))?;
+        let auth = match password {
+            Some(pw) if !pw.is_empty() => format!("AUTHENTICATE \"{pw}\"\r\n"),
+            _ => "AUTHENTICATE\r\n".to_string(),
+        };
+        stream.write_all(auth.as_bytes())?;
+        let mut buf = [0u8; 256];
+        let n = stream.read(&mut buf).unwrap_or(0);
+        let response = String::from_utf8_lossy(&buf[..n]).to_string();
+        if !response.contains("250") {
+            return Err(anyhow::anyhow!(
+                "Tor control authentication failed: {}",
+                response.trim()
+            ));
+        }
+        stream.write_all(b"SIGNAL NEWNYM\r\n")?;
+        let n = stream.read(&mut buf).unwrap_or(0);
+        let response = String::from_utf8_lossy(&buf[..n]).to_string();
+        if !response.contains("250") {
+            return Err(anyhow::anyhow!(
+                "Tor NEWNYM failed: {}",
+                response.trim()
+            ));
+        }
+        self.host_egress
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        Ok("Tor circuit rotation requested".to_string())
+    }
+
+    pub fn rate_level(&self, host: &str) -> u32 {
+        self.host_rates
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&host.to_ascii_lowercase())
+            .map(|r| r.level)
+            .unwrap_or(0)
+    }
+
+    fn note_response_status(&self, host: &str, status: u16, headers: &reqwest::header::HeaderMap) {
+        let host_key = host.to_ascii_lowercase();
+        let retry_after = headers
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse::<u64>().ok());
+        if status == 429 || status == 1015 {
+            let mut rates = self.host_rates.lock().unwrap_or_else(|e| e.into_inner());
+            let entry = rates.entry(host_key.clone()).or_insert_with(|| HostRate::new(8.0));
+            entry.level = entry.level.saturating_add(1);
+            entry.rate = (entry.rate * 0.5).max(0.25);
+            let wait_ms = retry_after
+                .map(|s| s.saturating_mul(1000))
+                .unwrap_or_else(|| 800u64.saturating_mul(u64::from(entry.level.min(5))));
+            entry.backoff_until =
+                Some(std::time::Instant::now() + std::time::Duration::from_millis(wait_ms));
+            let pool_len = self.proxy_pool.lock().unwrap_or_else(|e| e.into_inner()).len();
+            drop(rates);
+            if pool_len > 1 {
+                let _ = self.rotate_host_proxy(&host_key);
+            }
+            return;
+        }
+        let cf = headers
+            .get("cf-ray")
+            .is_some()
+            || headers
+                .get("cf-mitigated")
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.to_ascii_lowercase().contains("challenge"));
+        if status == 403 && cf {
+            let pool_len = self.proxy_pool.lock().unwrap_or_else(|e| e.into_inner()).len();
+            if pool_len > 1 {
+                let _ = self.rotate_host_proxy(&host_key);
+            }
+        }
+        if status < 400 {
+            if let Some(entry) = self
+                .host_rates
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_mut(&host_key)
+            {
+                if entry.level > 0 {
+                    entry.level = entry.level.saturating_sub(1);
+                    entry.rate = (entry.rate * 1.15).min(10.0);
+                }
+            }
+        }
+    }
+
+    fn host_rate_wait(&self, host: &str) -> std::time::Duration {
+        let host_key = host.to_ascii_lowercase();
+        let configured = self.evasion.rate_per_host_per_sec as f64;
+        let mut rates = self.host_rates.lock().unwrap_or_else(|e| e.into_inner());
+        if configured <= 0.0 && !rates.contains_key(&host_key) {
+            return std::time::Duration::ZERO;
+        }
+        let entry = rates
+            .entry(host_key)
+            .or_insert_with(|| HostRate::new(configured.max(0.25)));
+        let now = std::time::Instant::now();
+        if let Some(until) = entry.backoff_until {
+            if until > now {
+                return until - now;
+            }
+        }
+        entry.refill(now);
+        if entry.tokens >= 1.0 {
+            entry.tokens -= 1.0;
+            std::time::Duration::ZERO
+        } else {
+            let need = 1.0 - entry.tokens;
+            let secs = need / entry.rate.max(0.01);
+            entry.tokens = 0.0;
+            std::time::Duration::from_secs_f64(secs.min(30.0))
+        }
     }
 
     pub fn set_canary(&self, canary: lantern_core::canary::Canary) {
@@ -908,6 +1312,10 @@ impl ToolCtx {
     }
 
     async fn pace_host(&self, host: &str) {
+        let adaptive = self.host_rate_wait(host);
+        if !adaptive.is_zero() {
+            tokio::time::sleep(adaptive).await;
+        }
         let interval = self.next_interval(host);
         let now = (self.evasion.now)();
         if interval.is_zero() {
@@ -937,6 +1345,19 @@ impl ToolCtx {
 
     fn http_pair(&self, follow: bool) -> (reqwest::Client, reqwest::Client) {
         let proxy = self.current_proxy();
+        self.http_pair_with_proxy(follow, proxy)
+    }
+
+    fn http_pair_for(&self, host: &str, follow: bool) -> (reqwest::Client, reqwest::Client) {
+        let proxy = self.proxy_for_host(host);
+        self.http_pair_with_proxy(follow, proxy)
+    }
+
+    fn http_pair_with_proxy(
+        &self,
+        follow: bool,
+        proxy: Option<String>,
+    ) -> (reqwest::Client, reqwest::Client) {
         let key = (self.evasion.tls_stack, self.evasion.http2, proxy.clone());
         if key == (TlsStack::Native, false, None) {
             return self.default_http_pair(follow);
@@ -997,8 +1418,14 @@ impl ToolCtx {
         mut request: reqwest::Request,
         follow: bool,
     ) -> anyhow::Result<HttpSend> {
-        if let Some(host) = request.url().host_str() {
+        let host = request.url().host_str().map(str::to_string);
+        if let Some(host) = host.as_deref() {
             self.note_host_request(host)?;
+            if self.egress_required() && self.proxy_for_host(host).is_none() {
+                anyhow::bail!(
+                    "egress is fail-closed: no proxy configured for host `{host}`; set LANTERN_PROXY_POOL or egress set"
+                );
+            }
             self.pace_host(host).await;
         }
         let mut active_ua = self.evasion.user_agents.first().cloned();
@@ -1018,13 +1445,21 @@ impl ToolCtx {
         }
         self.apply_header_profile(&mut request, active_ua.as_deref().unwrap_or(""));
         let clone = request.try_clone();
-        let (strict_client, insecure_client) = self.http_pair(follow);
+        let (strict_client, insecure_client) = match host.as_deref() {
+            Some(h) => self.http_pair_for(h, follow),
+            None => self.http_pair(follow),
+        };
         match strict_client.execute(request).await {
-            Ok(response) => Ok(HttpSend {
-                response,
-                tls_verified: true,
-                tls_error: None,
-            }),
+            Ok(response) => {
+                if let Some(host) = host.as_deref() {
+                    self.note_response_status(host, response.status().as_u16(), response.headers());
+                }
+                Ok(HttpSend {
+                    response,
+                    tls_verified: true,
+                    tls_error: None,
+                })
+            }
             Err(err) => {
                 let debug = format!("{err:?}");
                 if !is_tls_error(&debug) {
@@ -1036,6 +1471,9 @@ impl ToolCtx {
                 let response = insecure_client.execute(retry).await.map_err(|e| {
                     anyhow::anyhow!("strict TLS failed ({err}); retry also failed: {e}")
                 })?;
+                if let Some(host) = host.as_deref() {
+                    self.note_response_status(host, response.status().as_u16(), response.headers());
+                }
                 Ok(HttpSend {
                     response,
                     tls_verified: false,
@@ -1070,9 +1508,8 @@ impl ToolCtx {
 
     pub fn artifact_dir(&self) -> PathBuf {
         let dir = self
-            .config
-            .paths
-            .artifacts()
+            .campaign_root()
+            .join("artifacts")
             .join(self.flow_id.clone().unwrap_or_else(|| "_adhoc".to_string()));
         let _ = std::fs::create_dir_all(&dir);
         dir
@@ -1084,7 +1521,7 @@ impl ToolCtx {
         source: &str,
         method: &str,
         url: &str,
-        request_headers: serde_json::Value,
+        mut request_headers: serde_json::Value,
         request_body: &str,
         status: i64,
         response_headers: serde_json::Value,
@@ -1096,40 +1533,95 @@ impl ToolCtx {
             return Ok(None);
         };
         use sha2::{Digest, Sha256};
-        let bound = |text: &str| -> String {
-            const MAX: usize = 64 * 1024;
-            if text.len() <= MAX {
-                return text.to_string();
-            }
-            let mut end = MAX;
-            while end > 0 && !text.is_char_boundary(end) {
-                end -= 1;
-            }
-            text[..end].to_string()
-        };
-        let req = lantern_core::canary::redact_secrets(&bound(request_body));
-        let resp = lantern_core::canary::redact_secrets(&bound(response_body));
+        let vault = self.evidence_vault();
+        let request_raw_hash = vault.put_raw(request_body.as_bytes()).ok();
+        let response_raw_hash = vault.put_raw(response_body.as_bytes()).ok();
+        let request_headers_text = request_headers.to_string();
+        let response_headers_text = response_headers.to_string();
+        let discovered = vault
+            .register_secrets_batch([
+                request_body,
+                response_body,
+                request_headers_text.as_str(),
+                response_headers_text.as_str(),
+            ])
+            .unwrap_or_default();
+        if !discovered.is_empty() {
+            *self
+                .secret_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = None;
+        }
+        let req = lantern_core::canary::redact_secrets(request_body);
+        let resp = lantern_core::canary::redact_secrets(response_body);
         let hash = |s: &str| hex::encode(Sha256::digest(s.as_bytes()));
+        let host = reqwest::Url::parse(url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_string))
+            .unwrap_or_default();
+        let proxy_used = self
+            .last_egress_for(&host)
+            .or_else(|| self.proxy_for_host(&host));
+        let exit_ip = self.exit_ip_for(proxy_used.as_deref());
+        if let Some(map) = request_headers.as_object_mut() {
+            map.insert(
+                "_lantern".to_string(),
+                serde_json::json!({
+                    "request_vault_hash": request_raw_hash,
+                    "response_vault_hash": response_raw_hash,
+                    "proxy_used": proxy_used,
+                    "exit_ip": exit_ip,
+                }),
+            );
+        }
         let row = lantern_core::storage::models::NewTraffic {
             node_id: None,
             source: source.to_string(),
             method: method.to_string(),
             url: url.to_string(),
             request_headers,
-            request_body: req.clone(),
+            request_body: req,
             status,
             response_headers,
-            response_body: resp.clone(),
+            response_body: resp,
             content_type: content_type.to_string(),
-            request_hash: hash(&req),
-            response_hash: hash(&resp),
+            request_hash: request_raw_hash.unwrap_or_else(|| hash(request_body)),
+            response_hash: response_raw_hash.unwrap_or_else(|| hash(response_body)),
             request_bytes: request_body.len() as i64,
             response_bytes: response_body.len() as i64,
-            truncated: truncated
-                || request_body.len() > req.len()
-                || response_body.len() > resp.len(),
+            truncated,
         };
         let evidence = self.db.add_traffic(flow_id, &row)?;
+        let index = self
+            .campaign_root()
+            .join("evidence")
+            .join("index.jsonl");
+        if let Some(parent) = index.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let line = serde_json::json!({
+            "evidence_id": evidence.id,
+            "flow_id": flow_id,
+            "source": source,
+            "method": method,
+            "url": url,
+            "status": status,
+            "request_vault_hash": row.request_hash,
+            "response_vault_hash": row.response_hash,
+            "request_bytes": row.request_bytes,
+            "response_bytes": row.response_bytes,
+            "proxy_used": proxy_used,
+            "exit_ip": exit_ip,
+            "created_at": lantern_core::timeutil::now(),
+        });
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&index)
+        {
+            use std::io::Write;
+            let _ = writeln!(file, "{}", line);
+        }
         Ok(Some(evidence.id))
     }
 

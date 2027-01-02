@@ -8,7 +8,10 @@ pub struct ContextWindow {
     summarize_at: usize,
     keep_recent: usize,
     messages: Vec<Message>,
+    message_tokens: Vec<usize>,
     summary: Option<String>,
+    summary_tokens: usize,
+    total_tokens: usize,
 }
 
 fn drop_orphan_replies(messages: &mut Vec<Message>) {
@@ -25,16 +28,24 @@ impl ContextWindow {
             summarize_at: summarize_at.max(keep_recent + 512),
             keep_recent,
             messages: Vec::new(),
+            message_tokens: Vec::new(),
             summary: None,
+            summary_tokens: 0,
+            total_tokens: 0,
         }
     }
 
     pub fn push(&mut self, message: Message) {
+        let tokens = message.estimate_tokens();
         self.messages.push(message);
+        self.message_tokens.push(tokens);
+        self.total_tokens += tokens;
     }
 
     pub fn extend(&mut self, messages: impl IntoIterator<Item = Message>) {
-        self.messages.extend(messages);
+        for message in messages {
+            self.push(message);
+        }
     }
 
     pub fn summary(&self) -> Option<&str> {
@@ -50,19 +61,11 @@ impl ContextWindow {
     }
 
     pub fn tokens(&self) -> usize {
-        self.messages
-            .iter()
-            .map(|m| m.estimate_tokens())
-            .sum::<usize>()
-            + self
-                .summary
-                .as_deref()
-                .map(|s| (s.len() + 3) / 4)
-                .unwrap_or(0)
+        self.total_tokens
     }
 
     pub fn needs_summary(&self) -> bool {
-        self.tokens() > self.summarize_at
+        self.total_tokens > self.summarize_at
     }
 
     pub fn material_for_summary(&self) -> Vec<Message> {
@@ -70,46 +73,54 @@ impl ContextWindow {
     }
 
     pub fn apply_summary(&mut self, summary: String) {
+        self.summary_tokens = (summary.len() + 3) / 4;
         self.summary = Some(summary);
 
         let mut kept: Vec<Message> = Vec::new();
+        let mut kept_tokens: Vec<usize> = Vec::new();
         let mut used = 0usize;
-        for m in self.messages.iter().rev() {
-            let t = m.estimate_tokens();
-            if used + t > self.keep_recent && !kept.is_empty() {
+        for (m, t) in self.messages.iter().rev().zip(self.message_tokens.iter().rev()) {
+            if used + *t > self.keep_recent && !kept.is_empty() {
                 break;
             }
-            used += t;
+            used += *t;
             kept.push(m.clone());
+            kept_tokens.push(*t);
         }
         kept.reverse();
-        drop_orphan_replies(&mut kept);
+        kept_tokens.reverse();
+        let cut = kept.iter().take_while(|m| m.role == Role::Tool).count();
+        if cut > 0 {
+            kept.drain(..cut);
+            kept_tokens.drain(..cut);
+        }
+        self.total_tokens = kept_tokens.iter().sum::<usize>() + self.summary_tokens;
         self.messages = kept;
+        self.message_tokens = kept_tokens;
     }
 
     pub fn render(&self, system: &str) -> Vec<Message> {
         let mut out = Vec::with_capacity(self.messages.len() + 2);
+        let mut used: usize = (system.len() + 3) / 4 + 4;
         out.push(Message::system(system));
         if let Some(s) = &self.summary {
-            out.push(Message::system(format!(
-                "Summary of earlier work in this flow:\n{s}"
-            )));
+            let summary_message = format!("Summary of earlier work in this flow:\n{s}");
+            used += (summary_message.len() + 3) / 4 + 4;
+            out.push(Message::system(summary_message));
         }
-
-        let mut used: usize = out.iter().map(|m| m.estimate_tokens()).sum();
         let start = self
-            .messages
+            .message_tokens
             .iter()
-            .rposition(|m| {
-                let t = m.estimate_tokens();
-                if used + t > self.budget {
-                    true
+            .enumerate()
+            .rev()
+            .find_map(|(i, t)| {
+                if used + *t > self.budget {
+                    Some(i + 1)
                 } else {
-                    used += t;
-                    false
+                    used += *t;
+                    None
                 }
             })
-            .map(|i| i + 1)
             .unwrap_or(0);
         let mut kept: Vec<Message> = self.messages[start..].to_vec();
         drop_orphan_replies(&mut kept);

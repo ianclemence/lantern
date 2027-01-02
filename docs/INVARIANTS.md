@@ -59,3 +59,20 @@ cargo test -p lantern-core --test bug_properties
 cargo test -p lantern-agent --test bug_properties
 cargo test -p lantern-llm --test bug_properties
 ```
+
+## Operational invariants
+
+- Stage never advances without evidence: `money` and `withdraw` require an
+  authenticated account and a recorded balance, and advanced stages carry
+  evidence ids.
+- Every target blocker maps to a next action from `ops_next`.
+- Every extracted secret has a raw content-addressed blob and a redacted
+  projection whose text does not contain the raw secret.
+- Proxy-required flows record `proxy_used` (and known exit IP) on captured
+  traffic rows.
+- A 429 response lowers the per-host rate or rotates egress.
+
+Run `invariant_check` or the verify skill to check these before a campaign is
+declared complete. Regression fixtures live in
+`crates/lantern-core/tests/regression_fixtures.rs` and the Cloudflare body
+filter replay in `http_request` tests.

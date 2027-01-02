@@ -12,11 +12,25 @@ use serde_json::json;
 
 const AX_TREE_MAX_NODES: usize = 4000;
 
+#[derive(Debug, Clone, Default)]
+pub struct LaunchOptions {
+    pub proxy: Option<String>,
+    pub headed: bool,
+    pub profile_dir: Option<String>,
+    pub user_agent: Option<String>,
+    pub locale: Option<String>,
+    pub timezone: Option<String>,
+    pub cookies: Vec<serde_json::Value>,
+    pub width: u32,
+    pub height: u32,
+}
+
 pub struct CdpSession {
     child: tokio::process::Child,
     ws: tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>,
     next_id: i64,
     pub http_base: String,
+    events: Vec<serde_json::Value>,
 }
 
 pub fn tor_socks_endpoint(raw: &str) -> Result<(String, u16)> {
@@ -130,52 +144,109 @@ impl CdpSession {
     }
 
     pub async fn launch_with_proxy(start_url: &str, proxy: Option<&str>) -> Result<Self> {
-        let raw_proxy = proxy
-            .map(str::to_string)
-            .unwrap_or_else(default_proxy);
-        let (proxy_scheme, proxy_host, proxy_port) = proxy_endpoint(&raw_proxy)?;
-        ensure_tor_reachable(&proxy_host, proxy_port).await?;
+        Self::launch_with_options(
+            start_url,
+            LaunchOptions {
+                proxy: proxy.map(str::to_string),
+                ..LaunchOptions::default()
+            },
+        )
+        .await
+    }
+
+    pub async fn launch_with_options(start_url: &str, options: LaunchOptions) -> Result<Self> {
+        let proxy_raw = if let Some(value) = options.proxy.clone() {
+            if matches!(value.trim().to_ascii_lowercase().as_str(), "direct" | "none" | "") {
+                None
+            } else {
+                Some(value)
+            }
+        } else {
+            Some(default_proxy())
+        };
+        let proxy_parts = match proxy_raw.as_deref() {
+            Some(raw) => {
+                let parts = proxy_endpoint(raw)?;
+                ensure_tor_reachable(&parts.1, parts.2).await?;
+                Some(parts)
+            }
+            None => None,
+        };
         let bin = find_chromium()?;
         let port = pick_free_port().await?;
-        let data_dir = std::env::temp_dir().join(format!(
-            "lantern-browser-{}-{}",
-            std::process::id(),
-            port
-        ));
+        let data_dir = if let Some(profile) = options
+            .profile_dir
+            .clone()
+            .or_else(|| std::env::var("LANTERN_BROWSER_PROFILE").ok())
+            .filter(|s| !s.trim().is_empty())
+        {
+            std::path::PathBuf::from(profile)
+        } else {
+            std::env::temp_dir().join(format!(
+                "lantern-browser-{}-{}",
+                std::process::id(),
+                port
+            ))
+        };
         let profile = data_dir.join("profile");
         let crash = data_dir.join("crashdb");
         std::fs::create_dir_all(&profile)?;
+        let headed = options.headed
+            || std::env::var("LANTERN_BROWSER_HEADED")
+                .map(|v| matches!(v.as_str(), "1" | "true" | "yes"))
+                .unwrap_or(false);
+        let width = if options.width == 0 { 1440 } else { options.width };
+        let height = if options.height == 0 { 900 } else { options.height };
+        let mut args: Vec<String> = vec![
+            format!("--remote-debugging-port={port}"),
+            format!("--user-data-dir={}", profile.display()),
+            "--disable-quic".to_string(),
+            "--force-webrtc-ip-handling-policy=disable_non_proxied_udp".to_string(),
+            "--webrtc-ip-handling-policy=disable_non_proxied_udp".to_string(),
+            "--disable-background-networking".to_string(),
+            "--disable-component-update".to_string(),
+            "--disable-domain-reliability".to_string(),
+            "--no-pings".to_string(),
+            format!("--window-size={width},{height}"),
+            "--enable-webgl".to_string(),
+            "--ignore-gpu-blocklist".to_string(),
+            "--use-angle=swiftshader".to_string(),
+            "--enable-unsafe-swiftshader".to_string(),
+            "--disable-blink-features=AutomationControlled".to_string(),
+            "--no-first-run".to_string(),
+            "--no-default-browser-check".to_string(),
+            format!("--crash-dumps-dir={}", crash.display()),
+            "--disable-features=Translate,MediaRouter,OptimizationHints".to_string(),
+            "--disable-sync".to_string(),
+        ];
+        if !headed {
+            args.push("--headless=new".to_string());
+        }
+        if let Some((scheme, host, proxy_port)) = proxy_parts.clone() {
+            args.push(format!("--proxy-server={scheme}://{host}:{proxy_port}"));
+            args.push("--proxy-bypass-list=localhost;127.0.0.1;[::1]".to_string());
+            args.push(format!(
+                "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1, EXCLUDE {host}"
+            ));
+        }
+        if let Some(ua) = &options.user_agent {
+            args.push(format!("--user-agent={ua}"));
+        }
+        if let Some(locale) = &options.locale {
+            args.push(format!("--lang={locale}"));
+            args.push(format!("--accept-lang={locale}"));
+        }
+        args.push("about:blank".to_string());
         let child = tokio::process::Command::new(&bin)
-            .args([
-                format!("--remote-debugging-port={port}"),
-                format!("--user-data-dir={}", profile.display()),
-                format!("--proxy-server={proxy_scheme}://{proxy_host}:{proxy_port}"),
-                "--proxy-bypass-list=localhost;127.0.0.1;[::1]".to_string(),
-                format!(
-                    "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1, EXCLUDE {proxy_host}"
-                ),
-                "--disable-quic".to_string(),
-                "--force-webrtc-ip-handling-policy=disable_non_proxied_udp".to_string(),
-                "--webrtc-ip-handling-policy=disable_non_proxied_udp".to_string(),
-                "--disable-background-networking".to_string(),
-                "--disable-component-update".to_string(),
-                "--disable-domain-reliability".to_string(),
-                "--no-pings".to_string(),
-                "--headless=old".to_string(),
-                "--window-size=1440,900".to_string(),
-                "--disable-gpu".to_string(),
-                "--no-first-run".to_string(),
-                "--no-default-browser-check".to_string(),
-                format!("--crash-dumps-dir={}", crash.display()),
-                "--disable-features=Translate,MediaRouter,OptimizationHints".to_string(),
-                "--disable-sync".to_string(),
-                "about:blank".to_string(),
-            ])
-
+            .args(&args)
             .env_clear()
             .env("HOME", &data_dir)
             .env("PATH", "/usr/local/bin:/usr/bin:/bin")
             .env("TMPDIR", "/tmp")
+            .env(
+                "DISPLAY",
+                std::env::var("DISPLAY").unwrap_or_else(|_| ":99".to_string()),
+            )
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -246,6 +317,7 @@ impl CdpSession {
             ws,
             next_id: 1,
             http_base,
+            events: Vec::new(),
         };
         if std::env::var("LANTERN_BROWSER_DEBUG").is_ok() {
             eprintln!("[browser] ws connected to {ws_url}");
@@ -259,6 +331,8 @@ impl CdpSession {
                 }
                 session.send("Page.enable", json!({})).await?;
                 session.send("Runtime.enable", json!({})).await?;
+                session.send("Network.enable", json!({})).await?;
+                session.send("DOM.enable", json!({})).await?;
                 Ok::<(), anyhow::Error>(())
             }
             .await
@@ -277,6 +351,19 @@ impl CdpSession {
                     tokio::time::sleep(Duration::from_millis(700)).await;
                 }
             }
+        }
+        if let Some(locale) = &options.locale {
+            let _ = session
+                .send("Emulation.setLocaleOverride", json!({"locale": locale}))
+                .await;
+        }
+        if let Some(timezone) = &options.timezone {
+            let _ = session
+                .send("Emulation.setTimezoneOverride", json!({"timezoneId": timezone}))
+                .await;
+        }
+        for cookie in &options.cookies {
+            let _ = session.send("Network.setCookie", cookie.clone()).await;
         }
         if start_url != "about:blank" {
             session.navigate(start_url).await?;
@@ -313,6 +400,12 @@ impl CdpSession {
                             return Err(anyhow!("cdp {method} error: {err}"));
                         }
                         return Ok(v.get("result").cloned().unwrap_or(serde_json::Value::Null));
+                    }
+                    if v.get("method").is_some() {
+                        if self.events.len() >= 5000 {
+                            self.events.remove(0);
+                        }
+                        self.events.push(v);
                     }
                 }
                 Message::Ping(p) => {
@@ -410,6 +503,10 @@ impl CdpSession {
 
     pub async fn cookies(&mut self) -> Result<serde_json::Value> {
         self.send("Storage.getCookies", json!({})).await
+    }
+
+    pub fn events(&self) -> Vec<serde_json::Value> {
+        self.events.clone()
     }
 
     pub async fn shutdown(mut self) {

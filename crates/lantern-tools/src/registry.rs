@@ -6,7 +6,8 @@ use lantern_core::config::Config;
 use lantern_llm::provider::ToolDef;
 use serde_json::json;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, RwLock};
 
 #[derive(Debug, Clone)]
 pub struct ToolOutput {
@@ -80,13 +81,15 @@ pub struct HostToolEntry {
 pub struct Registry {
 
     tools: Arc<Mutex<Vec<Arc<dyn Tool>>>>,
+    index: RwLock<HashMap<String, Arc<dyn Tool>>>,
+    schemas: Arc<Mutex<HashMap<String, serde_json::Value>>>,
     host: Vec<HostToolEntry>,
     allowlist: Vec<String>,
 }
 
 pub const FULL_SCHEMA_FOCUS: usize = 6;
 pub const TOOL_SCHEMA_NAME: &str = "tool_schema";
-const INDEX_DESCRIPTION_CHARS: usize = 60;
+const INDEX_DESCRIPTION_CHARS: usize = 40;
 const TOOL_SCHEMA_DESCRIPTION: &str =
     "Return the full JSON argument schema of one registered tool, looked up by name";
 
@@ -126,6 +129,7 @@ fn index_description(description: &str) -> String {
 
 pub struct ToolSchema {
     tools: Arc<Mutex<Vec<Arc<dyn Tool>>>>,
+    schemas: Arc<Mutex<HashMap<String, serde_json::Value>>>,
 }
 
 impl Tool for ToolSchema {
@@ -144,7 +148,7 @@ impl Tool for ToolSchema {
     fn execute<'a>(
         &'a self,
         input: serde_json::Value,
-        _ctx: &'a ToolCtx,
+        ctx: &'a ToolCtx,
     ) -> crate::exec::BoxFutureTool<'a, anyhow::Result<ToolOutput>> {
         Box::pin(async move {
             let name = input
@@ -157,12 +161,33 @@ impl Tool for ToolSchema {
                     "tool_schema needs the `name` of the tool to fetch",
                 ));
             }
+            let cached = self
+                .schemas
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(name)
+                .cloned();
+            if let Some(parameters) = cached {
+                ctx.mark_schema_known(name);
+                return Ok(ToolOutput::ok(
+                    format!("schema of {name}"),
+                    json!({"tool": name, "parameters": parameters, "cached": true}),
+                ));
+            }
             let tools = self.tools.lock().unwrap_or_else(|e| e.into_inner());
             match tools.iter().find(|t| t.name() == name) {
-                Some(tool) => Ok(ToolOutput::ok(
-                    format!("schema of {name}"),
-                    json!({"tool": name, "parameters": tool.parameters()}),
-                )),
+                Some(tool) => {
+                    let parameters = tool.parameters();
+                    self.schemas
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(name.to_string(), parameters.clone());
+                    ctx.mark_schema_known(name);
+                    Ok(ToolOutput::ok(
+                        format!("schema of {name}"),
+                        json!({"tool": name, "parameters": parameters, "cached": true}),
+                    ))
+                }
                 None => Ok(ToolOutput::failed(format!(
                     "unknown tool `{name}`; pick a name from your tool list"
                 ))),
@@ -204,6 +229,10 @@ impl Registry {
             Arc::new(crate::tools::browser::BrowserScreenshot),
             Arc::new(crate::tools::browser::BrowserGet),
             Arc::new(crate::tools::browser::BrowserClose),
+            Arc::new(crate::tools::browser::BrowserSelect),
+            Arc::new(crate::tools::browser::BrowserWait),
+            Arc::new(crate::tools::browser::BrowserFrames),
+            Arc::new(crate::tools::browser::BrowserTurnstile),
             Arc::new(crate::tools::brute_force::BruteForce),
             Arc::new(crate::tools::spoof_audit::SpoofAudit),
             Arc::new(crate::tools::beacon::BeaconDeploy),
@@ -267,15 +296,26 @@ impl Registry {
             Arc::new(crate::tools::crypto_audit::CryptoAudit),
             Arc::new(crate::tools::exfil::Exfil),
             Arc::new(crate::tools::intrusion_sweep::IntrusionSweep),
+            Arc::new(crate::tools::evidence::EvidenceBody),
+            Arc::new(crate::tools::evidence::CampaignTool),
+            Arc::new(crate::tools::evidence::ProfileDetect),
+            Arc::new(crate::tools::evidence::InvariantCheck),
+            Arc::new(crate::tools::discovery::DiscoverySweep),
+            Arc::new(crate::tools::protocol_tools::GrpcWebCall),
+            Arc::new(crate::tools::protocol_tools::OidcHelper),
+            Arc::new(crate::tools::protocol_tools::LeakLookup),
         ];
         tools.sort_by_key(|t| t.name());
 
+        let schemas: Arc<Mutex<HashMap<String, serde_json::Value>>> =
+            Arc::new(Mutex::new(HashMap::new()));
         let shared: Arc<Mutex<Vec<Arc<dyn Tool>>>> = Arc::new(Mutex::new(tools));
         shared
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(Arc::new(ToolSchema {
                 tools: Arc::clone(&shared),
+                schemas: Arc::clone(&schemas),
             }));
 
         let all_host = crate::tools::host::host_tools();
@@ -292,8 +332,19 @@ impl Registry {
                 .push(Arc::new(crate::tools::host::HostTool { entry: h.clone() }));
         }
 
+        let index = {
+            let map = shared
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .map(|t| (t.name().to_string(), Arc::clone(t)))
+                .collect::<HashMap<_, _>>();
+            RwLock::new(map)
+        };
         Ok(Self {
             tools: shared,
+            index,
+            schemas,
             host,
             allowlist,
         })
@@ -311,7 +362,16 @@ impl Registry {
         if tools.iter().any(|t| t.name() == name) {
             return true;
         }
-        tools.push(Arc::new(crate::tools::host::HostTool { entry }));
+        let tool: Arc<dyn Tool> = Arc::new(crate::tools::host::HostTool { entry });
+        if let Some(existing) = self.index.read().unwrap_or_else(|e| e.into_inner()).get(name) {
+            tools.push(existing.clone());
+        } else {
+            self.index
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(name.to_string(), tool.clone());
+            tools.push(tool);
+        }
         tools.sort_by_key(|t| t.name());
         true
     }
@@ -324,11 +384,10 @@ impl Registry {
     }
 
     pub fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
-        self.tools
-            .lock()
+        self.index
+            .read()
             .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .find(|t| t.name() == name)
+            .get(name)
             .cloned()
     }
 
@@ -345,12 +404,30 @@ impl Registry {
     }
 
     pub fn defs(&self) -> Vec<ToolDef> {
-        self.tools
+        let tools = self.tools.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        tools
+            .iter()
+            .map(|t| ToolDef::new(t.name(), t.description(), self.schema_for(t.as_ref())))
+            .collect()
+    }
+
+    fn schema_for(&self, tool: &dyn Tool) -> serde_json::Value {
+        let name = tool.name();
+        if let Some(found) = self
+            .schemas
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .map(|t| ToolDef::new(t.name(), t.description(), t.parameters()))
-            .collect()
+            .get(name)
+            .cloned()
+        {
+            return found;
+        }
+        let schema = tool.parameters();
+        self.schemas
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(name.to_string(), schema.clone());
+        schema
     }
 
     pub fn defs_for(&self, focus: &[&str]) -> Vec<ToolDef> {
@@ -362,7 +439,7 @@ impl Registry {
             .unwrap_or_else(|e| e.into_inner())
             .iter()
             .filter(|t| focus.contains(&t.name()))
-            .map(|t| ToolDef::new(t.name(), t.description(), t.parameters()))
+            .map(|t| ToolDef::new(t.name(), t.description(), self.schema_for(t.as_ref())))
             .collect()
     }
 
@@ -426,6 +503,165 @@ impl Registry {
             .collect()
     }
 
+    fn repair_input(
+        &self,
+        name: &str,
+        schema: &serde_json::Value,
+        input: serde_json::Value,
+        ctx: &ToolCtx,
+    ) -> (serde_json::Value, Option<String>) {
+        let mut value = match input {
+            serde_json::Value::Null => json!({}),
+            other => other,
+        };
+        if !value.is_object() {
+            return (
+                value,
+                Some(format!(
+                    "invalid arguments for `{name}`: expected a JSON object matching the schema"
+                )),
+            );
+        }
+        let props = schema
+            .get("properties")
+            .and_then(|v| v.as_object())
+            .cloned()
+            .unwrap_or_default();
+        let active = ctx.active_target();
+        if let Some(active) = active {
+            let host = lantern_core::scope::authority_host(&active);
+            let obj = value.as_object_mut().unwrap();
+            for field in ["target", "host", "domain", "url"] {
+                if !props.contains_key(field) {
+                    continue;
+                }
+                let empty = obj
+                    .get(field)
+                    .map(|v| v.is_null() || v.as_str().is_some_and(|s| s.trim().is_empty()))
+                    .unwrap_or(true);
+                if !empty {
+                    continue;
+                }
+                let fill = match field {
+                    "target" => active.clone(),
+                    "host" | "domain" => host.clone(),
+                    "url" => {
+                        if active.contains("://") {
+                            active.clone()
+                        } else {
+                            format!("https://{host}/")
+                        }
+                    }
+                    _ => continue,
+                };
+                if !fill.is_empty() {
+                    obj.insert(field.to_string(), json!(fill));
+                }
+            }
+        }
+        let required: Vec<String> = schema
+            .get("required")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(obj) = value.as_object_mut() {
+            for key in &required {
+                let missing = obj
+                    .get(key)
+                    .map(|v| {
+                        v.is_null()
+                            || v.as_str().is_some_and(|s| s.trim().is_empty())
+                    })
+                    .unwrap_or(true);
+                if missing {
+                    let ty = props
+                        .get(key)
+                        .and_then(|p| p.get("type"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("value");
+                    let desc = props
+                        .get(key)
+                        .and_then(|p| p.get("description"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    return (
+                        value,
+                        Some(format!(
+                            "invalid arguments for `{name}`: missing required `{key}` ({ty}{}). Pass it or set the active target.",
+                            if desc.is_empty() { String::new() } else { format!(": {desc}") }
+                        )),
+                    );
+                }
+            }
+            for (key, spec) in &props {
+                let Some(current) = obj.get(key).cloned() else {
+                    continue;
+                };
+                if current.is_null() {
+                    continue;
+                }
+                let expected = spec.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                let ok = match expected {
+                    "string" => current.is_string(),
+                    "integer" => current.is_u64() || current.is_i64(),
+                    "number" => current.is_number(),
+                    "boolean" => current.is_boolean(),
+                    "array" => current.is_array(),
+                    "object" => current.is_object(),
+                    _ => true,
+                };
+                if !ok {
+                    let coerced = match (expected, &current) {
+                        ("integer", serde_json::Value::String(s)) => {
+                            s.trim().parse::<i64>().ok().map(|n| json!(n))
+                        }
+                        ("number", serde_json::Value::String(s)) => {
+                            s.trim().parse::<f64>().ok().map(|n| json!(n))
+                        }
+                        ("boolean", serde_json::Value::String(s)) => match s.trim() {
+                            "true" => Some(json!(true)),
+                            "false" => Some(json!(false)),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    if let Some(fixed) = coerced {
+                        obj.insert(key.clone(), fixed);
+                    } else {
+                        return (
+                            value,
+                            Some(format!(
+                                "invalid arguments for `{name}`: `{key}` must be {expected}, got {}",
+                                current
+                            )),
+                        );
+                    }
+                }
+                if let Some(allowed) = spec.get("enum").and_then(|v| v.as_array()) {
+                    let val = obj.get(key).cloned().unwrap_or(serde_json::Value::Null);
+                    if !allowed.iter().any(|a| a == &val) {
+                        let opts: Vec<String> = allowed
+                            .iter()
+                            .filter_map(|v| v.as_str().map(str::to_string))
+                            .collect();
+                        return (
+                            value,
+                            Some(format!(
+                                "invalid arguments for `{name}`: `{key}` must be one of [{}] (closed {name} enum), got {val}",
+                                opts.join(", ")
+                            )),
+                        );
+                    }
+                }
+            }
+        }
+        (value, None)
+    }
+
     pub async fn execute(
         &self,
         name: &str,
@@ -433,8 +669,21 @@ impl Registry {
         ctx: &ToolCtx,
     ) -> anyhow::Result<ToolOutput> {
         ctx.note_tool_call();
-        let tool = self.get(name);
-        let cacheable = tool.map(|t| t.cacheable(&input)).unwrap_or(false);
+        let tool = self
+            .get(name)
+            .ok_or_else(|| anyhow::anyhow!("unknown tool `{name}` (available: {:?})", self.names()))?;
+        let schema = self.schema_for(tool.as_ref());
+        let (input, schema_error) = self.repair_input(name, &schema, input, ctx);
+        if let Some(message) = schema_error {
+            ctx.event(
+                "warn",
+                "tool",
+                &format!("{name}: {message}"),
+                Some(json!({"tool": name, "schema_error": true})),
+            );
+            anyhow::bail!(message);
+        }
+        let cacheable = tool.cacheable(&input);
         let cache_key = cacheable.then(|| {
             format!(
                 "{name}|{}",
@@ -452,16 +701,11 @@ impl Registry {
                 return Ok(hit);
             }
         }
-        let tool = self
-            .get(name)
-            .with_context(|| format!("unknown tool `{name}` (available: {:?})", self.names()))?;
-
         if tool.requires_offensive() && !ctx.offensive {
             anyhow::bail!(
                 "tool `{name}` performs active attacks and is disabled; re-run with --offensive"
             );
         }
-
         tracing::info!(tool = name, args = %input, "executing tool");
         let out = tool.execute(input, ctx).await?;
         if out.ok {

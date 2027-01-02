@@ -2,10 +2,10 @@
 
 use anyhow::Context as _;
 use lantern_core::budget::Budget;
-use lantern_core::config::{Config, EmbedMode};
+use lantern_core::config::Config;
 use lantern_core::scope::Scope;
 use lantern_core::storage::Db;
-use lantern_llm::embed::{Embedder, NoEmbedder, OllamaEmbedder};
+use lantern_llm::embed::{embedder_from, Embedder};
 use lantern_llm::provider::{
     ChatProvider, ChatReply, ChatRequest, Effort, Message, StreamEvent, StreamSink, Usage,
 };
@@ -88,6 +88,7 @@ pub struct AgentCtx {
     pub fast_model: Option<String>,
     
     pub strong_model: Option<String>,
+    pub fallback_model: Option<String>,
     
     pub retry: crate::router::RetryPolicy,
 }
@@ -108,14 +109,7 @@ impl AgentCtx {
 
         let provider = crate::provider::provider_for(&config, dry_run)?;
 
-        let embedder: Arc<dyn Embedder> = match config.embed.mode {
-            EmbedMode::Ollama => Arc::new(OllamaEmbedder::new(
-                &config.embed.url,
-                &config.embed.model,
-                config.embed.dims,
-            )),
-            EmbedMode::Disabled => Arc::new(NoEmbedder),
-        };
+        let embedder: Arc<dyn Embedder> = embedder_from(&config.embed);
 
         let effort = config
             .llm
@@ -138,6 +132,7 @@ impl AgentCtx {
             resolved_ips: Arc::new(Mutex::new(HashSet::new())),
             fast_model: non_empty_env("LANTERN_LLM_MODEL_FAST"),
             strong_model: non_empty_env("LANTERN_LLM_MODEL_STRONG"),
+            fallback_model: non_empty_env("LANTERN_LLM_FALLBACK_MODEL"),
             retry: crate::router::RetryPolicy::default(),
         })
     }
@@ -204,9 +199,32 @@ impl AgentCtx {
         if request.effort.is_none() {
             request.effort = self.effort();
         }
-        let mut attempt = 0u32;
+        let primary_model = request.model.clone();
+        let fallback = self.fallback_model.clone();
+        let mut used_fallback = false;
         loop {
-            match self.provider.chat(request.clone()).await {
+            let mut attempt = 0u32;
+            let result = loop {
+                attempt = attempt.saturating_add(1);
+                match self.chat_attempt(&request).await {
+                    Ok(reply) => break Ok(reply),
+                    Err(e) => {
+                        if attempt >= self.retry.attempts.max(1)
+                            || !crate::router::is_transient(&format!("{e:#}"))
+                        {
+                            break Err(e);
+                        }
+                        tracing::warn!(
+                            attempt,
+                            error = %e,
+                            delay_ms = self.retry.delay_ms(attempt),
+                            "model call failed; retrying"
+                        );
+                        self.retry.wait(attempt).await;
+                    }
+                }
+            };
+            match result {
                 Ok(reply) => {
                     if let Some(u) = reply.usage {
                         self.counters.usage(u);
@@ -214,22 +232,31 @@ impl AgentCtx {
                     return Ok(reply);
                 }
                 Err(e) => {
-                    attempt = attempt.saturating_add(1);
-                    if attempt >= self.retry.attempts.max(1)
-                        || !crate::router::is_transient(&format!("{e:#}"))
-                    {
-                        return Err(e);
+                    if !used_fallback {
+                        if let Some(fb) = fallback.clone() {
+                            let current = request.model.clone();
+                            if current.as_deref() != Some(fb.as_str())
+                                && primary_model.as_deref() != Some(fb.as_str())
+                            {
+                                tracing::warn!(
+                                    fallback = %fb,
+                                    error = %e,
+                                    "model call failed; retrying on fallback model"
+                                );
+                                request.model = Some(fb);
+                                used_fallback = true;
+                                continue;
+                            }
+                        }
                     }
-                    tracing::warn!(
-                        attempt,
-                        error = %e,
-                        delay_ms = self.retry.delay_ms(attempt),
-                        "model call failed; retrying"
-                    );
-                    self.retry.wait(attempt).await;
+                    return Err(e);
                 }
             }
         }
+    }
+
+    async fn chat_attempt(&self, request: &ChatRequest) -> anyhow::Result<ChatReply> {
+        self.provider.chat(request.clone()).await
     }
 
     pub async fn chat_streaming(

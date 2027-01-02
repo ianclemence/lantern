@@ -227,6 +227,14 @@ pub static SKILLS: &[Skill] = &[
         ],
     },
     Skill {
+        name: "verify",
+        description: "Formal verification of Lantern ops state transitions and egress classification: stage evidence, blocker actions, secret projections, proxy provenance, and 429 handling.",
+        files: &[SkillFile {
+            name: "SKILL.md",
+            text: include_str!("../assets/verify/SKILL.md"),
+        }],
+    },
+    Skill {
         name: "socratic-tutor",
         description: "Structured Socratic operator training: diagnostic placement, a \
                       skill map, spaced review and a final assessment.",
@@ -275,12 +283,31 @@ pub fn get(name: &str) -> Option<&'static Skill> {
 }
 
 pub fn index() -> String {
+    static CACHE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            let mut out = String::new();
+            for s in SKILLS {
+                out.push_str(&format!("- {}: {}\n", s.name, s.description));
+            }
+            out.push_str(&format!(
+                "- plus {} built-in offensive-security skills (hunt-*, cloud, identity, recon, reporting). Call skill_list for the names.\n",
+                LIBRARY_SKILLS.len()
+            ));
+            out
+        })
+        .clone()
+}
+
+pub fn prompt_index() -> String {
     let mut out = String::new();
     for s in SKILLS {
-        out.push_str(&format!("- {}: {}\n", s.name, s.description));
+        let summary = s.description.split('.').next().unwrap_or(s.description);
+        let summary: String = summary.chars().take(56).collect();
+        out.push_str(&format!("- {}: {}\n", s.name, summary));
     }
     out.push_str(&format!(
-        "- plus {} built-in offensive-security skills (hunt-*, cloud, identity, recon, reporting). Call skill_list for the names.\n",
+        "- plus {} library skills; call skill_list or skill_load.\n",
         LIBRARY_SKILLS.len()
     ));
     out

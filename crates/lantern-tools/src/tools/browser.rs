@@ -4,9 +4,9 @@ use crate::ctx::ToolCtx;
 use crate::registry::{Tool, ToolOutput};
 use anyhow::{anyhow, Result};
 use crate::tools::browser_cdp::{
-    click_node, full_ax_tree, type_text, AxNode, CdpSession,
+    click_node, full_ax_tree, type_text, AxNode, CdpSession, LaunchOptions,
 };
-use serde_json::json;
+use serde_json::{json, Value};
 use std::sync::Mutex;
 
 static SESSION: Mutex<Option<CdpSession>> = Mutex::new(None);
@@ -133,18 +133,28 @@ impl Tool for BrowserOpen {
         "browser_open"
     }
     fn description(&self) -> &'static str {
-        "Open a page in Lantern's built-in headless browser (Chromium routed \
-         through Tor SOCKS, no direct connections or local DNS) and return its \
-         accessibility snapshot with element refs (@e1, @e2, ...). Reuse the \
-         refs with browser_click / browser_type; take a fresh snapshot after \
-         navigation or DOM changes. The browser session persists between \
-         calls until browser_close."
+        "Open a page in Lantern's Chromium browser with headed/Xvfb support, WebGL enabled, \
+         persistent profile, per-open proxy override, custom UA, locale, timezone and cookie \
+         import. Returns an accessibility snapshot with refs (@e1, @e2, ...)."
     }
     fn parameters(&self) -> serde_json::Value {
         json!({
             "type": "object",
             "properties": {
-                "url": {"type": "string", "description": "http(s) URL to open; reuses the running session when one exists"}
+                "url": {"type": "string", "description": "http(s) URL to open"},
+                "proxy": {"type": "string", "description": "per-open proxy URL, or 'direct'; defaults to configured Tor/proxy"},
+                "headed": {"type": "boolean", "description": "run headed (Xvfb DISPLAY), default false (new headless)"},
+                "profile": {"type": "string", "description": "persistent user-data directory"},
+                "user_agent": {"type": "string", "description": "custom User-Agent"},
+                "locale": {"type": "string", "description": "e.g. en-US or sw-TZ"},
+                "timezone": {"type": "string", "description": "e.g. Africa/Dar_es_Salaam"},
+                "cookies": {
+                    "type": "array",
+                    "items": {"type": "object"},
+                    "description": "cookies to import via Network.setCookie: [{name,value,domain,path,secure,httpOnly}]"
+                },
+                "width": {"type": "integer", "description": "viewport width, default 1440"},
+                "height": {"type": "integer", "description": "viewport height, default 900"}
             },
             "required": ["url"]
         })
@@ -155,13 +165,41 @@ impl Tool for BrowserOpen {
         ctx: &'a ToolCtx,
     ) -> crate::exec::BoxFutureTool<'a, anyhow::Result<ToolOutput>> {
         Box::pin(async move {
-            let url = super::str_field(&input, "url")?;
+            let raw_url = super::str_field(&input, "url")?;
+            let url = ctx.substitute_secrets(&raw_url);
             ctx.check_scope(&url)?;
             ctx.note_network_op()?;
             if let Some(old) = take_session()? {
                 old.shutdown().await;
             }
-            let mut sess = CdpSession::launch_with_proxy(&url, ctx.current_proxy().as_deref()).await?;
+            let host = reqwest::Url::parse(&url)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_string))
+                .unwrap_or_default();
+            let proxy = match super::opt_str_field(&input, "proxy") {
+                Some(value) => Some(value),
+                None => ctx
+                    .proxy_for_host(&host)
+                    .or_else(|| ctx.current_proxy())
+                    .or_else(|| Some("socks5h://127.0.0.1:9050".to_string())),
+            }
+            .map(|p| ctx.substitute_secrets(&p));
+            let options = LaunchOptions {
+                proxy,
+                headed: input.get("headed").and_then(|v| v.as_bool()).unwrap_or(false),
+                profile_dir: super::opt_str_field(&input, "profile"),
+                user_agent: super::opt_str_field(&input, "user_agent"),
+                locale: super::opt_str_field(&input, "locale"),
+                timezone: super::opt_str_field(&input, "timezone"),
+                cookies: input
+                    .get("cookies")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default(),
+                width: super::opt_u64(&input, "width", 1440) as u32,
+                height: super::opt_u64(&input, "height", 900) as u32,
+            };
+            let mut sess = CdpSession::launch_with_options(&url, options).await?;
             let title = sess.evaluate("document.title").await.unwrap_or_default();
             let final_url = sess
                 .evaluate("location.href")
@@ -288,7 +326,7 @@ impl Tool for BrowserType {
     ) -> crate::exec::BoxFutureTool<'a, anyhow::Result<ToolOutput>> {
         Box::pin(async move {
             let target = super::str_field(&input, "ref")?;
-            let text = super::str_field(&input, "text")?;
+            let text = ctx.substitute_secrets(&super::str_field(&input, "text")?);
             let submit = input.get("submit").and_then(|v| v.as_bool()).unwrap_or(false);
             with_session(ctx, async |sess: &mut CdpSession| {
                 let nodes = full_ax_tree(sess).await?;
@@ -333,7 +371,7 @@ impl Tool for BrowserEval {
         ctx: &'a ToolCtx,
     ) -> crate::exec::BoxFutureTool<'a, anyhow::Result<ToolOutput>> {
         Box::pin(async move {
-            let expression = super::str_field(&input, "expression")?;
+            let expression = ctx.substitute_secrets(&super::str_field(&input, "expression")?);
             with_session(ctx, async |sess: &mut CdpSession| {
                 let value = sess.evaluate(&expression).await?;
                 Ok(ToolOutput::ok(
@@ -374,9 +412,26 @@ impl Tool for BrowserScreenshot {
                     .as_secs();
                 let path = dir.join(format!("browser_{stamp}.png"));
                 std::fs::write(&path, &png)?;
+                let ocr = std::process::Command::new("tesseract")
+                    .arg(&path)
+                    .arg("stdout")
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success())
+                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                    .unwrap_or_default();
                 Ok(ToolOutput::ok(
-                    format!("screenshot saved: {}", path.display()),
-                    json!({"path": path.display().to_string(), "bytes": png.len()}),
+                    format!(
+                        "screenshot saved: {}{}",
+                        path.display(),
+                        if ocr.is_empty() { String::new() } else { " (OCR text captured)".to_string() }
+                    ),
+                    json!({
+                        "path": path.display().to_string(),
+                        "bytes": png.len(),
+                        "ocr": !ocr.is_empty(),
+                        "ocr_text": ocr,
+                    }),
                 ))
             })
             .await
@@ -465,6 +520,334 @@ impl Tool for BrowserClose {
             } else {
                 Ok(ToolOutput::ok("no browser session", json!({"closed": false})))
             }
+        })
+    }
+}
+
+pub struct BrowserSelect;
+
+impl Tool for BrowserSelect {
+    fn name(&self) -> &'static str {
+        "browser_select"
+    }
+    fn description(&self) -> &'static str {
+        "Query the live DOM by CSS selector and return matching elements (tag, id, classes, \
+         text, href, value, visible bounds). Read-only inspection."
+    }
+    fn parameters(&self) -> serde_json::Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "selector": {"type": "string", "description": "CSS selector"},
+                "limit": {"type": "integer", "description": "default 20"}
+            },
+            "required": ["selector"]
+        })
+    }
+    fn execute<'a>(
+        &'a self,
+        input: serde_json::Value,
+        ctx: &'a ToolCtx,
+    ) -> crate::exec::BoxFutureTool<'a, anyhow::Result<ToolOutput>> {
+        Box::pin(async move {
+            let selector = super::str_field(&input, "selector")?;
+            let limit = super::opt_u64(&input, "limit", 20).clamp(1, 100);
+            with_session(ctx, async |sess: &mut CdpSession| {
+                let selector_json = serde_json::to_string(&selector)?;
+                let expr = format!(
+                    "JSON.stringify(Array.from(document.querySelectorAll({selector_json})).slice(0,{limit}).map(e=>{{const r=e.getBoundingClientRect();return {{tag:e.tagName,id:e.id,className:e.className,text:(e.innerText||e.value||'').trim().slice(0,400),href:e.href||null,value:e.value||null,visible:r.width>0&&r.height>0,x:r.x,y:r.y,width:r.width,height:r.height}}}}))"
+                );
+                let value = sess.evaluate(&expr).await?;
+                let items: serde_json::Value =
+                    serde_json::from_str(&value).unwrap_or_else(|_| json!([]));
+                let n = items.as_array().map(|a| a.len()).unwrap_or(0);
+                Ok(ToolOutput::ok(
+                    format!("{n} element(s) matched {selector}"),
+                    json!({"selector": selector, "count": n, "elements": items}),
+                ))
+            })
+            .await
+        })
+    }
+}
+
+pub struct BrowserWait;
+
+impl Tool for BrowserWait {
+    fn name(&self) -> &'static str {
+        "browser_wait"
+    }
+    fn description(&self) -> &'static str {
+        "Wait for a CSS selector to appear, an expression to become truthy, or a fixed duration."
+    }
+    fn parameters(&self) -> serde_json::Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "selector": {"type": "string"},
+                "expression": {"type": "string"},
+                "timeout_ms": {"type": "integer", "description": "default 10000"},
+                "poll_ms": {"type": "integer", "description": "default 250"}
+            }
+        })
+    }
+    fn execute<'a>(
+        &'a self,
+        input: serde_json::Value,
+        ctx: &'a ToolCtx,
+    ) -> crate::exec::BoxFutureTool<'a, anyhow::Result<ToolOutput>> {
+        Box::pin(async move {
+            let timeout = super::opt_u64(&input, "timeout_ms", 10_000).clamp(50, 120_000);
+            let poll = super::opt_u64(&input, "poll_ms", 250).clamp(50, 5_000);
+            let selector = super::opt_str_field(&input, "selector");
+            let expression = super::opt_str_field(&input, "expression");
+            let started = std::time::Instant::now();
+            with_session(ctx, async |sess: &mut CdpSession| {
+                loop {
+                    let expr = if let Some(sel) = &selector {
+                        format!("!!document.querySelector({})", serde_json::to_string(sel)?)
+                    } else if let Some(exp) = &expression {
+                        exp.clone()
+                    } else {
+                        "true".to_string()
+                    };
+                    let value = sess.evaluate(&expr).await.unwrap_or_default();
+                    let ready = matches!(value.as_str(), "true" | "1") || value == "true";
+                    if ready || started.elapsed().as_millis() as u64 >= timeout {
+                        return Ok(ToolOutput::ok(
+                            format!(
+                                "wait {} after {} ms (value={})",
+                                if ready { "satisfied" } else { "timed out" },
+                                started.elapsed().as_millis(),
+                                value
+                            ),
+                            json!({
+                                "ready": ready,
+                                "value": value,
+                                "elapsed_ms": started.elapsed().as_millis() as u64,
+                            }),
+                        ));
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(poll)).await;
+                }
+            })
+            .await
+        })
+    }
+}
+
+pub struct BrowserFrames;
+
+impl Tool for BrowserFrames {
+    fn name(&self) -> &'static str {
+        "browser_frames"
+    }
+    fn description(&self) -> &'static str {
+        "List frames, network requests/responses, local/session storage, or the page HTML."
+    }
+    fn parameters(&self) -> serde_json::Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "what": {
+                    "type": "string",
+                    "enum": ["frames", "requests", "responses", "local_storage", "session_storage", "html"],
+                    "description": "default frames"
+                },
+                "max": {"type": "integer", "description": "default 100"},
+                "filter": {"type": "string", "description": "substring filter for URLs"}
+            }
+        })
+    }
+    fn execute<'a>(
+        &'a self,
+        input: serde_json::Value,
+        ctx: &'a ToolCtx,
+    ) -> crate::exec::BoxFutureTool<'a, anyhow::Result<ToolOutput>> {
+        Box::pin(async move {
+            let what = input
+                .get("what")
+                .and_then(|v| v.as_str())
+                .unwrap_or("frames");
+            let max = super::opt_u64(&input, "max", 100).clamp(1, 1000) as usize;
+            let filter = super::opt_str_field(&input, "filter").unwrap_or_default().to_ascii_lowercase();
+            with_session(ctx, async |sess: &mut CdpSession| {
+                match what {
+                    "frames" => {
+                        let tree = sess.send("Page.getFrameTree", json!({})).await?;
+                        let mut out = Vec::new();
+                        fn walk(frame: &serde_json::Value, depth: usize, out: &mut Vec<serde_json::Value>) {
+                            if let Some(f) = frame.get("frame") {
+                                out.push(json!({
+                                    "depth": depth,
+                                    "id": f.get("id"),
+                                    "name": f.get("name"),
+                                    "url": f.get("url"),
+                                    "mimeType": f.get("mimeType"),
+                                }));
+                            }
+                            if let Some(children) = frame.get("childFrames").and_then(|c| c.as_array()) {
+                                for child in children {
+                                    walk(child, depth + 1, out);
+                                }
+                            }
+                        }
+                        walk(&tree, 0, &mut out);
+                        out.truncate(max);
+                        let n = out.len();
+                        Ok(ToolOutput::ok(format!("{n} frame(s)"), json!({"frames": out})))
+                    }
+                    "requests" | "responses" => {
+                        let want_req = what == "requests";
+                        let events = sess.events();
+                        let mut out = Vec::new();
+                        for ev in events.iter().rev() {
+                            let method = ev.get("method").and_then(|m| m.as_str()).unwrap_or("");
+                            if want_req && method != "Network.requestWillBeSent" {
+                                continue;
+                            }
+                            if !want_req && method != "Network.responseReceived" {
+                                continue;
+                            }
+                            let p = ev.get("params").cloned().unwrap_or(Value::Null);
+                            let url = p
+                                .get("request")
+                                .and_then(|r| r.get("url"))
+                                .or_else(|| p.pointer("/response/url"))
+                                .and_then(|u| u.as_str())
+                                .unwrap_or("");
+                            if !filter.is_empty() && !url.to_ascii_lowercase().contains(&filter) {
+                                continue;
+                            }
+                            if want_req {
+                                out.push(json!({
+                                    "id": p.get("requestId"),
+                                    "url": url,
+                                    "method": p.pointer("/request/method"),
+                                    "headers": p.pointer("/request/headers"),
+                                    "postData": p.pointer("/request/postData"),
+                                }));
+                            } else {
+                                out.push(json!({
+                                    "id": p.get("requestId"),
+                                    "url": url,
+                                    "status": p.pointer("/response/status"),
+                                    "mimeType": p.pointer("/response/mimeType"),
+                                    "headers": p.pointer("/response/headers"),
+                                }));
+                            }
+                            if out.len() >= max {
+                                break;
+                            }
+                        }
+                        let n = out.len();
+                        Ok(ToolOutput::ok(format!("{n} {what}"), json!({what: out})))
+                    }
+                    "local_storage" | "session_storage" => {
+                        let storage = if what == "local_storage" { "localStorage" } else { "sessionStorage" };
+                        let expr = format!("JSON.stringify(Object.fromEntries(Object.entries({storage})))");
+                        let value = sess.evaluate(&expr).await?;
+                        let parsed: serde_json::Value =
+                            serde_json::from_str(&value).unwrap_or_else(|_| json!({}));
+                        let n = parsed.as_object().map(|m| m.len()).unwrap_or(0);
+                        Ok(ToolOutput::ok(
+                            format!("{n} {what} key(s)"),
+                            json!({ what: parsed, "raw": value }),
+                        ))
+                    }
+                    "html" => {
+                        let html = sess.evaluate("document.documentElement.outerHTML").await?;
+                        let clipped: String = html.chars().take(max.saturating_mul(200)).collect();
+                        Ok(ToolOutput::ok(
+                            format!("html: {} char(s)", html.len()),
+                            json!({"html": clipped, "length": html.len()}),
+                        ))
+                    }
+                    other => Err(anyhow!("unknown browser_frames what `{other}`")),
+                }
+            })
+            .await
+        })
+    }
+}
+
+pub struct BrowserTurnstile;
+
+impl Tool for BrowserTurnstile {
+    fn name(&self) -> &'static str {
+        "browser_turnstile"
+    }
+    fn description(&self) -> &'static str {
+        "Render/wait for a Turnstile or reCAPTCHA widget, detect error 600010, and read the \
+         response token when the challenge succeeds."
+    }
+    fn parameters(&self) -> serde_json::Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "timeout_ms": {"type": "integer", "description": "default 20000"},
+                "click": {"type": "boolean", "description": "try clicking the challenge checkbox/iframe, default true"}
+            }
+        })
+    }
+    fn execute<'a>(
+        &'a self,
+        input: serde_json::Value,
+        ctx: &'a ToolCtx,
+    ) -> crate::exec::BoxFutureTool<'a, anyhow::Result<ToolOutput>> {
+        Box::pin(async move {
+            let timeout = super::opt_u64(&input, "timeout_ms", 20_000).clamp(500, 120_000);
+            let click = input.get("click").and_then(|v| v.as_bool()).unwrap_or(true);
+            let started = std::time::Instant::now();
+            with_session(ctx, async |sess: &mut CdpSession| {
+                let expr = "(function(){const t=document.querySelector('[name=\"cf-turnstile-response\"]')||document.querySelector('[name=\"g-recaptcha-response\"]');const body=(document.body?document.body.innerText:'');const err=/600010|challenge error|turnstile/i.test(document.documentElement.outerHTML)||body.includes('600010');const widget=!!document.querySelector('.cf-turnstile,[data-sitekey],iframe[src*=\"challenges.cloudflare.com\"],iframe[src*=\"recaptcha\"]');return JSON.stringify({token:t?t.value:null,widget,error600010:/600010/.test(document.documentElement.outerHTML)||body.includes('600010'),bodyHint:body.slice(0,300)});})()";
+                let mut last = json!({"token": null, "widget": false, "error600010": false});
+                let mut clicked = false;
+                loop {
+                    let value = sess.evaluate(expr).await.unwrap_or_else(|_| "{}".to_string());
+                    if let Ok(parsed) = serde_json::from_str::<Value>(&value) {
+                        last = parsed;
+                    }
+                    let token = last.get("token").and_then(|v| v.as_str()).unwrap_or("");
+                    let error = last.get("error600010").and_then(|v| v.as_bool()).unwrap_or(false);
+                    if !token.is_empty() || error || started.elapsed().as_millis() as u64 >= timeout {
+                        break;
+                    }
+                    if click && !clicked && started.elapsed().as_millis() > 1200 {
+                        clicked = true;
+                        let _ = sess
+                            .evaluate("(function(){const el=document.querySelector('.cf-turnstile,#challenge-stage,input[type=checkbox]');if(el){el.click();return true;}return false;})()")
+                            .await;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                }
+                let token = last
+                    .get("token")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let error600010 = last
+                    .get("error600010")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let widget = last.get("widget").and_then(|v| v.as_bool()).unwrap_or(false);
+                Ok(ToolOutput::ok(
+                    format!(
+                        "turnstile widget={} token={} 600010={}",
+                        widget,
+                        token.is_some(),
+                        error600010
+                    ),
+                    json!({
+                        "widget": widget,
+                        "token": token,
+                        "error_600010": error600010,
+                        "elapsed_ms": started.elapsed().as_millis() as u64,
+                        "hint": last.get("bodyHint"),
+                    }),
+                ))
+            })
+            .await
         })
     }
 }

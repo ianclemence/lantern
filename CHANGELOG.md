@@ -4,6 +4,78 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [0.13.0] - 2027-01-02
+
+### Added
+
+- **Typed target state and evidence vault**: `ops_state` now accepts typed
+  target memory, `get|read|set|merge` aliases, defaults to the active target,
+  and accepts top-level stage, blockers, attempts, summary, claims, evidence
+  ids, accounts, balances, authentication and last-reading fields. Stage
+  advancement to money/withdraw requires an authenticated account and balance.
+- **Headers and JSON blocker classification**: first-class classes for
+  `waf_block`, `cf_challenge`, `turnstile`, `rate_limit`, `app_version`,
+  `invite_only`, `session_expired`, `captcha`, `private_ip` and `grpc_error`,
+  parsed from `cf-ray`, `server`, `cf-mitigated`, `grpc-status`,
+  `grpc-message`, JSON error codes and HTML titles.
+- **Raw evidence vault and secrets**: full raw bodies are stored by SHA-256
+  under the campaign root, with redacted projections in SQLite. Secrets from
+  `.env`, JSON, headers and token patterns are extracted, stored in raw and
+  redacted maps, and substituted through `${secret:name}` in HTTP, gRPC and
+  browser tools. `evidence_body` retrieves raw or redacted blobs.
+- **Campaign boundary**: `campaign` tool and manifest isolate targets,
+  evidence, artifacts and reports under one campaign root with explicit reset.
+- **Egress manager and rate control**: sticky per-host direct/Tor/proxy
+  profiles, per-host rotation, health scores, fail-closed mode, Tor NEWNYM,
+  adaptive token buckets, `Retry-After` backoff, and metadata recording
+  `proxy_used`/`exit_ip` on every captured row.
+- **Request variants**: Cloudflare body-filter detection with automatic
+  gzip, JSON-escape, content-type, key-order and chunked retries.
+- **Browser v2**: new headless/headed Xvfb mode with WebGL, persistent
+  profiles, per-open proxy, custom UA/locale/timezone, cookie import, selector
+  queries, waits, frames, network events, storage, HTML, OCR screenshots and
+  a Turnstile widget/token path.
+- **Discovery, source maps and protocol tools**: `discovery_sweep` adds DNS
+  brute-force, permutations, wildcard detection, reverse-IP grouping, TXT/
+  CNAME inspection, private-IP leak detection and port sweeps. `js_analyze`
+  downloads and reconstructs source maps, extracts services, gRPC methods,
+  proto fields, query params, headers and secret names, and saves full
+  artifacts. New `grpc_web_call`, `oidc_helper`, `leak_lookup`,
+  `profile_detect`, `invariant_check` and `campaign` tools.
+- **Disposable mailboxes in Lantern**: `identity_plan` supports mail.tm,
+  mail.gw and GuerrillaMail provisioning plus polling `fetch_otp`/`wait_otp`,
+  with automatic provider selection and mailbox persistence in target memory.
+- **Offensive missions and provider hardening**: offensive goals require an
+  attack goal and a proof milestone, missing-header findings cannot prove
+  attack goals, facts need state-change or access-boundary evidence, missing
+  `choices` and undecodable provider bodies retry with fallback model support,
+  and Ollama embedding models are capability-checked at startup.
+- **Verification**: replay fixtures for Cloudflare block/challenge, Turnstile,
+  app-version, invalid-session, gRPC status 16, Auth0 user IDs, 1015 rate
+  limit, `.env` leaks, provider missing choices and gzip WAF bypass; a `verify`
+  skill and `invariant_check` tool for ops/egress invariants.
+
+### Changed
+
+- Tool arguments are validated against the tool JSON schema before execution,
+  with auto-filled active target/host/url and compact errors; schemas are
+  cached and known schemas suppress repeated `tool_schema` reminders.
+- The two-strike guard now injects the next required action, and prompts
+  include a compact target snapshot and top three next actions.
+- Provider responses with no `choices` are retried as transient failures.
+- The system prompt, tool index and skill index were tightened and cached,
+  reducing fixed prompt overhead while adding the new tools.
+- `capture_http` writes raw evidence content-addressed and redacts the SQLite
+  projection; automatic evidence is mirrored into the campaign index.
+
+### Performance
+
+- Cached secret regexes, schemas, skill index and static prompt sections.
+- Removed repeated secret-map disk reads/writes and repeated target migration.
+- Made context-window token accounting incremental and removed duplicate
+  classifier search-buffer allocations.
+- Release-mode hot-path medians are recorded in `docs/BASELINE-BENCHMARK.md`.
+
 ## [0.12.0] - 2027-01-02
 
 ### Added

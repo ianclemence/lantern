@@ -218,3 +218,52 @@ fn probe_storage_scaling() {
     );
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+#[ignore = "empirical performance probe"]
+fn probe_hotpath_classification_and_evidence() {
+    use lantern_core::evidence::{extract_secrets, EvidenceVault};
+    use lantern_core::ops::{classify_response_with_headers, TargetState};
+    let html = format!(
+        "<html><title>Just a moment...</title><body>{}</body></html>",
+        "normal marker row with token field and account data ".repeat(4000)
+    );
+    let headers = json!({"server":"cloudflare","cf-ray":"abc","content-type":"text/html"});
+    println!("\n== hot path probe: {} byte body", html.len());
+    println!(
+        "classify_response median {:9.3} ms",
+        time(50, || classify_response_with_headers(Some(403), Some(&headers), &html, None))
+    );
+    println!(
+        "redact_secrets   median {:9.3} ms",
+        time(50, || lantern_core::canary::redact_secrets(&html))
+    );
+    println!(
+        "extract_secrets  median {:9.3} ms",
+        time(50, || extract_secrets(&html))
+    );
+    let root = std::env::temp_dir().join(format!("lantern-perf-evidence-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let vault = EvidenceVault::new(&root);
+    let body = "OPS_HMAC_KEY=super_secret_hmac_123456\nPASSWORD=hunter2pass\n";
+    println!(
+        "secret register  median {:9.3} ms",
+        time(50, || vault.register_secrets_from(body))
+    );
+    let mut state = TargetState::default();
+    state.slug = "example-com".into();
+    state.accounts.push(json!({"token":"abc"}));
+    state.balances.push(json!({"amount":1}));
+    state.evidence_ids.push(1);
+    println!(
+        "target merge     median {:9.3} ms",
+        time(100, || {
+            let mut s = state.clone();
+            let mut patch = serde_json::Map::new();
+            patch.insert("summary".into(), json!("x"));
+            s.merge_patch(&patch);
+            s.to_value()
+        })
+    );
+    let _ = std::fs::remove_dir_all(root);
+}

@@ -2,10 +2,17 @@
 
 pub mod budget;
 pub mod canary;
+pub mod campaign;
 pub mod config;
 pub mod device;
+pub mod variants;
+pub mod protocol;
+pub mod profiles;
+pub mod discovery;
+pub mod evidence;
 pub mod error;
 pub mod ids;
+pub mod invariants;
 pub mod logging;
 pub mod ops;
 pub mod providers;

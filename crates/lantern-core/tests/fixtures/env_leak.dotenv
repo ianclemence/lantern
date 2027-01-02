@@ -1,0 +1,6 @@
+APP_ENV=production
+STRIPE_SECRET=not_a_real_stripe_value_1234567890
+OPS_HMAC_KEY=super_secret_hmac_123456
+SSO_PASSWORD=hunter2pass
+API_BASE_URL=https://api.example.com
+DEBUG=True

@@ -132,10 +132,78 @@ impl Embedder for OllamaEmbedder {
     }
 }
 
+fn probe_model_sync(url: &str, model: &str) -> bool {
+    let parsed = url.trim_end_matches('/');
+    let without_scheme = parsed
+        .strip_prefix("http://")
+        .or_else(|| parsed.strip_prefix("https://"))
+        .unwrap_or(parsed);
+    let (host_port, base_path) = match without_scheme.split_once('/') {
+        Some((h, p)) => (h, format!("/{p}")),
+        None => (without_scheme, String::new()),
+    };
+    let addr = if host_port.contains(':') {
+        host_port.to_string()
+    } else {
+        format!("{host_port}:80")
+    };
+    let socket: std::net::SocketAddr = match addr.parse() {
+        Ok(a) => a,
+        Err(_) => match addr.parse::<std::net::SocketAddr>() {
+            Ok(a) => a,
+            Err(_) => return false,
+        },
+    };
+    let Ok(mut stream) = std::net::TcpStream::connect_timeout(
+        &socket,
+        std::time::Duration::from_millis(250),
+    ) else {
+        return false;
+    };
+    use std::io::{Read, Write};
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(350)));
+    let _ = stream.set_write_timeout(Some(std::time::Duration::from_millis(350)));
+    let path = format!("{base_path}/api/tags");
+    let req = format!(
+        "GET {path} HTTP/1.1\r\nHost: {host_port}\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
+    );
+    if stream.write_all(req.as_bytes()).is_err() {
+        return false;
+    }
+    let mut buf = Vec::new();
+    let _ = stream.read_to_end(&mut buf);
+    let text = String::from_utf8_lossy(&buf);
+    let body = text.split("\r\n\r\n").nth(1).unwrap_or(&text);
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return false;
+    };
+    let names: Vec<String> = value
+        .get("models")
+        .and_then(|m| m.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|i| i.get("name").and_then(|n| n.as_str()).map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let exact = format!("{model}:latest");
+    names.iter().any(|n| n == model || n == &exact)
+}
+
 pub fn embedder_from(cfg: &lantern_core::config::EmbedConfig) -> std::sync::Arc<dyn Embedder> {
     match cfg.mode {
         lantern_core::config::EmbedMode::Ollama => {
-            std::sync::Arc::new(OllamaEmbedder::new(&cfg.url, &cfg.model, cfg.dims))
+            if probe_model_sync(&cfg.url, &cfg.model) {
+                std::sync::Arc::new(OllamaEmbedder::new(&cfg.url, &cfg.model, cfg.dims))
+            } else {
+                tracing::info!(
+                    url = %cfg.url,
+                    model = %cfg.model,
+                    "Ollama embedding model unavailable; semantic memory disabled"
+                );
+                std::sync::Arc::new(NoEmbedder)
+            }
         }
         lantern_core::config::EmbedMode::Disabled => std::sync::Arc::new(NoEmbedder),
     }

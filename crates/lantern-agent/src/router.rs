@@ -97,6 +97,11 @@ pub fn is_transient(message: &str) -> bool {
         "unexpected eof",
         "broken pipe",
         "error sending request",
+        "no choices",
+        "missing field `choices`",
+        "missing choices",
+        "body undecodable",
+        "decoding chat completion",
     ];
     TRANSIENT.iter().any(|needle| lower.contains(needle))
 }

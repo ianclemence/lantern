@@ -440,7 +440,16 @@ fn redact_credential_assignments(line: &str) -> String {
 }
 
 pub fn redact_secrets(text: &str) -> String {
-    
+    let hay = text.to_ascii_lowercase();
+    const SIGNALS: &[&str] = &[
+        "password", "passwd", "secret", "api_key", "apikey", "token", "authorization:",
+        "bearer ", "basic ", "http://", "https://", "set-cookie:", "cookie:", "ghp_", "gho_",
+        "ghu_", "ghs_", "github_pat_", "akia", "asia", "aiza", "xox", "sk_live_", "pk_live_",
+        "sg.", "npm_", "eyj", "private key", "session_material", "authorization=", "access_token",
+    ];
+    if !SIGNALS.iter().any(|s| hay.contains(s)) {
+        return text.to_string();
+    }
     let mut out = String::with_capacity(text.len());
     for line in text.lines() {
         let lower = line.to_ascii_lowercase();
