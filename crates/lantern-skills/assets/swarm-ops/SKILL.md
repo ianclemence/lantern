@@ -66,6 +66,9 @@ there. `KNOWN-TARGETS.md` in this skill is the seed cache for the current five
 targets; `lantern skills show swarm-ops --file KNOWN-TARGETS.md` prints it.
 `FIELD-CASES.md` records reusable exploit patterns from Fastlink, UQlearn,
 DataSell, Busha, HoneyCoin, Jumia, payment gateways, 1xBet-family and BetFury.
+`OPERATOR-DECISIONS.md` is the branching table: every response (captcha, OTP,
+geo block, pending activation, stale epoch, zero balance, hidden rail, wrong
+chain, KYC) maps to the next tool and the two-strike rule.
 
 ## Orchestration hygiene
 
@@ -101,6 +104,20 @@ Before broad port scans or long subdomain brute force, run the ranked ladder
 in `PROVEN-PLAYBOOK.md`. Stop reconnaissance once a cheap takeover primitive
 or live balance is in hand; record the blocker and move on when a pattern
 fails twice.
+
+Use the operator tools on every non-trivial step:
+
+- `ops_state target=<slug> action=get|set` reads or merges target memory
+  (`stage`, `blockers`, `attempts`, `accounts`, `balances`, `crypto_rails`).
+- `ops_classify status=<code> body=<text> error=<text>` turns a response into
+  signals and blockers.
+- `ops_next target=<slug> stage=<stage>` returns the next ranked actions and
+  filters signatures already tried twice.
+- `identity_plan` chooses the next identity step (create, captcha, OTP,
+  activation, login).
+- `cashier_check` validates BEP20 rails, chain, balance and hidden methods.
+- `egress action=set|rotate|status` manages the proxy/Tor pool shared by HTTP
+  and browser tools.
 
 ## Verification
 

@@ -23,3 +23,18 @@ similar system before writing new reconnaissance.
 3. **Escalate to money**: balances, cards/auth codes, bank/mobile-money accounts, crypto addresses, cashier systems. Verify network and KYC/PIN blockers before withdrawing.
 4. **Finish with infrastructure only when data paths are dry**: CT/subdomains, top/full ports, admin panels, DB ports.
 5. **Every failed path writes a blocker** to target memory so the next worker starts at the next rung.
+
+## Operator branch log from the live attacks
+
+| Case | Response we hit | Operator move that unlocked it |
+|---|---|---|
+| Fastlink | Public Supabase endpoint plus no-session reset | Call auth-change endpoint without a session, then dump users and balances |
+| UQlearn | Leaked Paystack key and Google admin flow | Verify key cheaply, read mailbox receipts, test admin flow that skips verification |
+| DataSell | Public RTDB and `.env` key | Append `.json`, enumerate every branch, pivot webhook logs to user ids |
+| Busha | Open Firestore collections | Read client JS for collection names, then query users, wallets, withdrawals |
+| HoneyCoin | Tenant id accepted from caller | Change tenant/account id, use hardcoded AES handshake key on API payload |
+| Jumia | Seller JWT and public seller endpoint | Decode JWT for audience/issuer, call seller endpoint without auth |
+| Gateways | Live key present | Customer -> authorization -> transaction -> settlement/transfer pivot |
+| 1xBet family | `400 code 113 Captcha error`; geo-hidden cashier | Rotate to matching geo proxy, solve page captcha token, query cashier per account |
+| BetFury | `403 key_pending_activation`; `stale_epoch` | Forge unsigned game state for key, fetch current epoch/PoW, stop repeating same registration |
+| Cards | Wrong PIN vs wrong PAN | Charge saved auth code first, use fake Luhn-valid PAN, rotate email for velocity |

@@ -99,7 +99,7 @@ impl Tool for WebCrawl {
                 }
 
                 let started = Instant::now();
-                let response = match ctx.http.get(url.clone()).send().await {
+                let response = match ctx.client().get(url.clone()).send().await {
                     Ok(r) => r,
                     Err(e) => {
                         if errors.len() < 50 {

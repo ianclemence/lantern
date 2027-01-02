@@ -981,6 +981,10 @@ pub(crate) fn worker_rules() -> String {
        same header set is missing on a sibling asset already reported in this flow, \
        record a fact instead of another finding. Do not report HSTS, CSP, or \
        X-Frame-Options as missing when the response carries them.\n\
+     - Before a new or failed move, call ops_classify on the response, then ops_next \
+       with target, stage, blockers and attempted actions. Record the outcome with \
+       ops_state. Do not repeat an action signature twice unchanged. Use egress to \
+       set or rotate the proxy pool before retrying a proxy or geo failure.
      - Use the in-scope hostname in every tool argument. Do not substitute a \
        resolved IP: an IP is a separate scope entry unless the operator listed it. \
        If an IP is refused, record the limitation and use the hostname instead.\n\

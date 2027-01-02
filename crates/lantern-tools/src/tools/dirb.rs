@@ -143,8 +143,8 @@ impl Tool for DirBrute {
                 .clamp(1, 64) as usize;
             let started = Instant::now();
 
-            let root = fetch(&ctx.http, &base, "/").await;
-            let bogus = fetch(&ctx.http, &base, BOGUS_PATH).await;
+            let root = fetch(&ctx.client(), &base, "/").await;
+            let bogus = fetch(&ctx.client(), &base, BOGUS_PATH).await;
             let soft404 = bogus.as_ref().map(|(s, l, _, _, _)| Baseline {
                 status: *s,
                 length: *l,
@@ -153,7 +153,7 @@ impl Tool for DirBrute {
 
             let sem = Arc::new(Semaphore::new(concurrency));
             let mut set: JoinSet<Option<Hit>> = JoinSet::new();
-            let client = ctx.http.clone();
+            let client = ctx.client();
 
             for path in &paths {
                 let path = path.clone();

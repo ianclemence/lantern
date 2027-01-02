@@ -16,6 +16,7 @@
   "balances": [],
   "evidence_ids": [],
   "blockers": [],
+  "attempts": [],
   "stage": "new",
   "updated_at": null
 }

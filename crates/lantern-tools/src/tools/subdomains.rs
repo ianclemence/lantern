@@ -67,7 +67,7 @@ impl Tool for SubdomainEnum {
                 ct_error = Some("offline mode: certificate transparency skipped".into());
             } else {
                 let url = format!("https://crt.sh/?q=%25.{}&output=json", urlencode(&domain));
-                match ctx.http.get(&url).send().await {
+                match ctx.client().get(&url).send().await {
                     Ok(resp) if resp.status().is_success() => {
                         sources.push("crt.sh (certificate transparency)");
 

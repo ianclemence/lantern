@@ -299,16 +299,16 @@ async fn web_search(
     query: &str,
 ) -> anyhow::Result<(&'static str, Vec<serde_json::Value>)> {
     match std::env::var("TAVILY_API_KEY") {
-        Ok(key) if !key.is_empty() => match tavily_search(&ctx.http, &key, query).await {
+        Ok(key) if !key.is_empty() => match tavily_search(&ctx.client(), &key, query).await {
             Ok(r) => Ok(("tavily", r)),
             Err(e) => {
                 tracing::warn!(error = %e, "search api failed, falling back to ddg");
-                ddg_search(&ctx.http, query)
+                ddg_search(&ctx.client(), query)
                     .await
                     .map(|r| ("duckduckgo", r))
             }
         },
-        _ => ddg_search(&ctx.http, query)
+        _ => ddg_search(&ctx.client(), query)
             .await
             .map(|r| ("duckduckgo", r)),
     }
@@ -371,7 +371,7 @@ impl Tool for WebSearch {
 
             let mut nvd_rows = Vec::new();
             if mode == "vulnerability" {
-                match nvd_search(&ctx.http, &query).await {
+                match nvd_search(&ctx.client(), &query).await {
                     Ok(rows) => nvd_rows = rows,
                     Err(e) => tracing::warn!(error = %e, "nvd lookup failed; web results only"),
                 }

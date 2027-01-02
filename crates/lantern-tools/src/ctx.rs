@@ -14,6 +14,16 @@ use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+fn proxies_from_env() -> Vec<String> {
+    std::env::var("LANTERN_PROXY_POOL")
+        .unwrap_or_default()
+        .split(|c: char| matches!(c, ',' | '\n' | ';'))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
 pub struct ToolCtx {
     pub config: Arc<Config>,
     pub db: Arc<Db>,
@@ -57,9 +67,11 @@ pub struct ToolCtx {
     pub ua_cursor: std::sync::atomic::AtomicUsize,
     pub per_host_last_request:
         Arc<Mutex<std::collections::HashMap<String, std::time::Instant>>>,
-    alt_clients: Mutex<std::collections::HashMap<(TlsStack, bool), Arc<HttpClientSet>>>,
+    alt_clients: Mutex<std::collections::HashMap<(TlsStack, bool, Option<String>), Arc<HttpClientSet>>>,
     bursts: Mutex<std::collections::HashMap<String, Option<BurstState>>>,
     header_cursor: std::sync::atomic::AtomicUsize,
+    proxy_pool: Mutex<Vec<String>>,
+    proxy_cursor: std::sync::atomic::AtomicUsize,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -81,7 +93,8 @@ impl HttpClientSet {
         http2: bool,
         redirect: reqwest::redirect::Policy,
         insecure: bool,
-    ) -> reqwest::ClientBuilder {
+        proxy: Option<&str>,
+    ) -> anyhow::Result<reqwest::ClientBuilder> {
         let mut b = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(20))
             .connect_timeout(std::time::Duration::from_secs(8))
@@ -96,10 +109,21 @@ impl HttpClientSet {
         if insecure {
             b = b.danger_accept_invalid_certs(true);
         }
-        b
+        if let Some(proxy) = proxy {
+            b = b.proxy(
+                reqwest::Proxy::all(proxy)
+                    .with_context(|| format!("invalid proxy url `{proxy}`"))?,
+            );
+        }
+        Ok(b)
     }
 
-    fn build(user_agent: &str, stack: TlsStack, http2: bool) -> anyhow::Result<Self> {
+    fn build(
+        user_agent: &str,
+        stack: TlsStack,
+        http2: bool,
+        proxy: Option<&str>,
+    ) -> anyhow::Result<Self> {
         Ok(Self {
             follow: Self::builder(
                 user_agent,
@@ -107,7 +131,8 @@ impl HttpClientSet {
                 http2,
                 reqwest::redirect::Policy::limited(5),
                 false,
-            )
+                proxy,
+            )?
             .build()
             .context("building evasion http client")?,
             no_redirect: Self::builder(
@@ -116,7 +141,8 @@ impl HttpClientSet {
                 http2,
                 reqwest::redirect::Policy::none(),
                 false,
-            )
+                proxy,
+            )?
             .build()
             .context("building evasion non-following http client")?,
             insecure_follow: Self::builder(
@@ -125,7 +151,8 @@ impl HttpClientSet {
                 http2,
                 reqwest::redirect::Policy::limited(5),
                 true,
-            )
+                proxy,
+            )?
             .build()
             .context("building evasion diagnostic http client")?,
             insecure_no_redirect: Self::builder(
@@ -134,7 +161,8 @@ impl HttpClientSet {
                 http2,
                 reqwest::redirect::Policy::none(),
                 true,
-            )
+                proxy,
+            )?
             .build()
             .context("building evasion diagnostic non-following http client")?,
         })
@@ -597,6 +625,8 @@ impl ToolCtx {
             alt_clients: Mutex::new(std::collections::HashMap::new()),
             bursts: Mutex::new(std::collections::HashMap::new()),
             header_cursor: std::sync::atomic::AtomicUsize::new(0),
+            proxy_pool: Mutex::new(proxies_from_env()),
+            proxy_cursor: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
@@ -666,6 +696,72 @@ impl ToolCtx {
         for ip in ips {
             known.insert(*ip);
         }
+    }
+
+    pub fn client(&self) -> reqwest::Client {
+        self.http_pair(true).0
+    }
+
+    pub fn client_no_redirect(&self) -> reqwest::Client {
+        self.http_pair(false).0
+    }
+
+    pub fn proxy_pool(&self) -> Vec<String> {
+        self.proxy_pool
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn current_proxy(&self) -> Option<String> {
+        let pool = self.proxy_pool.lock().unwrap_or_else(|e| e.into_inner());
+        if pool.is_empty() {
+            None
+        } else {
+            let idx = self
+                .proxy_cursor
+                .load(std::sync::atomic::Ordering::Relaxed)
+                % pool.len();
+            Some(pool[idx].clone())
+        }
+    }
+
+    pub fn set_proxy_pool(&self, proxies: Vec<String>) -> Option<String> {
+        let mut clean: Vec<String> = Vec::new();
+        for proxy in proxies {
+            let value = proxy.trim().to_string();
+            if !value.is_empty() && !clean.contains(&value) {
+                clean.push(value);
+            }
+        }
+        *self.proxy_pool.lock().unwrap_or_else(|e| e.into_inner()) = clean;
+        self.proxy_cursor
+            .store(0, std::sync::atomic::Ordering::Relaxed);
+        self.current_proxy()
+    }
+
+    pub fn rotate_proxy(&self) -> Option<String> {
+        let pool = self.proxy_pool.lock().unwrap_or_else(|e| e.into_inner());
+        if pool.is_empty() {
+            return None;
+        }
+        let next = (self
+            .proxy_cursor
+            .load(std::sync::atomic::Ordering::Relaxed)
+            + 1)
+            % pool.len();
+        self.proxy_cursor
+            .store(next, std::sync::atomic::Ordering::Relaxed);
+        Some(pool[next].clone())
+    }
+
+    pub fn clear_proxy_pool(&self) {
+        self.proxy_pool
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.proxy_cursor
+            .store(0, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub fn set_canary(&self, canary: lantern_core::canary::Canary) {
@@ -834,14 +930,20 @@ impl ToolCtx {
     }
 
     fn http_pair(&self, follow: bool) -> (reqwest::Client, reqwest::Client) {
-        let key = (self.evasion.tls_stack, self.evasion.http2);
-        if key == (TlsStack::Native, false) {
+        let proxy = self.current_proxy();
+        let key = (self.evasion.tls_stack, self.evasion.http2, proxy.clone());
+        if key == (TlsStack::Native, false, None) {
             return self.default_http_pair(follow);
         }
         let mut cache = self.alt_clients.lock().unwrap_or_else(|e| e.into_inner());
         let set = match cache.get(&key) {
             Some(set) => set.clone(),
-            None => match HttpClientSet::build(&self.config.user_agent, key.0, key.1) {
+            None => match HttpClientSet::build(
+                &self.config.user_agent,
+                key.0,
+                key.1,
+                proxy.as_deref(),
+            ) {
                 Ok(set) => {
                     let set = Arc::new(set);
                     cache.insert(key, set.clone());
@@ -1667,7 +1769,9 @@ mod tests {
                     http2,
                     reqwest::redirect::Policy::limited(5),
                     false,
-                );
+                    None,
+                )
+                .unwrap();
                 let fingerprint = format!("{builder:?}");
                 assert!(
                     fingerprint.contains("tls_backend"),
@@ -1684,7 +1788,7 @@ mod tests {
                     "http2 toggle must force prior knowledge: {fingerprint}"
                 );
                 fingerprints.insert(fingerprint);
-                HttpClientSet::build("lantern/toggles", stack, http2).unwrap();
+                HttpClientSet::build("lantern/toggles", stack, http2, None).unwrap();
             }
         }
         assert_eq!(
@@ -1706,7 +1810,7 @@ mod tests {
             .alt_clients
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .contains_key(&(TlsStack::Rustls, true)));
+            .contains_key(&(TlsStack::Rustls, true, None)));
         drop((strict, insecure));
         c.evasion.http2 = false;
         let (port, rx) = spawn_ua_collector(1);
@@ -1717,6 +1821,6 @@ mod tests {
             .alt_clients
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .contains_key(&(TlsStack::Rustls, false)));
+            .contains_key(&(TlsStack::Rustls, false, None)));
     }
 }

@@ -70,7 +70,7 @@ impl Tool for JsAnalyze {
                 .unwrap_or(false);
 
             let started = Instant::now();
-            let response = match ctx.http.get(&url).send().await {
+            let response = match ctx.client().get(&url).send().await {
                 Ok(r) => r,
                 Err(e) => return Ok(ToolOutput::failed(format!("fetch {url} failed: {e}"))),
             };
@@ -140,7 +140,7 @@ impl Tool for JsAnalyze {
             let mut source_files = BTreeSet::new();
             if let Some(map_url) = source_map.clone() {
                 if follow_map && ctx.check_scope(map_url.host_str().unwrap_or("")).is_ok() {
-                    if let Ok(resp) = ctx.http.get(map_url.clone()).send().await {
+                    if let Ok(resp) = ctx.client().get(map_url.clone()).send().await {
                         let map_status = resp.status();
                         let map_headers = resp.headers().clone();
                         let (map_body, map_truncated) =

@@ -31,6 +31,7 @@ pub mod js_analyze;
 pub mod kerberos_enum;
 pub mod jwt;
 pub mod ntlm_spray;
+pub mod ops;
 pub mod knowledge;
 pub mod llm_probe;
 pub mod logic_probe;

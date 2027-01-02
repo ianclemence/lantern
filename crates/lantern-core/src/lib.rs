@@ -7,6 +7,7 @@ pub mod device;
 pub mod error;
 pub mod ids;
 pub mod logging;
+pub mod ops;
 pub mod providers;
 pub mod retention;
 pub mod scope;

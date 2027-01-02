@@ -95,9 +95,9 @@ impl Tool for HttpRequest {
                 super::opt_u64(&input, "timeout_ms", 20_000).clamp(1_000, MAX_TIMEOUT_MS);
 
             let client = if follow {
-                &ctx.http
+                ctx.client()
             } else {
-                &ctx.http_no_redirect
+                ctx.client_no_redirect()
             };
             let mut request = client
                 .request(reqwest::Method::from_bytes(method.as_bytes())?, &url)

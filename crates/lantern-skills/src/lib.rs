@@ -220,6 +220,10 @@ pub static SKILLS: &[Skill] = &[
                 name: "FIELD-CASES.md",
                 text: include_str!("../assets/swarm-ops/FIELD-CASES.md"),
             },
+            SkillFile {
+                name: "OPERATOR-DECISIONS.md",
+                text: include_str!("../assets/swarm-ops/OPERATOR-DECISIONS.md"),
+            },
         ],
     },
     Skill {

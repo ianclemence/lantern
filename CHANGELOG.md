@@ -4,6 +4,23 @@ All notable changes to Lantern are recorded here. The release script reads the
 entry for the version being released, so the heading format matters:
 `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [Unreleased]
+
+### Added
+
+- **Operator decision layer** (`lantern_core::ops`): typed stage, blocker and
+  signal model; response classifier, ranked next-action planner with a
+  two-strike attempt filter, BEP20 cashier verifier and identity planner.
+- **Operator tools**: `ops_classify`, `ops_next`, `ops_state`,
+  `cashier_check`, `identity_plan` and `egress`. The HTTP and browser clients
+  now route through the active proxy pool, including SOCKS5 for Tor.
+- **Prompts and skills**: the operator decision policy is in the system and
+  autonomous contracts; `swarm-ops` embeds `OPERATOR-DECISIONS.md` and the
+  field branch log from the live attacks.
+- **Replay and property tests** for Fastlink, BetWinner, BetFury and card
+  response paths, response classification totality, unique next actions and
+  the two-strike rule.
+
 ## [0.11.0] - 2027-01-01
 
 ### Performance

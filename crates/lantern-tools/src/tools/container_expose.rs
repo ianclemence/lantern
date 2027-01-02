@@ -53,7 +53,7 @@ impl Tool for ContainerExposeCheck {
                 "docker" => {
                     let port = super::opt_u64(&input, "port", 2375).min(65_535) as u16;
                     let url = format!("http://{host}:{port}/version");
-                    let resp = match ctx.http.get(&url).send().await {
+                    let resp = match ctx.client().get(&url).send().await {
                         Ok(r) => r,
                         Err(e) => {
                             return Ok(ToolOutput::ok(

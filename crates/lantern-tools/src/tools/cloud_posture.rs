@@ -71,7 +71,7 @@ impl Tool for CloudBucketCheck {
                 other => anyhow::bail!("provider must be s3, azure, or gcs (got `{other}`)"),
             };
 
-            let resp = match ctx.http.get(&url).send().await {
+            let resp = match ctx.client().get(&url).send().await {
                 Ok(r) => r,
                 Err(e) => return Ok(ToolOutput::failed(format!("request to {url} failed: {e}"))),
             };

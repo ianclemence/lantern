@@ -101,3 +101,25 @@ lantern skills show swarm-ops --file PROVEN-PLAYBOOK.md
 lantern skills show swarm-ops --file KNOWN-TARGETS.md
 lantern skills show swarm-ops --file FIELD-CASES.md
 ```
+
+## Operator tools
+
+The autonomous worker uses six tools to make the campaign decisions that
+were previously operator steering:
+
+- `ops_state` reads or merges target memory fields (`stage`, `blockers`,
+  `attempts`, accounts, balances, rails, evidence).
+- `ops_classify` converts an HTTP status, body and transport error into
+  signals and blockers such as captcha, geo block, pending activation, stale
+  epoch, zero balance or hidden rail.
+- `ops_next` returns the next ranked actions from the proven-first ladder,
+  filtering action signatures already tried twice.
+- `identity_plan` chooses the next identity step for email, phone, captcha,
+  OTP, activation and login state.
+- `cashier_check` verifies BEP20 rails, destination chain, balance and hidden
+  withdraw methods.
+- `egress` sets, rotates, clears or tests the proxy/Tor pool used by HTTP and
+  browser tools.
+
+Read `OPERATOR-DECISIONS.md` in the `swarm-ops` skill for the response table
+and stop rules.

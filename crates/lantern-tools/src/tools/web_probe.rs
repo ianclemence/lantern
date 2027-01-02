@@ -986,7 +986,7 @@ impl Tool for CorsProbe {
             let baseline = fetch(ctx, &url, "cors_probe", None, None, timeout_ms).await?;
             let with = fetch(ctx, &url, "cors_probe", None, Some(&format!("Origin: {origin}")), timeout_ms).await?;
 
-            let mut req = ctx.http_no_redirect.get(&url).timeout(Duration::from_millis(timeout_ms));
+            let mut req = ctx.client_no_redirect().get(&url).timeout(Duration::from_millis(timeout_ms));
             req = req.header("Origin", &origin);
             let response = req.send().await?;
             let acao = response

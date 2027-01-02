@@ -95,7 +95,7 @@ impl Tool for WafFingerprint {
                 .unwrap_or(&url);
             ctx.check_scope(authority)?;
 
-            let resp = match ctx.http.get(&url).send().await {
+            let resp = match ctx.client().get(&url).send().await {
                 Ok(r) => r,
                 Err(e) => {
                     return Ok(ToolOutput::failed(format!(
